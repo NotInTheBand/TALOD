@@ -174,6 +174,18 @@ local function LastBuild()
     return taken
 end
 
+-- Another character's name in the State cell: the first name, with the realm
+-- only when it is not yours (Guild.Target drops it); the tooltip keeps the key.
+local function GatheredName(who)
+    local G = ns.Guild
+    local t = (G and G.Target) and G.Target(who) or who
+    local name, realm = t, nil
+    if G and G.Split then name, realm = G.Split(t) end
+    local first = tostring(name or t):match("^(%S+)") or tostring(name or t)
+    return realm and (first .. "-" .. realm) or first
+end
+UI.GatheredName = GatheredName
+
 -- The state of a row: text, tone, and why (tooltip lines).
 local function RowState(s)
     if not MeKnown() then
@@ -181,7 +193,7 @@ local function RowState(s)
     end
     if not Mine(s) then
         local who = tostring(ns.Store.CharName(s.c) or "another character")
-        return "Gathered by " .. (who:match("^(%S+)") or who), "muted",
+        return "Gathered by " .. GatheredName(who), "muted",
             "Gathered by " .. who .. ": export it from that character."
     end
     if Groups.ChangedAfterExport(s) then
@@ -557,7 +569,7 @@ end
 UI.RowButton = RowButton
 
 local function BuildList(v, holder)
-    v.list = Style.List(holder, { labelWidth = 104, colWidths = { 128, 110, 48 },
+    v.list = Style.List(holder, { labelWidth = 104, colWidths = { 140, 110, 68 },
         columns = { name = "Group", label = "Start", "State", "Marks", "Length" },
         rowButtonWidth = 64,
         itemKey = function(item) return item.id end,
@@ -693,7 +705,32 @@ function UI.BuildTab(body)
     v.check = Style.Button(r, "Check", 60, Check, "Checks the receipt against your recent exports. A match marks what your guild's bot took.", { small = true })
     v.check:SetPoint("LEFT", v.code, "RIGHT", 6, 0)
     v.code:SetScript("OnEnterPressed", function() Check() end)
-    v.rcResult = Line(v.code, -6)
+    -- The receipt's answer: one font string per line (Groups, then Chat), the
+    -- normal line spacing inside a wrapped one and a small gap between them.
+    v.rcResult = CreateFrame("Frame", nil, r)
+    v.rcResult:SetPoint("TOPLEFT", v.code, "BOTTOMLEFT", 0, -6)
+    v.rcResult:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+    v.rcResult:SetHeight(1)
+    v.rcResult.lines = {}
+    function v.rcResult:SetLines(list)
+        for i, text in ipairs(list) do
+            local fs = self.lines[i]
+            if not fs then
+                fs = Style.Text(r, "GameFontHighlightSmall")
+                if i == 1 then fs:SetPoint("TOPLEFT", self, "TOPLEFT", 0, 0)
+                else fs:SetPoint("TOPLEFT", self.lines[i - 1], "BOTTOMLEFT", 0, -5) end
+                fs:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+                if fs.SetWordWrap then fs:SetWordWrap(true) end
+                if fs.SetSpacing then fs:SetSpacing(2) end
+                self.lines[i] = fs
+            end
+            fs:SetText(text)
+            fs:Show()
+        end
+        for i = #list + 1, #self.lines do self.lines[i]:SetText("") self.lines[i]:Hide() end
+        self.text = table.concat(list, "\n")
+    end
+    function v.rcResult:GetText() return self.text or "" end
     v.clear = Style.Button(r, "Clear exported chat…", 150, function() UI.AskClear() end,
         "Removes the guild chat your last export carried from this computer, after a confirmation.",
         { small = true, kind = "danger" })
@@ -773,13 +810,14 @@ function UI.BuildTab(body)
             row = function(s)
                 local text, tone = RowState(s)
                 local leader = s.leader and (", led by " .. (s.leader == (ns.Guild.Me and ns.Guild.Me()) and "you" or Groups.Short(s.leader))) or ""
-                local cut = Groups.Duration(s) > L.span and ("  " .. Tone("cut at 24 h", "threshold")) or ""
                 return {
                     id = s.id, s = s,
                     label = When(s.start), sort = { label = s.start },
-                    text = Title(s) .. Muted(" · " .. Groups.MemberCount(s) .. leader) .. cut,
+                    text = Title(s) .. Muted(" · " .. Groups.MemberCount(s) .. leader),
                     accent = state.focus == s and Style.COLORS.accent or nil,
-                    cols = { { tag = text, tone = tone }, MarksCell(s), Dur(Groups.Duration(s)) },
+                    -- Over 24 h: the Length itself says so (the tooltip says what is cut).
+                    cols = { { tag = text, tone = tone }, MarksCell(s),
+                        Groups.Duration(s) > L.span and { tag = Dur(Groups.Duration(s)), tone = "threshold" } or Dur(Groups.Duration(s)) },
                     tooltip = function(owner) RowTooltip(owner, s) end,
                 }
             end,
@@ -932,7 +970,7 @@ function UI.BuildTab(body)
         local rc = state.receipt
         local out = {}
         for _, l in ipairs(rc and rc.lines or {}) do out[#out + 1] = Tone(l[1], l[2]) end
-        self.rcResult:SetText(table.concat(out, "\n"))
+        self.rcResult:SetLines(out)
         local plan = ClearPlan()
         if fight then self.clear:SetEnabled(false, "Not in a fight")
         elseif not plan or plan.n == 0 then self.clear:SetEnabled(false, "Nothing exported yet")

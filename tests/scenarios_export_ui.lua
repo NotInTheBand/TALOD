@@ -201,7 +201,8 @@ scenarios.export_ui_states = function()
     v:Refresh()
     check(v.build.enabled == true, "groups ticked: build on")
     local row = listRow(v.list, long)
-    check(row and row.text:find("cut at 24 h", 1, true), "a group over 24 h says cut at 24 h")
+    check(row and type(row.cols[3]) == "table" and row.cols[3].tone == "threshold" and not row.text:find("cut at 24 h", 1, true),
+        "a group over 24 h shows it in its Length (threshold tag), not in its Group text")
     check(v.foot:GetText():find("34 groups wait: the oldest 32 go now", 1, true), "more than 32: said in the foot")
 
     -- In a fight: build and copy off.

@@ -32,6 +32,89 @@ class Opened(Exception):
     pass
 
 
+def cheapest(fn, limit, runs=3):
+    """CPU seconds of the cheapest of up to `runs` calls of fn; it stops at the first call under `limit`.
+
+    Timing checks judge the scan's own CPU time, not the wall clock, and the cheapest of a few runs, so a busy
+    machine does not fail them: a scan that is really slow is slow on every run. The limits are never raised.
+    """
+    best = None
+    for _ in range(runs):
+        c = time.process_time()
+        fn()
+        took = time.process_time() - c
+        best = took if best is None else min(best, took)
+        if best <= limit:
+            break
+    return best
+
+
+def spin(seconds):
+    c = time.process_time()
+    while time.process_time() - c < seconds:
+        pass
+
+
+def crafted_checks(scan, limit=2.0, only=None, rels=("Crafted.lua", "Crafted.xml")):
+    """C5-5: crafted text finishes fast (the scan is linear). `scan` is rs.code_problems, or a mutant."""
+    out = []
+    crafted = {
+        "100,000 ] after the name": "x = ns.RELEASE_KEY" + "]" * 100_000 + "x",
+        "100,000 spaces before a bracketed name": "x =" + " " * 100_000 + "(ns.RELEASE_KEY)",
+        "50,000 names in a chain": "ns.RELEASE_KEY" + ".RELEASE_KEY" * 50_000,
+        "50,000 names on one line": "f(ns.RELEASE_KEY) " * 50_000,
+        "50,000 rawset( openings": "rawset(" * 50_000 + "RELEASE_KEY",
+        "100,000 [= without a second [": "RELEASE_KEY " + "[" + "=" * 100_000,
+        "50,000 unclosed long brackets": "RELEASE_KEY " + "[[" * 50_000,
+        "50,000 unclosed quotes": "RELEASE_KEY " + "\"\\" * 50_000,
+        "100,000 . without a name": "ns.RELEASE_KEY" + " ." * 100_000,
+    }
+    for label, text in crafted.items():
+        if only and label not in only:
+            continue
+        data = text.encode()
+        for rel in rels:
+            took = cheapest(lambda: scan(rel, data), limit)
+            if took > limit:
+                out.append(f"{rel} with {label}: {took:.2f} s (want under {limit:g} s)")
+    if not only:
+        data = ("<!--" * 50_000 + "RELEASE_KEY").encode()
+        if cheapest(lambda: scan("Crafted.xml", data), limit) > limit:
+            out.append(f"XML with 50,000 unclosed comments: over {limit:g} s")
+    return out
+
+
+def timing_mutants(rs):
+    """Tests of the timing test (R31-2): a scan just over the limit, and a quadratic scan, are still caught,
+    and a fast scan passes. Run at a small limit so they stay cheap; the judging is the real check's own code.
+    """
+    out = []
+    limit = 0.2  # well over the CPU clock's 15.6 ms tick on Windows, so 1.2x is a clear miss
+    chain = ["50,000 names in a chain"]
+
+    def near_miss(rel, data):
+        c = time.process_time()
+        rs.code_problems(rel, data[:100])
+        spin(1.2 * limit - (time.process_time() - c))
+
+    def quadratic(rel, data):
+        # Each name rescans everything before it (a guard made quadratic), stopped at 2x the limit.
+        c, at = time.process_time(), 0
+        while True:
+            at = data.find(b".RELEASE_KEY", at + 1)
+            if at < 0 or time.process_time() - c > 2 * limit:
+                return
+            rs.code_problems(rel, data[:at])
+
+    for name, scan in (("1.2x the limit", near_miss), ("quadratic", quadratic)):
+        got = crafted_checks(scan, limit, chain, ("Crafted.lua",))
+        if len(got) != 1:
+            out.append(f"the timing check passed a mutant scan ({name}): {got}")
+    if crafted_checks(lambda rel, data: rs.code_problems(rel, data[:100]), limit, chain, ("Crafted.lua",)):
+        out.append("the timing check failed a fast scan")
+    return out
+
+
 def wrap(text, width, newline="\n"):
     return newline.join(text[i:i + width] for i in range(0, len(text), width))
 
@@ -190,29 +273,8 @@ def key_assign_checks(rs, n):
         out.append("a tests/ file the TOC loads not flagged for setting RELEASE_KEY")
     if rs.code_problems("notes.txt", b"ns.RELEASE_KEY.n = 1\n"):
         out.append("a file the game never runs flagged for naming RELEASE_KEY")
-    # C5-5: crafted text finishes fast (the scan is linear).
-    crafted = {
-        "100,000 ] after the name": "x = ns.RELEASE_KEY" + "]" * 100_000 + "x",
-        "100,000 spaces before a bracketed name": "x =" + " " * 100_000 + "(ns.RELEASE_KEY)",
-        "50,000 names in a chain": "ns.RELEASE_KEY" + ".RELEASE_KEY" * 50_000,
-        "50,000 names on one line": "f(ns.RELEASE_KEY) " * 50_000,
-        "50,000 rawset( openings": "rawset(" * 50_000 + "RELEASE_KEY",
-        "100,000 [= without a second [": "RELEASE_KEY " + "[" + "=" * 100_000,
-        "50,000 unclosed long brackets": "RELEASE_KEY " + "[[" * 50_000,
-        "50,000 unclosed quotes": "RELEASE_KEY " + "\"\\" * 50_000,
-        "100,000 . without a name": "ns.RELEASE_KEY" + " ." * 100_000,
-    }
-    for label, text in crafted.items():
-        for rel in ("Crafted.lua", "Crafted.xml"):
-            t = time.perf_counter()
-            rs.code_problems(rel, text.encode())
-            took = time.perf_counter() - t
-            if took > 2:
-                out.append(f"{rel} with {label}: {took:.1f} s (want under 2 s)")
-    t = time.perf_counter()
-    rs.code_problems("Crafted.xml", ("<!--" * 50_000 + "RELEASE_KEY").encode())
-    if time.perf_counter() - t > 2:
-        out.append("XML with 50,000 unclosed comments: over 2 s")
+    out += crafted_checks(rs.code_problems)
+    out += timing_mutants(rs)
     return out
 
 
@@ -272,17 +334,17 @@ def problems():
                         out.append(f"a key line with n = {bad_n[:8]}... counted as a usable public key")
                 out += key_assign_checks(rs, n)
                 spaced = " ".join(secrets.token_hex(2) for _ in range(25_000)).encode()
-                t = time.perf_counter()
                 if found.hits(spaced):
                     out.append("flagged what is not the key: 125 KB of spaced hex")
-                if time.perf_counter() - t > 5:
-                    out.append(f"125 KB of spaced hex took {time.perf_counter() - t:.1f} s (want under 5 s)")
+                took = cheapest(lambda: found.hits(spaced), 5)
+                if took > 5:
+                    out.append(f"125 KB of spaced hex took {took:.1f} s (want under 5 s)")
                 padded = ("\n".join(secrets.token_hex(32).ljust(400) for _ in range(1000))).encode()
-                t = time.perf_counter()
                 if found.hits(padded):
                     out.append("flagged what is not the key: 400 KB of padded hex lines")
-                if time.perf_counter() - t > 5:
-                    out.append(f"400 KB of padded hex lines took {time.perf_counter() - t:.1f} s (want under 5 s)")
+                took = cheapest(lambda: found.hits(padded), 5)
+                if took > 5:
+                    out.append(f"400 KB of padded hex lines took {took:.1f} s (want under 5 s)")
                 # Memory stays bounded on long blank runs: spaces between two digits, blank lines, short lines.
                 import tracemalloc
                 for label, blob in (("2 MB of spaces between two digits", b"1" + b" " * 2_000_000 + b"2"),
@@ -337,10 +399,12 @@ def problems():
                 ]
                 for label, text in floods:
                     found.exact_tests = 0
-                    t = time.perf_counter()
-                    if found.hits(text.encode("utf-8")):
+                    data = text.encode("utf-8")
+                    if found.hits(data):
                         out.append(f"flagged what is not the key: {label}")
-                    took = time.perf_counter() - t
+                    exact = found.exact_tests
+                    took = cheapest(lambda: found.hits(data), 3.0)
+                    found.exact_tests = exact
                     if took > 3.0:
                         out.append(f"{label}: {took:.2f} s (want under 3 s)")
                     if found.exact_tests:
@@ -354,9 +418,8 @@ def problems():
                     files = [TOOLS.parent / f for f in listed.stdout.decode("utf-8").split("\0") if f]
                     files = sorted((f for f in files if f.is_file()), key=lambda f: f.stat().st_size, reverse=True)[:6]
                     for f in files:
-                        t = time.perf_counter()
-                        found.hits(f.read_bytes())
-                        took = time.perf_counter() - t
+                        data = f.read_bytes()
+                        took = cheapest(lambda: found.hits(data), 10)
                         if took > 10:
                             out.append(f"{f.name} ({f.stat().st_size // 1024} KB) took {took:.1f} s to scan (want under 10 s)")
 

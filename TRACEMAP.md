@@ -72,7 +72,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Compat.lua` | Client detection, secret-value reads (`ns.Secret`), `ns.SafeCall` and the error log, `ns.RegisterModule` |
 | `Core.lua` | Defaults, range brackets, enemy facts, threat score, money formatting, unknown values |
 | `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers, tamper seals, `/talod data` |
-| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a row with `cols` and no row button (a title row: `opts.columns` or a header item with `cols`; or a row `opts.rowButton` skips, e.g. a Plan step without Craft) keeps the button's room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title and cell stays in its column; rows without `cols` keep their width. A row's text stops 6 before its columns and its button (cut with "..."; a cut line with no tooltip of its own shows whole in one) (`export_headers_over_cells`, `plan_cost_one_column`, `plan_cost_built_plan`, `list_row_button_room`, `list_text_stops_before_button`, `plan_make_text_before_craft`) |
+| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a row with `cols` and no row button (a title row: `opts.columns` or a header item with `cols`; or a row `opts.rowButton` skips, e.g. a Plan step without Craft) keeps the button's room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title and cell stays in its column; rows without `cols` keep their width. A tag cell is cut inside its column (`Style.Tag` `maxW`, `tag.cut`; `export_v66_state_tag_fits_column`). A row's text stops 6 before its columns and its button (cut with "..."; a cut line with no tooltip of its own shows whole in one) (`export_headers_over_cells`, `plan_cost_one_column`, `plan_cost_built_plan`, `list_row_button_room`, `list_text_stops_before_button`, `plan_make_text_before_craft`) |
 | `Utils.lua` | Copy box (`ns.Utils.Copy`), shared helpers |
 | `Tooltip.lua` | Tooltip builders, lines under the game's item tooltips |
 | `Data.lua` | The one path from big logs to windows: sources, signatures, memos, background jobs |
@@ -110,7 +110,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `GuildUI.lua` | Recruit and Members pages, guild mini window |
 | `Audit.lua`, `AuditUI.lua` | Members' statistics, gold flags, reviews |
 | `Groups.lua`, `GroupsUI.lua` | Party / raid records and the Groups page |
-| `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot, and the receipt check |
+| `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot, and the receipt check (Members › Export: "Gathered by" without your realm, `UI.GatheredName`; over 24 h shown in Length; one line per receipt answer, `rcResult:SetLines`; `export_v66_*`) |
 | `LootData.lua`, `Loot.lua`, `LootUI.lua` | Generated drop data; loot records; the Loot page |
 | `Minimap.lua` | Minimap button (module `MinimapButton`) |
 | `Credits.lua` | About › Credits |

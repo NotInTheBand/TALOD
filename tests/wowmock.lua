@@ -159,6 +159,9 @@ function Widget:SetFormattedText(fmt, ...)
     if self._secretText then self._secretText = nil end
 end
 function Widget:GetStringHeight() return 14 end
+-- Line spacing kept so tests can read it back.
+function Widget:SetSpacing(s) self._spacing = s end
+function Widget:GetSpacing() return self._spacing or 0 end
 -- A test may give text a width (MOCK.textWidth(fs)); else 100.
 function Widget:GetStringWidth() return MOCK.textWidth and MOCK.textWidth(self) or 100 end
 -- No layout engine: a test sets _truncated on a font string to say the game cut it with "...".

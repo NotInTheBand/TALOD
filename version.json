@@ -1,7 +1,13 @@
 {
-  "version": "0.38.2",
+  "version": "0.38.3",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.3",
+      "date": "2026-12-09",
+      "from": "0.38.2",
+      "note": "Members > Export: Gathered by without your realm, State cut inside its column, over-24 h in Length, receipt lines spaced (export-v66)"
+    },
     {
       "version": "0.38.2",
       "date": "2026-12-09",

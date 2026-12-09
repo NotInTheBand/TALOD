@@ -6,6 +6,16 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.3", d = "2026-12-09", from = "0.38.2", text = [[
+### Changed
+
+- **Members › Export:** a group gathered by another of your characters now reads "Gathered by" and that character's
+  name, without your own realm (pointing at it still shows the full name). A state too long for its column is cut
+  inside it instead of running over Marks.
+- **Members › Export:** a group longer than 24 hours now shows it in its Length, marked like the other warnings, and
+  no longer at the end of its name where it was cut off. Pointing at it still says what is left out.
+- **Members › Export:** the receipt's answer lines (groups, then chat) sit on lines of their own, spaced so a wrapped
+  line no longer crowds the next one.]] },
     { v = "0.38.2", d = "2026-12-09", from = "0.38.1", text = [[
 ### Changed
 

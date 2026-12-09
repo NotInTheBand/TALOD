@@ -639,7 +639,9 @@ function Style.Tag(parent)
     tag.bg:SetAllPoints()
     tag.text = Text(tag, "meta")
     tag.text:SetPoint("LEFT", 5, 0)
-    function tag:Set(text, tone, shape)
+    -- maxW: the room it has (a list column); a longer tag is cut with "..."
+    -- inside it (tag.cut), never drawn over its neighbour.
+    function tag:Set(text, tone, shape, maxW)
         text = text ~= nil and tostring(text) or ""
         tone = tone or "plain"
         self.value, self.tone = text, tone
@@ -673,7 +675,18 @@ function Style.Tag(parent)
         self.text:SetPoint("LEFT", glyph and 16 or 5, 0)
         self.text:SetText(text)
         self.shown = text
-        local w = (self.text:GetStringWidth() or 0) + 10 + (glyph and 11 or 0)
+        local pad = 10 + (glyph and 11 or 0)
+        if self.cut then
+            self.cut = nil
+            self.text:SetWidth(0)
+        end
+        local w = (self.text:GetStringWidth() or 0) + pad
+        if maxW and w > maxW then
+            self.cut = true
+            if self.text.SetWordWrap then self.text:SetWordWrap(false) end
+            self.text:SetWidth(math.max(1, maxW - pad))
+            w = maxW
+        end
         self:SetWidth(math.max(TAG_H, math.floor(w + 0.5)))
         return self
     end
@@ -2501,8 +2514,8 @@ function Style.List(parent, opts)
             if w and tagged then
                 local tt, tone = "?", "unknown"
                 if value ~= ns.UNKNOWN then tt, tone = value.tag, value.tone end
-                local key = tostring(tt) .. "|" .. tostring(tone)
-                if cs.tagKey ~= key then cs.tagKey = key tag:Set(tt, tone, value.shape) end
+                local key = tostring(tt) .. "|" .. tostring(tone) .. "|" .. tostring(w)
+                if cs.tagKey ~= key then cs.tagKey = key tag:Set(tt, tone, value.shape, w) end
                 if cs.tagRight ~= right then
                     cs.tagRight = right
                     tag:ClearAllPoints()
