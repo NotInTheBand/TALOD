@@ -6,6 +6,14 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.36.9", d = "2026-12-08", from = "0.36.8", text = [[
+### Fixed
+
+- **Professions › Plan:** costs in the steps line up in one column: a step without a Craft button keeps the
+  button's room empty, so its cost sits under the other costs, not under the Craft buttons. **Recruit › Invited**
+  lines up the same way for players with no button.
+- **Lists with buttons** (Plan steps' Craft, Commands' Copy): a line no longer runs under its button; a long one is
+  cut with "..." before the costs and the button, and its tooltip shows the whole line.]] },
     { v = "0.36.8", d = "2026-12-08", from = "0.36.7", text = [[
 ### Changed
 

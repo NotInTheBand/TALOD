@@ -2300,6 +2300,9 @@ function Style.List(parent, opts)
             if item.tooltip then ns.WithCoins(item.tooltip, self)
             elseif Titled(item) then
                 ns.Tooltip.Text(self, { "Sort", "Click a column title to sort the rows under it. Again: the other way. A third time: the usual order." })
+            elseif self.text.IsTruncated and self.text:IsTruncated() and item.text and item.text ~= "" then
+                -- A line cut with "..." shows whole in its tooltip.
+                ns.Tooltip.Text(self, { item.text })
             end
         end)
         r:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
@@ -2470,9 +2473,11 @@ function Style.List(parent, opts)
                 right = right + w + 6
             end
         end
-        -- A title row (opts.columns, or a header row with cols) has no button:
-        -- its room stays empty so each title sits over its own column.
-        if item.header and item.cols and opts.rowButton then
+        -- A row with columns and no button (a title row, or a row the button
+        -- skips: a Plan step without Craft) keeps the button's room empty, so
+        -- each cell and title stays in its own column. Rows without columns
+        -- keep their full width.
+        if not spec and item.cols and opts.rowButton then
             right = right + (opts.rowButtonWidth or 80) + 6
         end
         for c = 1, NCols() do
@@ -2515,7 +2520,9 @@ function Style.List(parent, opts)
             end
             if w then right = right + w + 6 end
         end
-        local textRight = item.cols and right or 6
+        -- The text stops 6 before the columns and the row button (cut with
+        -- "...", the row's tooltip shows the whole line), never under them.
+        local textRight = (item.cols or spec) and right or 6
         local textY = item.bar and 2 or 0
         if st.textX ~= x or st.textRight ~= textRight or st.textY ~= textY then
             st.textX, st.textRight, st.textY = x, textRight, textY

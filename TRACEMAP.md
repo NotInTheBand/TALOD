@@ -72,7 +72,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Compat.lua` | Client detection, secret-value reads (`ns.Secret`), `ns.SafeCall` and the error log, `ns.RegisterModule` |
 | `Core.lua` | Defaults, range brackets, enemy facts, threat score, money formatting, unknown values |
 | `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers, tamper seals, `/talod data` |
-| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a title row (`opts.columns`, or a header item with `cols`) has no row button but keeps its room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title sits over its column (`export_headers_over_cells`) |
+| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a row with `cols` and no row button (a title row: `opts.columns` or a header item with `cols`; or a row `opts.rowButton` skips, e.g. a Plan step without Craft) keeps the button's room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title and cell stays in its column; rows without `cols` keep their width. A row's text stops 6 before its columns and its button (cut with "..."; a cut line with no tooltip of its own shows whole in one) (`export_headers_over_cells`, `plan_cost_one_column`, `plan_cost_built_plan`, `list_row_button_room`, `list_text_stops_before_button`, `plan_make_text_before_craft`) |
 | `Utils.lua` | Copy box (`ns.Utils.Copy`), shared helpers |
 | `Tooltip.lua` | Tooltip builders, lines under the game's item tooltips |
 | `Data.lua` | The one path from big logs to windows: sources, signatures, memos, background jobs |
