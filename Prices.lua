@@ -419,6 +419,10 @@ local function FromAuctionator(id)
     return price, t
 end
 
+-- Auctionator's own price and day, for the profit rule (Market.AuctionatorPrice:
+-- only a scan from today or yesterday counts there).
+Prices.FromAuctionator = FromAuctionator
+
 -- Copper per unit, when it was seen (nil: unknown), and the source:
 -- "seen" (you saw it) or "auctionator". nil when neither has it. Your own
 -- look wins unless Auctionator's scan is from a later day.

@@ -94,8 +94,8 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Skills.lua` | Skill lines and the skill-up log |
 | `EnhanceData.lua`, `Enhance.lua` | Generated enhancement data; enchants and kits that fit your gear |
 | `Prices.lua` | AH prices seen, ladders, own listings, bids, price history (Auctionator fallback) |
-| `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, crafting log; Professions tabs |
-| `Market.lua` | Market statistics, sale value, deals, crafting profit; the LootChat and SellJunk modules |
+| `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, crafting log, buying costs by the profit price rule (`Prof.BuyCost`: fresh ladder, at most, usual, Auctionator, never the Wowhead average); Professions tabs (Profit shows each price's basis and mark) |
+| `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); the LootChat and SellJunk modules |
 | `PriceChart.lua` | Price graph with volume |
 | `MarketUI.lua` | The Auction House page |
 | `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker |
@@ -135,7 +135,7 @@ file.
 | out ↔ other players | guild sharing addon messages (prefix `ns.COMM_PREFIX`) | `GuildSync.lua` |
 | out ↔ other players | version check on the hidden channel `ns.VERSION_CHANNEL` | `Version.lua`, `Signature.lua` |
 | out → players | whispers and guild / party invites (one click each) | `Outbox.lua`, `Guild.lua` |
-| in ← other addons | Auctionator prices (fallback), Plater / EllesmereUI plates, EllesmereUI sell setting (read only) | `Prices.lua`, `Plates.lua`, `Market.lua` |
+| in ← other addons | Auctionator prices (fallback; in profits only from today or yesterday), Plater / EllesmereUI plates, EllesmereUI sell setting (read only) | `Prices.lua`, `Plates.lua`, `Market.lua` |
 | in ← tester | answers from TALOT, read by hand | none (the suite map lists them) |
 
 ## 5. Saved data (`TALODDB`)

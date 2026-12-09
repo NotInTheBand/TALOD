@@ -44,10 +44,10 @@ scenarios.craft_costs_buy_depth = function()
     Pr.RecordLadder(2320, { { 5, 3, "Al" }, { 50, 10, "Bo" } }, false, now)
     cost, info = P.BuyCost(2320, 10)
     check(cost == 3 * 5 + 7 * 10 and info.src == "ladder", "thread: 3 listed under the vendor, 7 from the vendor: " .. tostring(cost))
-    -- No ladder: the lowest price times n, said to be an estimate.
+    -- No ladder: the usual price times n, marked about (the profit rule).
     Pr.Record(4306, 25, 100, now, 3, "Silk Cloth")
     cost, info = P.BuyCost(4306, 4)
-    check(cost == 100 and info.estimated and info.src == "lowest", "no ladder: estimated")
+    check(cost == 100 and info.estimated and info.src == "usual" and info.mark == "about", "no ladder: usual, about")
     -- Nothing anywhere: nil, never a placeholder.
     cost, info = P.BuyCost(987654, 3)
     check(cost == nil and info.short == 3 and info.partial == 0 and info.src == "unknown", "no price: unknown")
@@ -160,8 +160,10 @@ scenarios.craft_costs_resale = function()
     local ns = setup()
     local P, Pr = ns.Professions, ns.Prices
     local now = time()
-    -- Bolts sell for 300c, but only 2 were listed when you looked.
+    -- Bolts sell for 300c, but only 2 were listed when you looked. Linen has a
+    -- market too (the Wowhead average is never a price).
     Pr.Record(2996, 300, 2, now, 1, "Bolt of Linen Cloth")
+    Pr.Record(2589, 41, 200, now, 4, "Linen Cloth")
     local plan = P.Plan("Tailoring", 1, 30, { known = { ["Bolt of Linen Cloth"] = true }, excluded = {} })
     local prod
     for _, p in ipairs(plan.products) do if p.id == 2996 then prod = p end end

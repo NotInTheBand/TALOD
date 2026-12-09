@@ -302,8 +302,8 @@ local function BuildView(parent)
 
     function v:Footer()
         local n = Excluded()
-        return "Estimate: skill-ups are random. Prices: vendor, else the Auction House as you last saw it (green today, gold this week), "
-            .. "else Wowhead's average (grey). " .. ns.Cmd.Text("price") .. " for the market.",
+        return "Estimate: skill-ups are random. Prices: vendor, else the Auction House listings you read in the last day, else the usual "
+            .. "price over 14 days; never seen: no price. " .. ns.Cmd.Text("price") .. " for the market.",
             n > 0 and ("Use all recipes (" .. n .. ")") or nil
     end
     function v:FooterAction()
@@ -757,9 +757,37 @@ local function Price(c)
     return Money(c)
 end
 
-local function ProfitText(p)
+-- The profit rule's marks (Market.TotalMark): short in list cells (~ about,
+-- <= at most, >= at least), words in the detail and tooltips.
+local MARK_SHORT = { about = "~", atMost = "<=", atLeast = ">=" }
+-- signed: a space after the mark, so ">= -87%" never reads as one symbol.
+local function MarkShort(mark, signed)
+    local m = MARK_SHORT[mark]
+    return m and (HEX.muted .. m .. "|r" .. (signed and " " or "")) or ""
+end
+local function MarkLead(mark, words)
+    if words then
+        local w = ns.Market.MarkWord(mark)
+        return w ~= "" and (HEX.muted .. w .. "|r") or ""
+    end
+    return MarkShort(mark, true)
+end
+
+-- The heading over a profit's reasons: "Profit is about, because:", or
+-- "Profit unknown, because:" when a price is missing (never "Profit is , ").
+local function WhyHead(mark)
+    if mark == "unknown" or not mark then return "Profit unknown, because:" end
+    return "Profit is " .. ns.Market.MarkWord(mark):gsub(" $", "") .. ", because:"
+end
+
+-- Good or bad colour only when the sign is certain (exact; at least above 0;
+-- at most below 0): an "about +5s" can be a loss, so it is never green.
+local function ProfitText(p, mark, words)
     if not p then return Unknown() end
-    return (p >= 0 and HEX.good or (HEX.bad .. "-")) .. Money(math.abs(p)) .. "|r"
+    if ns.Market.SignSure(p, mark) then
+        return MarkLead(mark, words) .. (p >= 0 and HEX.good or (HEX.bad .. "-")) .. Money(math.abs(p)) .. "|r"
+    end
+    return MarkLead(mark, words) .. (p >= 0 and "+" or "-") .. Money(math.abs(p))
 end
 
 local function MarginText(pr)
@@ -769,8 +797,10 @@ local function MarginText(pr)
         if pr.priced and (pr.cost or 0) <= 0 then return HEX.muted .. "free|r" end
         return Unknown()
     end
-    local v = math.floor(m * 100 + (m >= 0 and 0.5 or -0.5))
-    return (v >= 0 and HEX.good or HEX.bad) .. (v > 0 and "+" or "") .. v .. "%|r"
+    -- Half away from zero on both sides, as Pct: floor(-87 - 0.5) gave -88.
+    local v = m >= 0 and math.floor(m * 100 + 0.5) or -math.floor(-m * 100 + 0.5)
+    if not ns.Market.SignSure(v, pr.mark) then return MarkShort(pr.mark, v ~= 0) .. (v > 0 and "+" or "") .. v .. "%" end
+    return MarkShort(pr.mark, v ~= 0) .. (v >= 0 and HEX.good or HEX.bad) .. (v > 0 and "+" or "") .. v .. "%|r"
 end
 
 local function Pct(x)
@@ -822,11 +852,12 @@ local function ProfitRow(pr)
     local cols
     if profit.cols == "market" then
         local s = pr.priced and Market.Stats(r.creates)
-        cols = { Price(pr.value), s and s.n and (HEX.muted .. s.n .. "|r") or Unknown(),
+        cols = { pr.value and (MarkShort(pr.saleMark) .. Price(pr.value)) or Unknown(), s and s.n and (HEX.muted .. s.n .. "|r") or Unknown(),
             pr.seen and AgeText(pr.seen, pr.seenSrc) or Unknown() }
     else
-        cols = { pr.unknown and (HEX.muted .. ">=|r" .. Price(pr.cost)) or (Price(pr.cost) .. (pr.guessed and (HEX.muted .. "*|r") or "")),
-            ProfitText(pr.profit), MarginText(pr) }
+        -- No material price known at all: ?, never ">=0c" (zero is always a floor).
+        cols = { pr.unknown and ((pr.cost or 0) > 0 and (HEX.muted .. ">=|r" .. Price(pr.cost)) or Unknown()) or (pr.cost and (MarkShort(pr.costMark) .. Price(pr.cost)) or Unknown()),
+            ProfitText(pr.profit, pr.mark), MarginText(pr) }
     end
     return {
         icon = Prof.ItemIcon(r.creates),
@@ -846,7 +877,10 @@ local function ProfitRow(pr)
                 lines[#lines + 1] = "Sells for " .. Money(pr.value) .. (pr.how == "vendor" and " at a vendor (more than the Auction House brings you)"
                     or (" after the cut" .. (pr.rate and (" and your " .. (Market.RatePct(pr.rate) or 0) .. "% sell rate") or ""))) .. "."
             end
-            if pr.guessed then lines[#lines + 1] = HEX.muted .. "* some materials not seen on the AH: estimated.|r" end
+            if pr.priced and pr.mark ~= "exact" and pr.why and #pr.why > 0 then
+                lines[#lines + 1] = WhyHead(pr.mark)
+                for _, w in ipairs(pr.why) do lines[#lines + 1] = HEX.muted .. "  " .. w .. "|r" end
+            end
             lines[#lines + 1] = HEX.muted .. "Click: details. Double-click: the craft tracker.|r"
             ns.Tooltip.Text(owner, lines)
         end,
@@ -861,19 +895,34 @@ local function ProfitDetailRows(pr)
     local makes = r.makes or 1
     local plan = Market.CraftPlan(r)
     out[#out + 1] = { header = true, text = "Per craft" .. (makes ~= 1 and (HEX.muted .. "  (makes " .. makes .. ")|r") or "") }
-    out[#out + 1] = { label = "Materials", text = HEX.white .. Price(pr.cost) .. "|r" .. HEX.muted
+    out[#out + 1] = { label = "Materials", text = (pr.unknown and "" or MarkLead(pr.costMark, true)) .. HEX.white .. Price(pr.cost) .. "|r" .. HEX.muted
         .. (makes ~= 1 and ("  ·  " .. Price(pr.cost / makes) .. " each") or "")
-        .. (pr.unknown and "  ·  plus materials nobody has a price for" or (pr.guessed and "  ·  partly estimated" or "")) .. "|r" }
+        .. (pr.unknown and "  ·  plus materials nobody has a price for" or "") .. "|r" }
+    -- The product's price and where it comes from (the profit rule), then the
+    -- cut, always shown.
+    if pr.rule then
+        out[#out + 1] = { label = "Sells at", text = MarkLead(pr.rule.mark, true) .. Price(pr.rule.p) .. " each"
+            .. HEX.muted .. "  (" .. Market.BasisText(pr.rule) .. ")|r" }
+    elseif pr.saleWhy then
+        out[#out + 1] = { label = "Sells at", text = Unknown() .. HEX.muted .. "  (" .. pr.saleWhy .. ")|r" }
+    end
+    out[#out + 1] = { label = "Cut", text = HEX.muted .. math.floor(Market.CUT * 100 + 0.5) .. "% Auction House cut|r" }
     if pr.priced then
         local how = pr.how == "vendor" and "  at a vendor (more than the Auction House brings you)"
-            or ("  on the Auction House after the " .. math.floor(Market.CUT * 100) .. "% cut"
+            or ("  after the cut"
                 .. (pr.rate and (", your " .. (Market.RatePct(pr.rate) or 0) .. "% sell rate and the deposit") or ""))
-        out[#out + 1] = { label = "Sells for", text = Price(pr.value) .. HEX.muted .. how .. "|r"
+        out[#out + 1] = { label = "Sells for", text = MarkLead(pr.saleMark, true) .. Price(pr.value) .. HEX.muted .. how .. "|r"
             .. ((pr.stale and pr.how ~= "vendor") and (HEX.gold .. "  ·  old price: look again|r") or ""),
-            tooltip = function(o) ns.Tooltip.Text(o, { "Sells for", string.format("The product's lowest buyout at your last look (the usual price when that "
-                .. "look was overpriced), after the Auction House cut. Once %d of your auctions of it have ended, your sell rate counts too: "
+            tooltip = function(o) ns.Tooltip.Text(o, { "Sells for", string.format("The lower of the usual price and the listing as deep "
+                .. "as you sell (the cheapest listing for one, the 20th for 20), read in the last day; the usual price alone when no list that "
+                .. "fresh was read. After the Auction House cut. Once %d of your auctions of it have ended, your sell rate counts too: "
                 .. "the unsold share at the vendor price, less the deposit. The vendor price instead when that is more.", Market.SELL_MIN_ENDED) }) end }
-        out[#out + 1] = { label = "Profit", text = ProfitText(pr.profit) .. HEX.muted .. "  ·  margin |r" .. MarginText(pr) }
+        out[#out + 1] = { label = "Profit", text = ProfitText(pr.profit, pr.mark, true) .. HEX.muted .. "  ·  margin |r" .. MarginText(pr),
+            tooltip = (pr.mark ~= "exact" and pr.why and #pr.why > 0) and function(o)
+                local lines = { WhyHead(pr.mark) }
+                for _, w in ipairs(pr.why) do lines[#lines + 1] = w end
+                ns.Tooltip.Text(o, lines)
+            end or nil }
     elseif pr.value then
         out[#out + 1] = { label = "Sells for", text = Price(pr.value) .. HEX.muted .. "  after the cut|r" }
         out[#out + 1] = { label = "Profit", text = HEX.muted .. "unknown: a material has no price yet|r" }
@@ -902,10 +951,11 @@ local function ProfitDetailRows(pr)
 
     out[#out + 1] = { header = true, text = "Materials" .. HEX.muted .. "  (price each, in your bags)|r", sortId = "materials", cols = { "Per craft" } }
     for _, e in ipairs(plan.reagents) do
-        local price = e.src == "unknown" and (HEX.bad .. "no price|r") or (HEX.muted .. Prof.PriceText(e.id) .. "|r")
+        local info = e.info or {}
+        local price = e.sub and (HEX.muted .. Market.BasisText(info) .. "|r") or (HEX.bad .. Market.BasisText(info) .. "|r")
         out[#out + 1] = { label = e.need .. " x", text = Market.ItemText(e.id) .. "  " .. price
                 .. HEX.muted .. "  ·  have |r" .. (e.have >= e.need and HEX.good or HEX.muted) .. e.have .. "|r",
-            cols = { Price(e.sub) },
+            cols = { e.sub and (MarkShort(info.mark) .. Price(e.sub)) or Unknown() },
             id = ns.Prices.Entry(e.id) and e.id or nil }
         if e.craft then
             local c = e.craft
@@ -918,10 +968,11 @@ local function ProfitDetailRows(pr)
 
     out[#out + 1] = { header = true, text = "From your bags" }
     if plan.canMake > 0 then
-        local batch = pr.priced and Market.BatchProfit(r, plan.canMake)
+        local batch, batchMark
+        if pr.priced then batch, batchMark = Market.BatchProfit(r, plan.canMake) end
         out[#out + 1] = { label = "Can make", text = HEX.good .. plan.canMake .. (plan.canMake == 1 and " craft" or " crafts") .. "|r"
             .. HEX.muted .. "  (" .. plan.canMake * makes .. " items)|r"
-            .. (batch and (HEX.muted .. "  ·  |r" .. ProfitText(batch) .. HEX.muted .. " over the materials' price|r") or "") }
+            .. (batch and (HEX.muted .. "  ·  |r" .. ProfitText(batch, batchMark, true) .. HEX.muted .. " over what the materials would sell for|r") or "") }
     else
         out[#out + 1] = { label = "Can make", text = HEX.muted .. "none yet|r" }
         out[#out + 1] = { label = "Buy", text = (plan.unknown > 0 and "at least " or "") .. Price(plan.buyCost) .. HEX.muted
@@ -1015,8 +1066,8 @@ local function BuildProfit(parent)
     end })
 
     function v:Footer()
-        return "Materials at the best known prices (vendor, your AH looks, else Wowhead estimates *) against the product's AH price "
-            .. "after the cut and your sell rate. Double-click a recipe: the craft tracker.", profit.sel and "Track" or nil
+        return "Materials: vendor, listings read in the last day, else the usual price (~ about, <= at most, >= at least). Products: the lower of usual "
+            .. "and the listings, after the cut and your sell rate. Double-click: the craft tracker.", profit.sel and "Track" or nil
     end
     function v:FooterAction() Track(profit.sel) end
 
@@ -1079,7 +1130,7 @@ local function BuildProfit(parent)
         if sel then
             local r = sel.r
             self.right.title:SetText(Market.ItemText(r.creates) .. ((r.makes or 1) ~= 1 and (" x" .. r.makes) or ""))
-            self.right.sub:SetText(sel.priced and ("profit " .. ProfitText(sel.profit) .. " per craft  ·  margin " .. MarginText(sel))
+            self.right.sub:SetText(sel.priced and ("profit " .. ProfitText(sel.profit, sel.mark, true) .. " per craft  ·  margin " .. MarginText(sel))
                 or ("materials " .. Price(sel.cost) .. "  ·  product not seen on the AH"))
             self.detail:SetItems(ProfitDetailRows(sel))
             self.chart:SetItem(sel.priced and r.creates or nil)

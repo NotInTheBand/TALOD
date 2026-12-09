@@ -371,11 +371,12 @@ scenarios.econ_r3_craft_lines = function()
     Pr.Record(WOOL, 15, 200, now, 1, "Wool Cloth")
     Pr.RecordLadder(WOOL, { { 15, 200, "Al" } }, false, now)
     Pr.Record(BOLT, 300, 3, now, 3, "Bolt of Woolen Cloth")
-    -- 30 bolts with 3 listed: 3 at the AH (285c), 27 at the vendor (100c), against 90 wool (1350c).
-    check(M.BatchProfit(recipe, 30) == 3 * 285 + 27 * 100 - 90 * 15, "as far as the market reaches: " .. tostring(M.BatchProfit(recipe, 30)))
+    -- 30 bolts with 3 listed: 3 at the AH (285c), 27 at the vendor (100c), against 90 wool from your bags, counted at
+    -- what they would bring (the profit rule): the vendor's 33c each beats 15c less the cut.
+    check(M.BatchProfit(recipe, 30) == 3 * 285 + 27 * 100 - 90 * 33, "as far as the market reaches: " .. tostring(M.BatchProfit(recipe, 30)))
     -- (The recipe's detail is drawn on Professions > Profit: the numbers it shows.)
     local plan = M.CraftPlan(recipe)
-    check(plan.canMake == 30 and M.BatchProfit(recipe, plan.canMake) == 2205, "the can-make numbers: " .. tostring(plan.canMake))
+    check(plan.canMake == 30 and M.BatchProfit(recipe, plan.canMake) == 585, "the can-make numbers: " .. tostring(plan.canMake))
     -- A product that goes to the vendor (your auctions of it mostly expire) is not "after the cut".
     Pr.Record(BOLT, 150, 3, now + 60, 3)
     local link = MOCK.ItemLink(BOLT, "Bolt of Woolen Cloth")

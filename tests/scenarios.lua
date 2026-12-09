@@ -803,6 +803,16 @@ end
 -- Professions: leveling plan from the generated data (chance rule,
 -- training, make-first intermediates, bags counted, exclusions, known
 -- recipes read from the profession window), the tab and /talod plan.
+-- The planner's prices before the profit rule came from the built-in list's
+-- Wowhead average, which is never a price now (Economy 1b, #5). Tests of
+-- the planner's choices give it a market instead: one look an hour ago at
+-- that same price for every item that has one.
+local function marketLooks(ns)
+    for id, it in pairs(ns.ProfessionData.items) do
+        if it.ah and it.ah > 0 then ns.Prices.Record(id, it.ah, 20, time() - 3600, 4, it.name) end
+    end
+end
+
 scenarios.profession_plan = function()
     MOCK.skillLines = { { "Professions", true, true }, { "Tailoring", false, nil, 1, 0, 0, 75 },
         { "Secondary Skills", true, true }, { "First Aid", false, nil, 1, 0, 0, 75 } }
@@ -823,6 +833,7 @@ scenarios.profession_plan = function()
     check(P.Chance(bandage, c[1]) == 1 and P.Chance(bandage, c[4]) == 0, "orange sure, grey never")
     check(math.abs(P.Chance(bandage, math.floor((c[2] + c[4]) / 2)) - (c[4] - math.floor((c[2] + c[4]) / 2)) / (c[4] - c[2])) < 1e-9, "linear chance")
 
+    marketLooks(ns)
     local plan = P.PlanFor(nil, "First Aid", 75)
     check(plan.from == 1 and plan.to == 75 and #plan.gaps == 0, "first aid 1-75 has no gap: " .. P.Summary(plan))
     check(plan.steps[1].kind == "craft" and plan.steps[1].recipe.id == 3275 and plan.steps[1].from == 1, "starts with Linen Bandage")
@@ -984,7 +995,8 @@ scenarios.auction_prices = function()
     check(unit == 44 and how == "seen", "planner uses the seen price")
     check(P.ItemPrice(4289) == 50, "vendor price still wins (Salt)")
     check(P.PriceText(783):find("AH 44c"), "price text: " .. P.PriceText(783))
-    check(P.PriceText(2589):find("Wowhead average"), "not seen: Wowhead average")
+    -- Never seen: no price (the Wowhead average is never one, Economy 1b #5).
+    check(P.PriceText(2589) == "no price", "not seen: no price: " .. P.PriceText(2589))
 
     -- C_AuctionHouse: browse, commodity, item results.
     C_AuctionHouse = {
@@ -1076,13 +1088,14 @@ scenarios.market = function()
     check(byId[2589] and byId[2589].n == 2 and byId[2589].verdict == "ah" and byId[2589].net == 47.5, "linen: AH (47.5c a unit: the cut is rounded per auction, not per unit)")
     check(byId[9001] and byId[9001].verdict == "vendor" and byId[9001].bound, "bound ring: vendor")
 
-    -- Crafting: Bolt of Linen Cloth (2 linen at 50c) sells for 300c.
+    -- Crafting: Bolt of Linen Cloth sells for 300c. No ladder was read, so the
+    -- profit rule counts both at the usual price (linen 90c), marked about.
     Pr.Record(2996, 300, 50, now, 5, "Bolt of Linen Cloth")
     local list = M.CraftList(ns.Gear.CharKey(), "all")
     local bolt
     for _, pr in ipairs(list) do if pr.r.creates == 2996 then bolt = pr end end
-    check(bolt and bolt.priced and bolt.cost == 100 and bolt.value == 285 and bolt.profit == 185, "bolt profit: "
-        .. tostring(bolt and bolt.profit))
+    check(bolt and bolt.priced and bolt.cost == 180 and bolt.value == 285 and bolt.profit == 105 and bolt.mark == "about",
+        "bolt profit: " .. tostring(bolt and bolt.profit) .. " " .. tostring(bolt and bolt.mark))
     check(list[1].priced, "priced recipes first")
 
     -- The planner with AH data: sell value, supply, resale lowers a recipe's cost.
@@ -1412,6 +1425,7 @@ scenarios.crafting_log = function()
         .. #log .. " " .. tostring(log[1] and log[1].n))
     cast(2153) skill(15)      -- Handstitched Leather Pants: a new entry
     check(#log == 2 and log[2].id == 2153 and log[2].from == 14 and log[2].to == 15, "new recipe, new entry")
+    marketLooks(ns)
     check(P.ReagentCost(P.DATA.recipes[2152]) > 0, "materials priced")
 
     TALODDB.craftLogEnabled = false
@@ -1528,6 +1542,7 @@ scenarios.skills_forever_professions = function()
     MOCK.Tick(0.6)
     check(c.current["First Aid"], "window skill kept")
 
+    marketLooks(ns)
     local plan = ns.Professions.PlanFor(nil, "First Aid", 75)
     check(plan.from == 40 and plan.steps[1].known, "plan starts at the window rank with a known recipe")
     -- Craft through C_TradeSkillUI when its window is on First Aid.

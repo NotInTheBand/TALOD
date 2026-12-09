@@ -575,11 +575,13 @@ scenarios.econ_r5_old_ladder_cost = function()
     Pr.Record(LINEN, 50, 40, now, 4)
     local cost, info = P.BuyCost(LINEN, 20)
     check(cost == 1000 and info and info.src ~= "ladder" and info.estimated, "today's price, estimated: " .. tostring(cost))
-    -- With nothing newer, an old ladder is still used but marked old.
+    -- With nothing newer, a month-old ladder and a month-old usual price are no
+    -- price at all (the profit rule: a ladder counts for a day, the usual for 14 days).
     Pr.RecordLadder(WOOL, { { 10, 20, "Al" }, { 10, 20, "Bo" } }, false, now - 30 * 86400, true)
     Pr.Record(WOOL, 10, 200, now - 30 * 86400, 10, "Wool Cloth")
     cost, info = P.BuyCost(WOOL, 20)
-    check(cost == 200 and info.stale, "old ladder: marked: " .. tostring(cost) .. " " .. tostring(info.src) .. " " .. tostring(info.age))
+    check(cost == nil and info.src == "unknown" and tostring(info.why):find("older than 14 days", 1, true),
+        "old ladder: no price: " .. tostring(cost) .. " " .. tostring(info.src) .. " " .. tostring(info.why))
 end
 
 -- Auditor (saved-data-8 leftover): a browse-only price (not checked per unit)

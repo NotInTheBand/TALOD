@@ -3,7 +3,7 @@
 -- progress as materials reach your bags or your mailbox.
 --
 -- Route: an item is bought (Professions.BuyCost: along the listings you saw,
--- a vendor when cheaper, else the lowest price or Wowhead's average) or made
+-- a vendor when cheaper, else Professions.BuyCost's profit rule) or made
 -- by a recipe this character can make (the profession at its skill and, once
 -- the profession window was read, the recipe known), whichever is cheaper for
 -- the amount needed; a part with no price is never counted as one. What you

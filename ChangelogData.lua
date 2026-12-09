@@ -6,6 +6,26 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.0", d = "2026-12-09", from = "0.37.0", text = [[
+### Changed
+
+- **Crafting profit counts what you would really pay and get:** buying materials walks the listings you read in the
+  last day, from the cheapest up; an older list is no longer today's price. Without a fresh list the usual price over
+  the last 14 days stands in, marked "about". A crafted item counts at the lower of its usual price and the listing as
+  deep as you sell (the 20th cheapest for 20), so one cheap listing no longer makes a recipe look better than it is.
+- **Materials from your bags** count at what they would bring if you sold them instead, so "From your bags" shows
+  what crafting adds.
+- **Professions › Profit:** each price says where it comes from ("3rd cheapest listing, your search 20:14", "usual
+  over 14 days", "vendor, built-in list", "Auctionator, yesterday"), and the cut is always shown. A profit built on
+  usual prices or a part of the list reads "about", "at least" or "at most" (in the list: ~, >=, <=), and is green or
+  red only when it is surely a gain or a loss. Its tooltip names the prices that made it so.
+- **Prices that are never used for profit:** the built-in Wowhead average, a usual price whose newest look is over
+  14 days old, and an Auctionator scan older than yesterday. Such a material shows "?" with the reason, and so does the
+  profit. The leveling plan shows fewer prices until you look items up on the Auction House.
+
+### Fixed
+
+- **Professions › Profit, margins below zero** rounded a point too low (-87% showed as -88%).]] },
     { v = "0.37.0", d = "2026-12-09", from = "0.36.12", text = [[
 ### Fixed
 

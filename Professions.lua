@@ -9,7 +9,7 @@
 -- line, (grey - skill) / (grey - yellow) (100% at the first yellow point,
 -- about half where green starts, 0 at grey). The expected number of crafts per point
 -- is 1 / chance, and at every point the plan picks the recipe whose expected
--- cost per point is lowest (prices: vendor, else Wowhead's auction average).
+-- cost per point is lowest (prices: the profit rule's buying cost, BuyCost; never Wowhead's average).
 -- It is an estimate: skill-ups are random, auction prices differ by server,
 -- and the intermediates you make on the way (bolts, bars) give skill too.
 --
@@ -133,8 +133,8 @@ end
 -- the price comes from, and when it was seen:
 -- "seen" (the Auction House as you last looked, see Prices.lua) or
 -- "auctionator" (its scans), "vendor" when a vendor sells it for less (or
--- it was not seen), "ah" (Wowhead's Classic Era auction average: the last
--- resort) or "unknown".
+-- it was not seen), or "unknown". Wowhead's Classic Era auction average is
+-- never a price: it is not this realm's market.
 function Prof.ItemPrice(id)
     local it = DATA.items[id]
     local vendor = it and it.vendor and it.vendor > 0 and it.vendor or nil
@@ -143,48 +143,42 @@ function Prof.ItemPrice(id)
     -- Your Auction House looks come first; a vendor only when it is cheaper.
     if vendor and (not p or vendor <= p) then return vendor, "vendor" end
     if p then return p, src, t end
-    if it and it.ah and it.ah > 0 then return it.ah, "ah" end
     return UNKNOWN_PRICE, "unknown"
 end
 
 -- Buying `n` of an item, units `from` + 1 .. `from` + n (from: units already
--- bought earlier in the same plan, default 0), counted along the price ladder:
+-- bought earlier in the same plan, default 0), by the profit rule (Market's
+-- "profit price rule" section):
 --   Prof.BuyCost(id, n, from) -> cost | nil, info
 --   cost  copper for all n, nil when some units have no price (never a guess)
---   info  { src = "vendor" / "ladder" / "lowest" / "ah" / "unknown",
---           estimated = true when not counted along a ladder (the lowest price
---           times n, or Wowhead's average): thin data,
---           short = units without a price, partial = copper for the priced
---           units (always a number), age = ladder age in seconds or nil,
+--   info  { src = "vendor" / "ladder" / "usual" / "auctionator" / "unknown",
+--           mark = "exact" / "atMost" (a partial ladder: the real cost can't
+--           be higher) / "about" (the usual price or Auctionator),
+--           estimated = mark "about", short = units without a price,
+--           partial = copper for the priced units (always a number),
+--           age = ladder age in seconds or nil, t, n, id (for the words),
 --           surplus = units bought past n: only whole stacks were for sale,
---           and cost is the money for all of them }
--- ItemPrice's lowest times n assumes every unit is as cheap as the cheapest
--- auction: 144 Linen with 5 listed at 30c is not 144 x 30c. A vendor sells
--- without limit, so it caps every tier and covers what the ladder does not.
--- Units past a ladder's end (or past what it kept) have no price: the ladder
--- is the whole market you saw, more may or may not be listed now.
-local STALE_LADDER = 7 * 86400
+--           and cost is the money for all of them, why = why unknown }
+-- The order: the vendor when no dearer than the Auction House; a fresh
+-- ladder (under a day, not replaced by a newer look) walked for the units,
+-- whole (units past its end have no price) or partial ("at most", when it
+-- covers them); the usual price x n (its newest look at most 14 days old);
+-- Auctionator from today or yesterday x n; else unknown. The lowest price
+-- times n would assume every unit is as cheap as the cheapest auction: 144
+-- Linen with 5 listed at 30c is not 144 x 30c.
 function Prof.BuyCost(id, n, from)
     n, from = math.max(0, math.floor(n or 0)), math.max(0, math.floor(from or 0))
     local it = DATA.items[id]
     local vendor = it and it.vendor and it.vendor > 0 and it.vendor or nil
-    local info = { src = "unknown", estimated = false, short = 0, partial = 0 }
+    local info = { src = "unknown", estimated = false, short = 0, partial = 0, mark = "exact", id = id, n = n }
     if n == 0 then
         info.src = vendor and "vendor" or "unknown"
         return 0, info
     end
-    local Pr = ns.Prices
-    local c2, got2, age = nil, nil, nil
-    if Pr and Pr.LadderBuy then c2, got2, age = Pr.LadderBuy(id, from + n, vendor) end
-    -- The ladder counts only while no newer price exists (a search over many
-    -- items, a browse row or Auctionator's later scan update the price, not
-    -- the ladder): an old ladder is not today's market. Then the newest
-    -- lowest price stands in, estimated.
-    if c2 and Pr.Get then
-        local _, seen = Pr.Get(id)
-        if seen and age and seen > time() - age + 600 then c2 = nil end
-    end
-    if c2 then
+    local Pr, M = ns.Prices, ns.Market
+    local L = M and M.FreshLadder and M.FreshLadder(id)
+    if L then
+        local c2, got2, age = Pr.LadderBuy(id, from + n, vendor)
         local c1, got1 = 0, 0
         if from > 0 then c1, got1 = Pr.LadderBuy(id, from, vendor) end
         -- Whole auctions: the units bought can be more than needed (a stack of
@@ -196,34 +190,57 @@ function Prof.BuyCost(id, n, from)
         got1, got2 = got1 or 0, got2 or 0
         local lack = math.max(0, math.max(0, from + n - got2) - math.max(0, from - got1))
         local covered = n - lack
-        info.surplus = (c2 > c1 and got2 > from + n) and got2 - (from + n) or nil
-        info.age = age
-        -- An old ladder (and nothing newer): its cost is what the market was.
-        info.stale = (age and age > STALE_LADDER) or nil
-        if vendor then
-            local full2 = c2 + math.max(0, from + n - got2) * vendor
-            local full1 = c1 + math.max(0, from - got1) * vendor
-            info.partial = math.max(0, full2 - full1)
-            info.src = covered > 0 and "ladder" or "vendor"
-            return info.partial, info
+        -- Short on a ladder that did not show everything (cut short, or more
+        -- tiers than kept): not today's whole market for these units.
+        local cut = L.partial or (L.more or 0) > 0
+        if vendor or lack == 0 or not cut then
+            info.surplus = (c2 > c1 and got2 > from + n) and got2 - (from + n) or nil
+            info.age, info.t = age, L.t
+            if L.partial and covered > 0 then info.mark = "atMost" end
+            if vendor then
+                local full2 = c2 + math.max(0, from + n - got2) * vendor
+                local full1 = c1 + math.max(0, from - got1) * vendor
+                info.partial = math.max(0, full2 - full1)
+                info.src = covered > 0 and "ladder" or "vendor"
+                if info.src == "vendor" then info.mark = "exact" end
+                return info.partial, info
+            end
+            local cost = math.max(0, c2 - c1)
+            info.src, info.partial, info.short = "ladder", cost, lack
+            if lack > 0 then
+                info.mark, info.why = nil, "past the end of the listings"
+                return nil, info
+            end
+            return cost, info
         end
-        local cost = math.max(0, c2 - c1)
-        info.src, info.partial, info.short = "ladder", cost, lack
-        if lack > 0 then return nil, info end
-        return cost, info
     end
-    -- No ladder: the lowest price you know for every unit (vendor exact).
-    local p, src = Prof.ItemPrice(id)
-    if src == "unknown" then
-        info.short = n
-        return nil, info
-    end
-    if src == "vendor" then
-        info.src, info.partial = "vendor", p * n
+    local usual, ut, s = nil, nil, nil
+    if M and M.UsualPrice then usual, ut, s = M.UsualPrice(id) end
+    local ap, at, day
+    if not usual and M and M.AuctionatorPrice then ap, at, day = M.AuctionatorPrice(id) end
+    local market = usual or ap
+    if vendor and (not market or vendor <= market) then
+        info.src, info.partial = "vendor", vendor * n
         return info.partial, info
     end
-    info.src, info.estimated, info.partial = (src == "ah") and "ah" or "lowest", true, p * n
-    return info.partial, info
+    if usual then
+        info.src, info.mark, info.estimated, info.t = "usual", "about", true, ut
+        info.looks, info.few = s and s.looks, s and s.few or nil
+        info.partial = math.ceil(usual * n - 0.05)
+        return info.partial, info
+    end
+    if ap then
+        info.src, info.mark, info.estimated, info.t, info.day = "auctionator", "about", true, at, day
+        info.partial = math.ceil(ap * n - 0.05)
+        return info.partial, info
+    end
+    info.mark, info.short = nil, n
+    if ut and time() - ut > (M and M.USUAL_MAX_AGE or 0) then
+        info.why = "last seen " .. date("%a ", ut) .. tonumber(date("%d", ut)) .. date(" %b", ut) .. ": older than 14 days"
+    elseif not (ns.Prices.Entry and ns.Prices.Entry(id)) then
+        info.why = "never seen on the Auction House"
+    end
+    return nil, info
 end
 
 -- Cheapest way to get `n` of an item: buy them (BuyCost) or make them with a
@@ -282,13 +299,12 @@ function Prof.MoneyKnown(copper, unpriced, what)
     return "? (" .. unpriced .. " " .. what .. ")"
 end
 
--- "AH 25c, 2 h ago" / "AH ~25c (Wowhead average)" / "vendor 10c".
+-- "AH 25c, 2 h ago" / "vendor 10c" / "no price".
 function Prof.PriceText(id)
     local p, src, t = Prof.ItemPrice(id)
     if src == "vendor" then return "vendor " .. Prof.Money(p) end
     if src == "seen" then return "AH " .. Prof.Money(p) .. ", " .. ns.Prices.Age(t) end
     if src == "auctionator" then return "AH " .. Prof.Money(p) .. ", Auctionator " .. ns.Prices.Age(t, src) end
-    if src == "ah" then return "AH ~" .. Prof.Money(p) .. " (Wowhead average)" end
     return "no price"
 end
 

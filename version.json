@@ -1,7 +1,13 @@
 {
-  "version": "0.37.0",
+  "version": "0.38.0",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.0",
+      "date": "2026-12-09",
+      "from": "0.37.0",
+      "note": "Economy 1b: the profit price rule"
+    },
     {
       "version": "0.37.0",
       "date": "2026-12-09",

@@ -101,9 +101,9 @@ scenarios.market_craft_price = function()
     local ns = setup()
     local M, Pr, D = ns.Market, ns.Prices, ns.ProfessionData
     local now = time()
-    -- No price of yours for linen: Wowhead's average (41c) stands in, marked.
+    -- No price of yours for linen: no craft price (the Wowhead average is never one).
     local c = M.CraftCost(2996)
-    check(c and c.each == 82 and c.estimated, "estimated from Wowhead: " .. tostring(c and c.each))
+    check(c == nil, "no Wowhead estimate: " .. tostring(c and c.each))
     -- No price anywhere: no number.
     local saved = D.items[2589]
     D.items[2589] = nil

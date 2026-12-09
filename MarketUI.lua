@@ -114,12 +114,12 @@ local function DetailRows(id, extra)
         local diff = s.p and s.p > 0 and (each - s.p) / s.p or nil
         out[#out + 1] = { label = "Craft", text = HEX.white .. Money(each) .. "|r" .. HEX.muted
                 .. (craft.spare and " each, making one batch (whole stacks: materials left over)  ·  " or " each  ·  ") .. craft.r.name
-                .. (craft.estimated and "  (partly estimated)" or "") .. "|r",
+                .. (craft.estimated and "  (partly the usual price: about)" or "") .. "|r",
             cols = { Pct(diff) },
-            tooltip = function(o) ns.Tooltip.Text(o, { "Crafting price", "Materials of the cheapest recipe that makes it, at the best "
-                .. "known prices (vendor, your AH looks, else Wowhead's Classic Era average), divided by how many it makes.",
+            tooltip = function(o) ns.Tooltip.Text(o, { "Crafting price", "Materials of the cheapest recipe that makes it: a vendor, "
+                .. "the listings you read in the last day, else the usual price over 14 days; divided by how many it makes.",
                 "Right: against the lowest now (green = cheaper to craft).",
-                craft.estimated and "Some materials have no price of yours yet: Wowhead's average stands in." or nil }) end }
+                craft.estimated and "Some materials have no listings read in the last day: their usual price stands in (about)." or nil }) end }
     end
     if s.over > 0 then
         out[#out + 1] = { label = "Overpriced", text = HEX.bad .. s.over .. (s.over == 1 and " look" or " looks") .. "|r" .. HEX.muted
@@ -204,7 +204,7 @@ end
 UI.DetailRows = DetailRows
 
 -- "  ·  craft 1g 20s" on a Prices row, green when crafting is cheaper than
--- the lowest buyout, "~" when a material is priced by Wowhead's average.
+-- the lowest buyout, "~" when a material is priced at its usual price (about).
 local function CraftTag(id, lowest)
     local craft = Market.CraftCost(id)
     if not craft then return "" end

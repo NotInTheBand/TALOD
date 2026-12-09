@@ -128,6 +128,9 @@ scenarios.crafttrack_reagent_bag = function()
     check(#U.BagIDs("general") == 5, "general bags leave the reagent bag out")
     MOCK.FireEvent("BAG_UPDATE_DELAYED")
     check(U.ItemCount(2589) == 28, "item count")
+    -- A market for the route (the Wowhead average is never a price): making bolts from linen is cheaper.
+    ns.Prices.Record(2589, 41, 200, time(), 4, "Linen Cloth")
+    ns.Prices.Record(2996, 83, 50, time(), 4, "Bolt of Linen Cloth")
     local vest = ns.ProfessionData.recipes[2385]
     ns.CraftTrack.Start(vest, 2)
     local plan = ns.CraftTrack.Plan()

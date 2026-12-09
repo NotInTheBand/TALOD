@@ -779,20 +779,25 @@ end
 -- opts.grey: grey items get their Auction House price too (Sell junk weighs
 -- a grey the same way: one that sells well there is kept).
 -- opts.units: how many go up in one listing (default a full stack).
+-- opts.price / priceT / priceSrc, opts.noAH: see Market.ProfitSaleValue.
 function Market.SaleValue(id, opts)
     local _, _, quality, sell, bind = Market.ItemInfo(id)
     local d = DATA().items[id]
     local vendor = (type(sell) == "number" and sell > 0 and sell) or (d and d.sell) or 0
     local info = { vendor = vendor, bound = bind == 1 }
     if bind == 1 or (quality == 0 and not (opts and opts.grey)) then return vendor, vendor > 0 and "vendor" or nil, info end
-    local p, t, src = ns.Prices.Get(id)
+    -- opts.price: the profit rule's price stands in for your last look
+    -- (priceT / priceSrc with it); opts.noAH: the rule found none.
+    local p, t, src
+    if opts and opts.price then p, t, src = opts.price, opts.priceT, opts.priceSrc or "seen"
+    elseif not (opts and opts.noAH) then p, t, src = ns.Prices.Get(id) end
     local sales = Market.MySales(id)
     info.sales, info.rate, info.hard = sales, sales.rate, sales.hard
     if not p then
         info.unseen = true
         return vendor, vendor > 0 and "vendor" or nil, info
     end
-    if src == "seen" then
+    if src == "seen" and not (opts and opts.price) then
         local fair, s, over = Market.FairPrice(id)
         -- The usual price stands in: it is as old as the looks it comes from,
         -- not as new as the odd look it replaces.
@@ -1405,19 +1410,250 @@ function Market.WarmUsedIn()
     usedIndex = usedIndex or index
 end
 
--- One craft's materials, bought along the price ladders (Professions.BuyCost:
--- the cheapest auctions first, a vendor when cheaper), against what the
--- product brings: Market.SaleValue (the better of the Auction House, after
--- the cut and your sell rate, and the vendor) times what one craft makes.
--- { cost, value, profit, priced, seen, unknown, guessed }: cost is the priced
--- part; unknown = a material nobody has a price for (then no profit, priced
--- false: never a guess shown as a number); priced = both sides known.
+---------------------------------------------------------------------------
+-- The profit price rule: which price a profit may count on, per role
+---------------------------------------------------------------------------
+-- Buying materials (Professions.BuyCost), selling what you craft
+-- (Market.SellPrice) and the materials already in your bags
+-- (Market.BagPrice) each take a price with a mark: "exact", "atMost" (only
+-- part of the list was read: the real price cannot be higher), "about" (the
+-- usual price or Auctionator: not today's listings) or nothing (unknown, ?).
+-- A ladder counts while it is fresh: under a day old, and no newer look
+-- replaced it (a browse row or a search without a ladder). The usual price
+-- counts while its newest look is at most two weeks old, checked when read,
+-- never inside the memo. Auctionator only from today or yesterday, and only
+-- after the usual price. Wowhead's average is never a price: it is not this
+-- realm's market.
+local FRESH_LADDER = 86400
+local USUAL_MAX_AGE = 14 * 86400
+local LADDER_SCAN = 1800     -- a ladder this close to the full scan came from it
+Market.FRESH_LADDER, Market.USUAL_MAX_AGE = FRESH_LADDER, USUAL_MAX_AGE
+
+-- The usual price when it may still price something: price, its newest
+-- look's time, the statistics. nil (with the time) when too old or missing.
+function Market.UsualPrice(id)
+    local s = Market.Stats(id)
+    if not (s and s.usual and s.usual > 0) then return nil, s and s.usualT, s end
+    local t = s.usualT
+    if not t or time() - t > USUAL_MAX_AGE then return nil, t, s end
+    return s.usual, t, s
+end
+
+-- Auctionator's price from today or yesterday: price, time, "today" / "yesterday".
+function Market.AuctionatorPrice(id)
+    local get = ns.Prices.FromAuctionator
+    local p, t = nil, nil
+    if get then p, t = get(id) end
+    if not (p and t) then return nil end
+    local word = ns.Prices.Age(t, "auctionator")
+    if word ~= "today" and word ~= "yesterday" then return nil end
+    return p, t, word
+end
+
+-- The item's ladder while it may price something (see above), else nil and
+-- the ladder that was too old or replaced.
+function Market.FreshLadder(id)
+    local L = ns.Prices.Ladder(id)
+    if not (L and L.t) or time() - L.t > FRESH_LADDER then return nil, L end
+    local e = ns.Prices.Entry(id)
+    if e and type(e.t) == "number" and e.t > L.t + 600 then return nil, L end
+    return L
+end
+
+-- Where a ladder came from, in words: "full scan 20:14" / "your search Sat 5 Dec 20:14".
+local function LookWord(id, t)
+    local e = id and ns.Prices.Entry(id)
+    local what = (e and type(e.scan) == "number" and math.abs(e.scan - t) <= LADDER_SCAN) and "full scan" or "your search"
+    if date("%Y%m%d", t) == date("%Y%m%d", time()) then return what .. " " .. date("%H:%M", t) end
+    return what .. " " .. date("%a ", t) .. tonumber(date("%d", t)) .. date(" %b %H:%M", t)
+end
+
+function Market.Ordinal(n)
+    local r = n % 100
+    local suffix = (r >= 11 and r <= 13) and "th" or ({ "st", "nd", "rd" })[n % 10] or "th"
+    return n .. suffix
+end
+
+-- The price of the q-th unit on other sellers' ladder L (now at depth):
+-- unit price, "exact" ("atMost" on a partial ladder), true when cheap tiers
+-- were skipped. Tiers under half the usual price are skipped only when the
+-- units under that line, added together, are thin (THIN_SHARE of the usual
+-- supply, or one auction when the supply is unknown), and only from
+-- OUTLIER_LOOKS looks on. nil when the q-th unit is past the kept tiers.
+function Market.DepthPrice(q, L, s)
+    q = math.max(1, math.floor(q or 1))
+    local line
+    if s and s.usual and (s.looks or 0) >= OUTLIER_LOOKS then
+        local under = s.usual / OUTLIER_FACTOR
+        local units, auctions = 0, 0
+        for _, t in ipairs(L.tiers) do
+            local o = t.q - (t.m or 0)
+            if t.u < under and o > 0 then
+                units = units + o
+                auctions = auctions + ((t.k and t.k > 0) and math.ceil(o / t.k) or 1)
+            end
+        end
+        local thin
+        if s.avgN and s.avgN > 0 then thin = units <= s.avgN * THIN_SHARE else thin = auctions <= 1 end
+        if units > 0 and thin then line = under end
+    end
+    local got = 0
+    for _, t in ipairs(L.tiers) do
+        local o = t.q - (t.m or 0)
+        if o > 0 and not (line and t.u < line) then
+            got = got + o
+            if got >= q then return t.u, L.partial and "atMost" or "exact", line ~= nil end
+        end
+    end
+    return nil
+end
+
+-- Why an item has no price, in words for "? (...)".
+local function UnknownWhy(id, s, usualT, L)
+    if usualT and time() - usualT > USUAL_MAX_AGE then
+        return "last seen " .. date("%a ", usualT) .. tonumber(date("%d", usualT)) .. date(" %b", usualT) .. ": older than 14 days"
+    end
+    if L and L.partial then return "only part of the list was read" end
+    if not s then return "never seen on the Auction House" end
+    return "no vendor or Auction House price"
+end
+
+-- A crafted item's price per unit before the cut, for q units: the lower of
+-- the usual price and now at depth; a partial ladder may lower it ("at
+-- most"), never raise it; else Auctionator. Returns { p, mark, kind
+-- ("depth" / "usual" / "auctionator"), q, t, looks, few, day, skipped, id }
+-- or nil and why.
+function Market.SellPrice(id, q)
+    q = math.max(1, math.floor(q or 1))
+    local u, ut, s = Market.UsualPrice(id)
+    local L, old = Market.FreshLadder(id)
+    local d, dmark, skipped
+    if L then d, dmark, skipped = Market.DepthPrice(q, L, s) end
+    if d and (not u or d <= u) then
+        return { p = d, mark = dmark, kind = "depth", q = q, t = L.t, skipped = skipped or nil, id = id, partial = L.partial or nil }
+    end
+    if u then return { p = u, mark = "about", kind = "usual", t = ut, looks = s.looks, few = s.few or nil, id = id } end
+    local ap, at, word = Market.AuctionatorPrice(id)
+    if ap then return { p = ap, mark = "about", kind = "auctionator", t = at, day = word, id = id } end
+    return nil, UnknownWhy(id, s, ut, L or old)
+end
+
+-- Materials in your bags, per unit before the cut: now at depth when the
+-- ladder is fresh and whole, else the usual price (not the lower of the two;
+-- a partial ladder is ignored), else Auctionator. Same shape as SellPrice.
+function Market.BagPrice(id, q)
+    q = math.max(1, math.floor(q or 1))
+    local u, ut, s = Market.UsualPrice(id)
+    local L, old = Market.FreshLadder(id)
+    if L and not L.partial then
+        local d = Market.DepthPrice(q, L, s)
+        if d then return { p = d, mark = "exact", kind = "depth", q = q, t = L.t, id = id } end
+    end
+    if u then return { p = u, mark = "about", kind = "usual", t = ut, looks = s.looks, few = s.few or nil, id = id } end
+    local ap, at, word = Market.AuctionatorPrice(id)
+    if ap then return { p = ap, mark = "about", kind = "auctionator", t = at, day = word, id = id } end
+    return nil, UnknownWhy(id, s, ut, L or old)
+end
+
+-- What n of your own bag's materials would bring: after the cut, or the
+-- vendor when it pays more. Returns copper (not rounded), mark, the price
+-- table (nil: unknown, with why as the fourth return).
+function Market.BagWorth(id, n)
+    local _, _, _, sell = Market.ItemInfo(id)
+    local d = DATA().items[id]
+    local vendor = (type(sell) == "number" and sell > 0 and sell) or (d and d.sell) or 0
+    local bp, why = Market.BagPrice(id, n)
+    if not bp then
+        if vendor > 0 then return vendor * n, "exact", { kind = "vendor", sell = true, id = id } end
+        return nil, nil, nil, why
+    end
+    local net = Market.Net(bp.p)
+    if vendor > net then return vendor * n, "exact", { kind = "vendor", sell = true, id = id } end
+    return net * n, bp.mark, bp
+end
+
+-- What a crafted item brings per unit under the rule, for q units: the rule's
+-- price through SaleValue (the cut, your sell rate, the vendor when it pays
+-- more). Returns value, how, info (info.rule = the price, info.mark).
+function Market.ProfitSaleValue(id, q)
+    local sp, why = Market.SellPrice(id, q)
+    local v, how, info
+    if sp then
+        v, how, info = Market.SaleValue(id, { price = sp.p, priceT = sp.t, priceSrc = sp.kind == "auctionator" and "auctionator" or "seen" })
+    else
+        v, how, info = Market.SaleValue(id, { noAH = true })
+        info.why = why
+    end
+    info.rule = sp
+    if how == "ah" then info.mark = sp.mark elseif how == "vendor" then info.mark = "exact" end
+    return v, how, info
+end
+
+-- A total's mark from its two sides (Design's rule): any ? is ?; else any
+-- about is about; a cost "at most" with an exact sale is "at least"; a sale
+-- "at most" with an exact cost is "at most"; both "at most" pull opposite
+-- ways: about.
+function Market.TotalMark(sale, cost)
+    if not sale or not cost or sale == "unknown" or cost == "unknown" then return "unknown" end
+    if sale == "about" or cost == "about" then return "about" end
+    if sale == "atMost" and cost == "atMost" then return "about" end
+    if cost == "atMost" then return "atLeast" end
+    if sale == "atMost" then return "atMost" end
+    return "exact"
+end
+
+-- Good or bad colour only when the sign is certain.
+function Market.SignSure(v, mark)
+    if type(v) ~= "number" then return false end
+    return mark == nil or mark == "exact" or (mark == "atLeast" and v > 0) or (mark == "atMost" and v < 0)
+end
+
+-- The basis of a price in words (Design's section 7), for a BuyCost info or a
+-- SellPrice / BagPrice table: "20th cheapest listing, your search 20:14",
+-- "first listings only, ...", "usual over 14 days" / "usual from 2 looks",
+-- "vendor, built-in list", "Auctionator, today", "? (why)".
+function Market.BasisText(b)
+    if not b then return "?" end
+    local kind = b.kind or b.src
+    if kind == "vendor" then return b.sell and "vendor" or "vendor, built-in list" end
+    if kind == "usual" then
+        if b.few and b.looks then return "usual from " .. b.looks .. (b.looks == 1 and " look" or " looks") end
+        return "usual over 14 days"
+    end
+    if kind == "auctionator" then return "Auctionator, " .. (b.day or "today") end
+    if kind == "depth" or kind == "ladder" then
+        local look = b.t and LookWord(b.id, b.t) or "your search"
+        if b.partial or b.mark == "atMost" then return "first listings only, " .. look end
+        if kind == "ladder" then
+            return (b.n and b.n > 1 and ("cheapest " .. b.n .. " listed, ") or "cheapest listing, ") .. look
+        end
+        return ((b.q or 1) > 1 and (Market.Ordinal(b.q) .. " cheapest listing, ") or "cheapest listing, ") .. look
+    end
+    return "? (" .. (b.why or "no vendor or Auction House price") .. ")"
+end
+
+-- "about " / "at most " / "at least " / "" before a price in words.
+function Market.MarkWord(mark)
+    return (mark == "about" and "about ") or (mark == "atMost" and "at most ") or (mark == "atLeast" and "at least ") or ""
+end
+
+-- One craft's materials, bought by the profit rule (Professions.BuyCost),
+-- against what the product brings: Market.ProfitSaleValue (the rule's
+-- price after the cut and your sell rate, or the vendor when it pays more)
+-- times what one craft makes.
+-- { cost, value, profit, priced, seen, unknown, guessed, mark, costMark,
+-- saleMark, why }: cost is the priced part; unknown = a material nobody has
+-- a price for (then no profit, priced false: never a guess shown as a
+-- number); priced = both sides known; mark = the profit's (TotalMark); why =
+-- the inputs that made it about / at most, in words.
 -- crafts (optional, default 1): the materials of that many crafts bought
--- together (one whole stack can serve them all). Fourth return: true when
--- only whole stacks were for sale and some materials are left over.
+-- together (one whole stack can serve them all). Returns cost, guessed,
+-- unknown, spare (only whole stacks were for sale and some materials are
+-- left over), the cost's mark and its inputs { { id, info } }.
 local function MaterialsCost(r, P, crafts)
     crafts = crafts or 1
     local cost, guessed, unknown, spare = 0, false, false, false
+    local about, atMost, inputs = false, false, {}
     for _, rg in ipairs(r.reagents or {}) do
         local c, info = P.BuyCost(rg[1], rg[2] * crafts)
         if c then
@@ -1426,43 +1662,68 @@ local function MaterialsCost(r, P, crafts)
             unknown = true
             cost = cost + (info and info.partial or 0)
         end
-        -- An old ladder (Prof.BuyCost's stale) is an estimate of today's cost too.
-        if info and (info.estimated or info.stale or info.src == "ah") then guessed = true end
+        if info and info.mark == "about" then about = true end
+        if info and info.mark == "atMost" then atMost = true end
+        if info and info.estimated then guessed = true end
         if info and info.surplus then spare = true end
+        inputs[#inputs + 1] = { id = rg[1], info = info }
     end
-    return cost, guessed, unknown, spare
+    local mark = unknown and "unknown" or (about and "about") or (atMost and "atMost") or "exact"
+    return cost, guessed, unknown, spare, mark, inputs
 end
 Market.MaterialsCost = MaterialsCost
 
+-- The inputs of a total that are not exact, in words: "Linen Cloth: about
+-- (usual over 14 days)".
+local function WhyLines(inputs, saleId, saleInfo)
+    local out = {}
+    for _, x in ipairs(inputs or {}) do
+        local m = x.info and x.info.mark
+        if m == "about" or m == "atMost" then
+            out[#out + 1] = Market.ItemText(x.id) .. ": " .. Market.MarkWord(m) .. "(" .. Market.BasisText(x.info) .. ")"
+        end
+    end
+    local rule = saleInfo and saleInfo.rule
+    if saleInfo and (saleInfo.mark == "about" or saleInfo.mark == "atMost") and rule then
+        out[#out + 1] = Market.ItemText(saleId) .. " sells " .. Market.MarkWord(saleInfo.mark) .. "(" .. Market.BasisText(rule) .. ")"
+    end
+    return out
+end
+Market.WhyLines = WhyLines
+
 function Market.CraftProfit(r)
     local P = ns.Professions
-    local cost, guessed, unknown = MaterialsCost(r, P)
-    local out = { cost = cost, guessed = guessed, unknown = unknown or nil }
+    local cost, guessed, unknown, _, costMark, inputs = MaterialsCost(r, P)
+    local out = { cost = cost, guessed = guessed, unknown = unknown or nil, costMark = costMark, inputs = inputs }
     if r.creates then
-        local v, how, info = Market.SaleValue(r.creates)
         local makes = r.makes or 1
+        local v, how, info = Market.ProfitSaleValue(r.creates, makes)
         if how then
             out.value, out.how = v * makes, how
             out.seen, out.seenSrc, out.rate, out.hard = info.t, info.src, info.rate, info.hard
             out.rateUnknown, out.few, out.stale = info.rateUnknown, info.few, info.stale
+            out.rule, out.saleMark = info.rule, info.mark
             if not unknown then out.profit, out.priced = out.value - cost, true end
         end
+        out.saleWhy = info.why
         local _, _, _, sell = Market.ItemInfo(r.creates)
         out.vendor = sell and sell * makes or nil
+        out.mark = out.priced and Market.TotalMark(out.saleMark, costMark) or "unknown"
+        out.why = WhyLines(inputs, r.creates, info)
     end
     return out
 end
 
--- `crafts` crafts of a recipe against their materials, the planner's rule:
--- the products are worth the AH value only for as many as the market listed
--- at your last look, the rest the vendor price (a market of 3 does not buy
--- 30); the materials are what buying all of them costs along the ladders.
--- Returns profit, or nil when a material or the product has no price.
+-- `crafts` crafts of a recipe made from your bags: the products count by the
+-- profit rule for that many units, worth the AH value only for as many as
+-- the market listed at your last look and the rest the vendor price (a market
+-- of 3 does not buy 30); the materials count at what they would bring if you
+-- sold them instead (Market.BagWorth). Returns profit and its mark, or nil
+-- when a material or the product has no price.
 function Market.BatchProfit(r, crafts)
-    local P = ns.Professions
-    if not (P and r.creates) or crafts <= 0 then return nil end
+    if not r.creates or crafts <= 0 then return nil end
     local units = crafts * (r.makes or 1)
-    local v, how, info = Market.SaleValue(r.creates)
+    local v, how, info = Market.ProfitSaleValue(r.creates, units)
     if not how then return nil end
     local worth = units * v
     if how == "ah" then
@@ -1475,13 +1736,15 @@ function Market.BatchProfit(r, crafts)
         local atAH = math.min(units, listed)
         worth = atAH * v + (units - atAH) * (info.vendor or 0)
     end
-    local cost = 0
+    local cost, about = 0, false
     for _, rg in ipairs(r.reagents or {}) do
-        local c = P.BuyCost(rg[1], rg[2] * crafts)
+        local c, mark = Market.BagWorth(rg[1], rg[2] * crafts)
         if not c then return nil end
         cost = cost + c
+        if mark == "about" then about = true end
     end
-    return math.floor(worth + 0.5) - cost
+    local mark = Market.TotalMark(info.mark or "exact", about and "about" or "exact")
+    return math.floor(worth - cost + 0.5), mark
 end
 
 -- What one unit costs to craft: the cheapest recipe that makes it, one
@@ -1509,7 +1772,7 @@ function Market.CraftCost(id)
 end
 
 -- One craft's materials against your bags: { reagents = { { id, need, have,
--- unit, src, t, sub, craft } }, canMake, buyCost, unknown }. canMake = crafts
+-- unit, src, t, sub, info, craft } }, canMake, buyCost, unknown }. canMake = crafts
 -- your bags cover now; buyCost = the materials one craft needs that your bags
 -- lack, bought along the ladders (unknown = how many of them have no price;
 -- buyCost is then the priced part). sub = all `need` bought (nil: unknown).
@@ -1523,8 +1786,8 @@ function Market.CraftPlan(r, bags)
         local id, need = rg[1], rg[2]
         local have = bags[id] and bags[id].n or 0
         local unit, src, t = P.ItemPrice(id)
-        local sub = P.BuyCost(id, need)
-        local e = { id = id, need = need, have = have, unit = unit, src = src, t = t, sub = sub }
+        local sub, subInfo = P.BuyCost(id, need)
+        local e = { id = id, need = need, have = have, unit = unit, src = src, t = t, sub = sub, info = subInfo }
         -- Making `need` takes whole crafts: 1 Silver Contact is a whole craft of
         -- 5 (one bar), not a fifth of one. craft.whole = what those crafts cost.
         local craft = Market.CraftCost(id)
