@@ -355,9 +355,36 @@ def rehash_ms(to):
     return best
 
 
-def run(name, verbose):
+FRESH_AGAIN = "FRESH_AGAIN"
+
+
+def lua_to_py(v):
+    """A Lua table of numbers / tables (a frame test's runs) as Python lists and dicts."""
+    if lua51.lua_type(v) != "table":
+        return v
+    keys = list(v.keys())
+    if all(isinstance(k, int) for k in keys) and sorted(keys) == list(range(1, len(keys) + 1)):
+        return [lua_to_py(v[k]) for k in sorted(keys)]
+    return {k: lua_to_py(v[k]) for k in keys}
+
+
+def py_to_lua(lua, v):
+    if isinstance(v, list):
+        return lua.table_from([py_to_lua(lua, x) for x in v])
+    if isinstance(v, dict):
+        return lua.table_from({k: py_to_lua(lua, x) for k, x in v.items()})
+    return v
+
+
+def run(name, verbose, fresh=None):
+    """fresh: what a frame test carried out of its earlier loads (T.frameRuleFresh in scenarios.lua). A test whose
+    frame rule fails asks for another fresh load (a new Lua state, nothing interned or warmed) by raising
+    FRESH_AGAIN with FRESH_OUT set; each step is then judged at its cheapest over the loads, up to the test's own
+    count. A busy machine only adds CPU time, so a real cost shows in every load and cannot be dodged."""
     lua = lua51.LuaRuntime(unpack_returned_tuples=True)
     g = lua.globals()
+    if fresh is not None:
+        g.FRESH_IN = py_to_lua(lua, fresh)
     if name == REPLY_SAMPLES_SCENARIO:
         rows = reply_samples() or []
         g.REPLY_SAMPLES = lua.table_from([lua.table_from({"text": r.get("text") or "", "status": r.get("status") or "",
@@ -405,6 +432,12 @@ def run(name, verbose):
                 ok, err = False, "db() keys in the code that no default declares (add one or Store.EXTRA_KEYS): " + ", ".join(unread)
     except Exception as e:  # lupa raises LuaError
         ok, err = False, str(e)
+        carried = g.FRESH_OUT
+        if FRESH_AGAIN in err and carried is not None:
+            if verbose:
+                for line in g.MOCK.prints.values():
+                    print("   chat:", line)
+            return run(name, verbose, lua_to_py(carried))
     if verbose or not ok:
         for line in g.MOCK.prints.values():
             print("   chat:", line)

@@ -2850,12 +2850,56 @@ local function frameRule(label, runs, limit, slices, sliceLimit)
     return { first = first, median = median, held = held, slice = sliceMedian }
 end
 
+-- The same rule over up to `loads` fresh loads (each a new Lua state: run.py
+-- reruns the scenario when it raises FRESH_AGAIN with FRESH_OUT set). Each
+-- run's k-th frame of a step is taken at its cheapest over the loads so far, and
+-- another load is asked for only while the rule fails. A busy machine only adds
+-- CPU time (a sibling hardware thread, the shared cache), so the cheapest load
+-- is the nearest to the real cost; a real first-time cost is paid in every load
+-- and still fails (the near-miss mutant in scenarios_sell_junk_lists.lua).
+-- expectFail: a mutant's own run; returns the verdict instead of checking.
+local function frameJudge(runs, limit)
+    limit = limit or FRAME_LIMIT
+    local worsts = {}
+    for k, costs in ipairs(runs) do
+        local w = 0
+        for _, c in ipairs(costs) do w = math.max(w, c) end
+        worsts[k] = w
+    end
+    local sorted = {}
+    for k, w in ipairs(worsts) do sorted[k] = w end
+    table.sort(sorted)
+    local first, median, held = worsts[1] or 0, sorted[math.floor((#sorted + 1) / 2)] or 0, (frameHeld(runs))
+    return { first = first, median = median, held = held, ok = first <= limit and median <= limit and held <= limit }
+end
+local function frameRuleFresh(label, runs, loads, expectFail)
+    loads = loads or 3
+    local n, merged = 1, runs
+    if FRESH_IN and FRESH_IN.runs then
+        n = FRESH_IN.n + 1
+        merged = {}
+        for k, costs in ipairs(runs) do
+            merged[k] = {}
+            local before = FRESH_IN.runs[k] or {}
+            for i, c in ipairs(costs) do merged[k][i] = math.min(c, before[i] or math.huge) end
+        end
+    end
+    local verdict = frameJudge(merged)
+    if not verdict.ok and n < loads then
+        FRESH_OUT = { runs = merged, n = n }
+        error("FRESH_AGAIN (" .. label .. ": load " .. n .. " of " .. loads .. ")")
+    end
+    print(string.format("%s: %d fresh load(s), each frame at its cheapest over them", label, n))
+    if expectFail then return verdict, n end
+    return frameRule(label, merged), n
+end
+
 -- More scenarios live in tests/scenarios_<area>.lua (run.py finds them):
 -- each file is a chunk called with (scenarios, T), T holding the helpers.
 local T = { check = check, boot = boot, slash = slash, printed = printed, plateAdd = plateAdd,
     plateRemove = plateRemove, setTarget = setTarget, alertText = alertText, resetOutput = resetOutput,
     fishingSetup = fishingSetup, castStart = castStart, castStop = castStop, catch = catch,
-    frameRule = frameRule, frameHeld = frameHeld, sliceWatch = sliceWatch, FRAME_LIMIT = FRAME_LIMIT }
+    frameRule = frameRule, frameRuleFresh = frameRuleFresh, frameJudge = frameJudge, frameHeld = frameHeld, sliceWatch = sliceWatch, FRAME_LIMIT = FRAME_LIMIT }
 for _, path in ipairs(EXTRA_SCENARIO_FILES or {}) do
     local chunk = assert(loadfile(path))
     chunk(scenarios, T)

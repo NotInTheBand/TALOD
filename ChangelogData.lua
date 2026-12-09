@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.2", d = "2026-12-09", from = "0.38.1", text = [[
+### Changed
+
+- **Auction House › Sell junk:** the Sold, Always sell and Never sell lists are prepared in the background after a
+  change, so opening one the first time no longer costs a long frame with a thousand items on it.]] },
     { v = "0.38.1", d = "2026-12-09", from = "0.38.0", text = [[
 ### Changed
 

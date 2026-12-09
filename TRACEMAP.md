@@ -97,7 +97,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, known recipes saved with their spell ID (`skills[char].recipes`, else `true`; contract TC01), crafting log, buying costs by the profit price rule (`Prof.BuyCost`: fresh ladder, at most, usual, Auctionator, never the Wowhead average); Professions tabs (Profit shows each price's basis and mark) |
 | `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); the LootChat and SellJunk modules |
 | `PriceChart.lua` | Price graph with volume |
-| `MarketUI.lua` | The Auction House page |
+| `MarketUI.lua` | The Auction House page (Sell junk's Sold / Always sell / Never sell rows prepared by the background warm-up, `UI.FormatJunkRows`) |
 | `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker |
 | `AHHelper.lua` | AH scan panel, full scan, one search per click |
 | `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
@@ -177,7 +177,7 @@ module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rul
 
 | Path | What |
 |---|---|
-| `tests/run.py` | Runs every scenario in a fresh Lua state (needs `lupa`) plus file checks: brand, look, keys, outbox, container (sell), ignore, bindings, globals, release, bundle; `--only a,b`, `--no-cross` |
+| `tests/run.py` | Runs every scenario in a fresh Lua state (needs `lupa`) plus file checks: brand, look, keys, outbox, container (sell), ignore, bindings, globals, release, bundle; `--only a,b`, `--no-cross`; a frame test may ask for more fresh loads (`FRESH_AGAIN`, `T.frameRuleFresh` in `scenarios.lua`: each frame at its cheapest over up to N new Lua states) |
 | `tests/scenarios*.lua` | Scenarios by area (each `scenarios_<area>.lua` is found by `run.py`) |
 | `tests/wowmock.lua` | The game API mock (units, bags, clock, events, secret values) |
 | `tests/cross_version.py`, `tests/cross_version.lua` | Old version's saved data through the new code and back |

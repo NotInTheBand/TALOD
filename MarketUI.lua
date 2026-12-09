@@ -792,12 +792,29 @@ local function FormatAll()
             n = n + 1
             if n % 32 == 0 then ns.Data.Step() end
         end
+        if not soldRows[e] then
+            soldRows[e] = ns.Data.Row(SoldRow, e, { key = e, id = Junk.SaleId and Junk.SaleId(e) or IdOfLink(e.link) })
+        end
     end
     for id in pairs(type(ns.DB().sellJunkMarks) == "table" and ns.DB().sellJunkMarks or {}) do
         if type(id) == "number" and not markFormatted[id] then
             MarkItem(id)
             n = n + 1
             if n % 32 == 0 then ns.Data.Step() end
+        end
+    end
+    -- The list rows too: opening Always sell / Never sell the first time then
+    -- reuses them (as every later open does) instead of making 1000 at once.
+    for _, which in ipairs({ "always", "never" }) do
+        local rows = markRows[which]
+        for _, e in ipairs(Junk.MarkList(which)) do
+            local r = rows[e.id]
+            if not r or r.at ~= e.at then
+                e.which = which
+                rows[e.id] = ns.Data.Row(MarkRow, e, { id = e.id, at = e.at })
+                n = n + 1
+                if n % 64 == 0 then ns.Data.Step() end
+            end
         end
     end
     if Junk.WarmNames then Junk.WarmNames() end

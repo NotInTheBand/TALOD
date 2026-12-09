@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.38.2 — 2026-12-09
+
+### Changed
+
+- **Auction House › Sell junk:** the Sold, Always sell and Never sell lists are prepared in the background after a
+  change, so opening one the first time no longer costs a long frame with a thousand items on it.
+
 ## 0.38.1 — 2026-12-09
 
 ### Changed

@@ -1,7 +1,13 @@
 {
-  "version": "0.38.1",
+  "version": "0.38.2",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.2",
+      "date": "2026-12-09",
+      "from": "0.38.1",
+      "note": "Sell junk lists: rows prepared in the warm-up; frame test judged over fresh loads (R3-1)"
+    },
     {
       "version": "0.38.1",
       "date": "2026-12-09",
