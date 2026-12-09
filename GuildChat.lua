@@ -841,6 +841,37 @@ local function Build(rec, from, lower, to, off, maxRows, maxBytes)
     ns.Utils.SortBy(rows, function(id) return string.format("%010d", tonumber(id:match("^(%d+)"))) .. id end, true, true)
     for _, id in ipairs(rows) do line(P, "P^" .. id) end
 
+    -- The sessions and their P rows alone leave no room for a chat line: cut
+    -- at the end of the last session that, with K and the P rows of its hours,
+    -- stays within half the room, so the block holds whole sessions and room
+    -- for their chat lines. When not even the first session fits, halve. A cut
+    -- just before the first chat line instead would be met again by the next
+    -- export (from that receipt) and send nothing more.
+    local half = from + math.floor((to - from) / 2)
+    if #K + #Sl + #P >= maxRows or bytes >= maxBytes then
+        local r, b, keep, pi = #K, 0, nil, 1
+        for _, s in ipairs(K) do b = b + #s + 1 end
+        for j, s in ipairs(Sl) do
+            r, b = r + 1, b + #s + 1
+            local stop = spans[j][2]
+            while P[pi] and tonumber(P[pi]:match("^P%^(%d+)")) <= stop do
+                r, b = r + 1, b + #P[pi] + 1
+                pi = pi + 1
+            end
+            if r > maxRows / 2 or b > maxBytes / 2 then break end
+            keep = j
+        end
+        local stop = keep and spans[keep][2]
+        if stop and stop > from and stop < to then
+            if rec.gen ~= gen then return false end
+            return nil, stop
+        end
+        if not keep and half > from then
+            if rec.gen ~= gen then return false end
+            return nil, half
+        end
+    end
+
     -- C: the lines, in order; where the budget runs out, the export ends.
     -- The site takes them by time: one older than the last kept is left out.
     local cut, lastC
@@ -862,6 +893,11 @@ local function Build(rec, from, lower, to, off, maxRows, maxBytes)
                 if #C + #K + #Sl + #P > maxRows or bytes > maxBytes then
                     C[#C] = nil
                     cut = ts - 1
+                    -- No chat line would go: never end the block just before
+                    -- the first one (the next export would stop there again).
+                    -- Halve: the window shrinks until the line fits, or ends
+                    -- before it and moves the cursor forward.
+                    if #C == 0 or cut <= lower then cut = half end
                     break
                 end
             end

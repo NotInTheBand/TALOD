@@ -92,7 +92,7 @@ local ROW_GAP = 2
 -- game sizes the box from the wrapped lines when shown again. The lines are
 -- the game's own (GameTooltipTextLeftN), shared with every tooltip, so the
 -- width is given back (0 = sized by its text) at the next open and on hide.
-local ROW_TIP_MAX, ROW_TIP_MARGIN, ROW_TIP_PAD = 420, 16, 20
+local ROW_TIP_MAX, ROW_TIP_MARGIN, ROW_TIP_PAD, ROW_TIP_BOTTOM = 420, 16, 20, 4
 local wrapped = {}
 Unwrap = function()
     for i = #wrapped, 1, -1 do
@@ -287,7 +287,13 @@ function Builder:Show()
     -- Its size is known once shown: capped (wrapped and shown again to
     -- size the box), then placed.
     if self.rowOwner then
-        if Tip.WrapRow(self.tip) then self.tip:Show() end
+        if Tip.WrapRow(self.tip) then
+            self.tip:Show()
+            -- Room under the last wrapped line, so its descenders never sit on
+            -- the border (the box is sized again at the next Show).
+            local h = self.tip:GetHeight()
+            if type(h) == "number" and h > 0 then self.tip:SetHeight(h + ROW_TIP_BOTTOM) end
+        end
         Tip.PlaceOnRow(self.tip, self.rowOwner)
     end
     return self

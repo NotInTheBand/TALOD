@@ -6,6 +6,14 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.36.12", d = "2026-12-09", from = "0.36.11", text = [[
+### Fixed
+
+- **Guild chat for your guild's bot (officers):** after a long time with many short play sessions and few guild chat
+  lines, or with many members online, an export could stop moving forward and never send the chat lines that came
+  next. An export now always moves forward, so every line goes out once over the next exports.
+- **Tooltips on rows:** a tooltip whose text wraps has a little more room at the bottom, so its last line never
+  touches the border.]] },
     { v = "0.36.11", d = "2026-12-09", from = "0.36.10", text = [[
 ### Added
 
