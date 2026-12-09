@@ -515,12 +515,15 @@ function Desk.BuildDeals()
         local c = Prices.LadderColumns(d.id, cols)
         if c and math.abs(c.t - d.s.t) <= 600 then
             local limit = d.usual * Market.DEAL_FACTOR
-            local units, cost = 0, 0
+            local units, cost, ended = 0, 0, true
             for k = 1, c.count do
-                if c.u[k] > limit then break end
+                if c.u[k] > limit then ended = false break end
                 local q = c.q[k] - c.m[k]
                 units, cost = units + q, cost + q * c.u[k]
             end
+            -- Some auctions not seen, or units above the kept tiers past a walk
+            -- that reached their end: more may sit under the deal price.
+            d.atLeast = (c.partial or (ended and c.more > 0)) or nil
             -- Resold at the usual price: expected with your sell rate, else only
             -- "if all resold" (never sorted as if it were sure).
             local _, _, rate = Market.SaleCounts(d.id)

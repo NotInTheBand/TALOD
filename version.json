@@ -1,7 +1,13 @@
 {
-  "version": "0.36.12",
+  "version": "0.37.0",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.37.0",
+      "date": "2026-12-09",
+      "from": "0.36.12",
+      "note": "Economy 1: AH search result inside a look, neutral house, Deals at least, unknown deposit, Gold notice"
+    },
     {
       "version": "0.36.12",
       "date": "2026-12-09",

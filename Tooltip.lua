@@ -93,6 +93,7 @@ local ROW_GAP = 2
 -- the game's own (GameTooltipTextLeftN), shared with every tooltip, so the
 -- width is given back (0 = sized by its text) at the next open and on hide.
 local ROW_TIP_MAX, ROW_TIP_MARGIN, ROW_TIP_PAD, ROW_TIP_BOTTOM = 420, 16, 20, 4
+local ROW_PAIR_GAP = 20       -- the game's space between a label and its value
 local wrapped = {}
 Unwrap = function()
     for i = #wrapped, 1, -1 do
@@ -103,14 +104,20 @@ Unwrap = function()
 end
 local unwrapHooked = false
 
+-- The widest a row tooltip's line may be (in the tooltip's own scale).
+local function RowCap(tip)
+    local ts, us = tip:GetEffectiveScale() or 1, UIParent:GetEffectiveScale() or 1
+    local sw = (UIParent:GetWidth() or 0) * us / ts
+    return math.min(ROW_TIP_MAX, sw - ROW_TIP_MARGIN) - ROW_TIP_PAD
+end
+Tip.RowCap = RowCap
+
 -- Returns true when a line was given the capped width.
 function Tip.WrapRow(tip)
     local name = tip.GetName and tip:GetName()
     local n = tip.NumLines and tip:NumLines()
     if type(name) ~= "string" or type(n) ~= "number" then return false end
-    local ts, us = tip:GetEffectiveScale() or 1, UIParent:GetEffectiveScale() or 1
-    local sw = (UIParent:GetWidth() or 0) * us / ts
-    local cap = math.min(ROW_TIP_MAX, sw - ROW_TIP_MARGIN) - ROW_TIP_PAD
+    local cap = RowCap(tip)
     if cap <= 0 then return false end
     local any = false
     for i = 1, n do
@@ -203,8 +210,26 @@ function Builder:Pair(label, value, tone, labelTone)
     self:Header()
     local lr, lg, lb = RGB(labelTone, "label")
     local r, g, b = RGB(tone, "value")
-    self.tip:AddDoubleLine(label or " ", tostring(value), lr, lg, lb, r, g, b)
+    local tip = self.tip
+    tip:AddDoubleLine(label or " ", tostring(value), lr, lg, lb, r, g, b)
     self.n = self.n + 1
+    -- A row's tooltip is capped in width, and the game cuts a value that does
+    -- not fit beside its label ("10c ea..."): such a line becomes one line,
+    -- "Label: value", that wraps (Tip.WrapRow), never cut. Built from our own
+    -- label and value, never read back from the line.
+    if self.rowOwner then
+        local name, n = tip.GetName and tip:GetName(), tip.NumLines and tip:NumLines()
+        local left = type(name) == "string" and type(n) == "number" and _G[name .. "TextLeft" .. n]
+        local right = left and _G[name .. "TextRight" .. n]
+        local lw, rw = left and left:GetStringWidth(), right and right:GetStringWidth()
+        if type(lw) == "number" and type(rw) == "number" and lw + rw + ROW_PAIR_GAP > RowCap(tip) then
+            left:SetText((label and label ~= " " and (label .. ": ") or "")
+                .. string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+                .. tostring(value) .. "|r")
+            right:SetText("")
+            right:Hide()
+        end
+    end
     return self
 end
 

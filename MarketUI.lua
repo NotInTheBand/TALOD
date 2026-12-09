@@ -1022,13 +1022,15 @@ end
 
 local function DealRow(d)
     local _, icon = Market.ItemInfo(d.id)
+    -- A partial ladder: the units and their cost are a floor.
+    local floor = d.atLeast and (HEX.muted .. ">= |r") or ""
     local each = d.p or d.s.p
     local usual = math.floor(d.usual + 0.5)
     local under = (each and d.usual > 0) and (each / d.usual - 1) or nil
     return {
         icon = icon,
         text = Market.ItemText(d.id) .. HEX.muted .. "  " .. Supply(d.s.n, d.s.a) .. "  ·  " .. Prices.Age(d.s.t) .. "|r" .. Market.MoveTag(d.id),
-        cols = { DealGain(d), d.cost and Money(d.cost) or ns.UNKNOWN, d.units and tostring(d.units) or ns.UNKNOWN,
+        cols = { DealGain(d), d.cost and (floor .. Money(d.cost)) or ns.UNKNOWN, d.units and (floor .. tostring(d.units)) or ns.UNKNOWN,
             under and Pct(under) or ns.UNKNOWN, HEX.muted .. Money(usual) .. "|r", HEX.white .. Money(each) .. "|r" },
         sort = { d.totalGain or d.gainIfAll or d.gain, d.cost, d.units, under and -under, usual, each },
         tooltip = function(owner)
@@ -1047,12 +1049,17 @@ local function DealRow(d)
             else
                 t:Line("How many are listed at that price: search it on the Auction House (a full look).", "muted")
             end
+            if d.units and d.atLeast then
+                t:Line("At least: the last look did not show every auction, so more may be listed at that price.", "muted")
+            end
             t:Note("Look " .. Prices.Age(d.s.t) .. ": check it is still there.")
             t:Hint("Click: search it in the open Auction House (one search per click).")
             t:Show()
         end,
     }
 end
+
+UI.DealRow = DealRow
 
 local function BuildDeals(parent)
     local v = CreateFrame("Frame", nil, parent)
@@ -1082,7 +1089,8 @@ local function BuildDeals(parent)
                 return { count = #deals }
             end,
         })
-        self.card.sub:SetText(data.count .. " items under their usual price  ·  click one for its prices")
+        self.card.sub:SetText((data.count == 1 and "1 item under its usual price" or (data.count .. " items under their usual price"))
+            .. "  ·  click one for its prices")
     end
     return v
 end

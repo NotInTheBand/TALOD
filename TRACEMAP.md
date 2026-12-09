@@ -162,8 +162,10 @@ module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rul
 | Data reset, missing or "set aside" | `/talod data` (`Store.Report`): `store.legacy` notes, `store.quarantine`, `store.parked` (newer or failed versions kept whole) |
 | "edited" warning on a store | tamper seal (`Store.SealState`, `SealOf` in `Store.lua`) |
 | The game refused a TALOD call (`ADDON_ACTION_FORBIDDEN` / `BLOCKED`) | `TALODDB.refusalLog` (one line per name a session: time, F/B, function, count, L = lockdown, first `File.lua:line`, `via` game function, open windows) and `/talod probe` (`Probe.lua`); this session's stacks in `TALODDB.refusals` |
-| A row tooltip off screen or in the wrong place | `Tip.PlaceOnRow` (`Tooltip.lua`): rows marked `tipRow` are placed above, else below, clamped to the screen; its lines added wrapping, long lines capped by `Tip.WrapRow` (widths given back on hide / next open); no edges yet: screen middle; a wrapped one gets 4 more at the bottom |
+| A row tooltip off screen or in the wrong place | `Tip.PlaceOnRow` (`Tooltip.lua`): rows marked `tipRow` are placed above, else below, clamped to the screen; its lines added wrapping, long lines capped by `Tip.WrapRow` (widths given back on hide / next open); no edges yet: screen middle; a wrapped one gets 4 more at the bottom; a label + value too wide for the cap becomes one wrapped "Label: value" line (`Builder:Pair`) |
 | A game API behaves differently on a client | `/talod probe` (`Probe.lua`; last report in `TALODDB.lastProbe`) |
+| The AH search list says "none listed" after a search | `Helper.CheckResult` (`AHHelper.lua`): reads the look under the open house (`Prices.HouseKey()`), read since the click when its newest sighting `l` (else its first, `t`) is at or after it; `Prices.Record` sets `l` |
+| A deal's units or cost read ">=" | `Desk.BuildDeals` (`AuctionDesk.lua`): `atLeast` when the ladder was partial or the walk reached the kept tiers' end with `more` above |
 | AH scan stopped or partial | `TALODDB.ahScanLog`, `/talod ah log` (`AHHelper.lua`) |
 | Sell junk refused or stopped | the one chat line and probe line "sell junk:" (`Market.Junk`, refusal window) |
 | A whisper or invite never went | `Outbox.lua` queue and throttle hold (`outboxBurst`) |

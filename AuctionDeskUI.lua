@@ -431,7 +431,8 @@ local function MineRow(it)
     if it.status == "sold" then
         result = a.received and (HEX.good .. Money(a.received - (a.deposit or 0)) .. "|r") or ns.UNKNOWN
     elseif it.status == "expired" or it.status == "cancelled" then
-        result = HEX.bad .. "-" .. Money(a.deposit or 0) .. "|r"
+        -- The deposit lost; unknown when the post was not seen (never "-0").
+        result = a.deposit and (HEX.bad .. "-" .. Money(a.deposit) .. "|r") or ns.UNKNOWN
     else
         result = ns.UNKNOWN
     end
@@ -444,6 +445,8 @@ local function MineRow(it)
         tooltip = AuctionTooltip(it),
     }
 end
+
+UI.MineRow = MineRow
 
 -- Every row of the list (all filters), counted by status: the live listings
 -- of this character (with the posting time from the log when it matches),

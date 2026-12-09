@@ -236,9 +236,12 @@ end
 local function CheckResult()
     local w = state.waiting
     if not w then return end
-    local e = Prices.Entry(w.id)
+    -- The look is filed under the house it was read at (an Era neutral house
+    -- apart), and a read inside a look's window keeps the look's first time:
+    -- its newest sighting (l) says whether the search read it.
+    local e = Prices.Entry(w.id, Prices.HouseKey())
     local item = Current()
-    if e and e.t >= w.at then
+    if e and (e.l or e.t) >= w.at then
         state.results[w.id] = { p = e.p, n = e.n, a = e.a }
         state.message = string.format("%s: %s each  ·  %s auctions, %s units", item and item.name or "?", Money(e.p), tostring(e.a or "?"), tostring(e.n or "?"))
     elseif GetTime() - w.clock > RESULT_TIMEOUT then

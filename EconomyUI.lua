@@ -569,6 +569,13 @@ local VIEWS = {
     { key = "trades", label = "Trades", build = BuildTrades },
 }
 
+-- The notice's second sentence per tab (the line-level claim only where the lines are).
+local NOTICE = {
+    overview = "Some sums here may be off.",
+    trades = "Some sums here may be off.",
+    transactions = "Each line is a real change in your gold; where it came from is " .. ns.NAME .. "'s best guess.",
+}
+
 local function Build()
     frame = Style.Window(ns.FRAME .. "EconomyWindow", "Gold", nil, nil,
         { nav = "gold", settings = "gold", section = "Trade", hidden = true })
@@ -610,8 +617,16 @@ local function Build()
     line:SetPoint("TOPLEFT", PAD, -70)
     line:SetPoint("TOPRIGHT", -PAD, -70)
 
+    -- While the totals are reworked: a notice on every tab that cannot be
+    -- closed. The amounts are real gold changes; how they are summed and where
+    -- each came from (a guess from the open window) are not yet exact.
+    frame.notice = Style.Notice(nil, nil, { flat = true, parent = frame,
+        width = (frame:GetWidth() or 720) - 2 * PAD, tone = "threshold" })
+    frame.notice:SetPoint("TOPLEFT", PAD, -78)
+    frame.notice:SetPoint("TOPRIGHT", -PAD, -78)
+
     local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", PAD, -80)
+    body:SetPoint("TOPLEFT", frame.notice, "BOTTOMLEFT", 0, -8)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
     -- Built after login a view at a time (Data.Step pauses only between views in
     -- the prebuild job; the window's Show runs the rest first if it opens meanwhile).
@@ -633,6 +648,8 @@ function UI.Refresh()
     for _, b in ipairs(frame.ranges) do b:SetOn(b.range == state.range) end
     frame:SetStatus(UI.PageStatus().text)
     frame.tabs:Select(state.view)
+    frame.notice:Set({ headline = "Totals are being reworked.", sub = NOTICE[state.view] or NOTICE.overview })
+    frame.notice:Show()
     for key, v in pairs(views) do v:SetShown(key == state.view) end
     local v = views[state.view]
     v:Refresh()

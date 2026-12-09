@@ -13,7 +13,8 @@
 -- p copper per unit (lowest buyout), t when, n units listed, a auctions (or
 -- price rows for a commodity), c the character that saw it (Store.lua),
 -- b = 1 when only browse rows priced the look (their price may not be per
--- unit: Market never lets such looks set the usual price),
+-- unit: Market never lets such looks set the usual price), l the newest
+-- sighting merged into the look (only when later than t; absent = t),
 -- h older sightings { {t, p, n, a, c, b} }, d days
 -- "day:low:high:units,..." (day = t / 86400, the last MAX_DAYS days with a
 -- look: the price graph's long view after h's 30 looks roll off). Several
@@ -380,6 +381,9 @@ function Prices.Record(id, unit, qty, now, auctions, name, rough, fresh)
         end
         e.name = name
         e.c = ns.Store.Me() or e.c
+        -- t stays the look's first sighting (ages, history); l is its newest,
+        -- so a search inside the look's window still counts as read after it.
+        if now > e.t then e.l = math.max(e.l or 0, now) end
         return e
     end
     local h = e and e.h
@@ -488,8 +492,14 @@ function Prices.History(id, mode)
     return out
 end
 
-function Prices.Entry(id)
-    local realm = Realm(false)
+-- `house`: another house's key (the open one: Prices.HouseKey()); default yours.
+function Prices.Entry(id, house)
+    local realm
+    if house then
+        realm = db().prices[house]
+    else
+        realm = Realm(false)
+    end
     return realm and realm[id]
 end
 

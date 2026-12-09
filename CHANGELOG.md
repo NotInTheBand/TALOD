@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.37.0 — 2026-12-09
+
+### Fixed
+
+- **Auction House search list:** a search for an item you had already looked at in the last few minutes no longer ends
+  in "none listed (or no answer)": the price it read now counts. At a neutral auction house the search list now reads
+  that house's prices too.
+- **Auction House › Buy › Deals:** when the last look did not show every auction of an item, the units and their cost
+  now read ">=" (at least), and the tooltip says more may be listed at that price.
+- **Tooltips on rows:** a label and its value that do not fit side by side are shown as one line, "Label: value",
+  that wraps, so a value is never cut off.
+- **Auction House › My auctions:** an expired or cancelled auction whose deposit is not known shows "?" instead of
+  "-0".
+
+### Changed
+
+- **Gold page:** a notice at the top of each tab says the totals are being reworked. Each transaction is a real change
+  in your gold; where it came from is {name}'s best guess.
+
 ## 0.36.12 — 2026-12-09
 
 ### Fixed
