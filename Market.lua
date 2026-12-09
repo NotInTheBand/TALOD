@@ -1833,7 +1833,7 @@ function Market.CraftList(charKey, mode, opts)
         for _, r in ipairs(ns.Professions.Recipes(prof)) do
             if r.creates and r.skill <= s.rank and (opts.cooldowns or not r.cooldown) and (mode ~= "known" or (known and known[r.name])) then
                 local pr = Market.CraftProfit(r)
-                pr.r, pr.known, pr.cooldown = r, known and known[r.name] or false, r.cooldown and true or nil
+                pr.r, pr.known, pr.cooldown = r, (known and known[r.name]) and true or false, r.cooldown and true or nil
                 pr.margin = pr.profit and pr.cost > 0 and pr.profit / pr.cost or nil
                 if bags then
                     local n

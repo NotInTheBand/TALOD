@@ -1,7 +1,13 @@
 {
-  "version": "0.38.0",
+  "version": "0.38.1",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.1",
+      "date": "2026-12-09",
+      "from": "0.38.0",
+      "note": "Known recipes saved with their spell ID (TC01)"
+    },
     {
       "version": "0.38.0",
       "date": "2026-12-09",

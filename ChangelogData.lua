@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.1", d = "2026-12-09", from = "0.38.0", text = [[
+### Changed
+
+- **Known recipes** are saved with the recipe's number as well as its name, so tools that read your saved data can
+  tell them apart. Nothing changes in game; older versions read the new data as before.]] },
     { v = "0.38.0", d = "2026-12-09", from = "0.37.0", text = [[
 ### Changed
 

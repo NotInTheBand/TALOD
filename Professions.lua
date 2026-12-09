@@ -390,12 +390,45 @@ end
 -- (WoW Forever): C_TradeSkillUI, whose recipe IDs are the spell IDs of the
 -- data. Merged, never replaced: a search or filter shows only part of it.
 ---------------------------------------------------------------------------
+-- The saved value is the recipe's spell ID (the data's key) where the data
+-- names it, else true (contract TC01: TALOA prefers the ID). Every reader
+-- only tests it for truth, so older versions read an ID as known.
+local idByName   -- [prof][name] = spell ID; false when two recipes share a name
+local function RecipeId(prof, name)
+    if not idByName then
+        idByName = {}
+        for id, r in pairs(DATA.recipes) do
+            local p = idByName[r.prof] or {}
+            idByName[r.prof] = p
+            if p[r.name] == nil then p[r.name] = id else p[r.name] = false end
+        end
+    end
+    local id = idByName[prof] and idByName[prof][name]
+    return id or nil
+end
+
 local function KnownFor(prof)
     local c = ns.Skills and ns.Skills.Char()
     if not c then return nil end
     c.recipes = c.recipes or {}
-    c.recipes[prof] = c.recipes[prof] or {}
-    return c.recipes[prof]
+    local known = c.recipes[prof] or {}
+    c.recipes[prof] = known
+    -- A save from before 0.38.1 holds true: the data's names get their ID.
+    for name, v in pairs(known) do
+        if v == true then known[name] = RecipeId(prof, name) or true end
+    end
+    return known
+end
+
+-- Marks a recipe known; returns true when it was not known before.
+local function MarkKnown(known, prof, name, id)
+    local was = known[name]
+    if id and DATA.recipes[id] and DATA.recipes[id].name == name then
+        known[name] = id
+    else
+        known[name] = (type(was) == "number" and was) or RecipeId(prof, name) or true
+    end
+    return not was
 end
 
 local function ReadClassicWindow(api)
@@ -418,8 +451,7 @@ local function ReadClassicWindow(api)
         local values = { S.CallMulti(3, infoFn, i) }
         local name, kind = values[1], values[typePos]
         if type(name) == "string" and kind ~= "header" and kind ~= "subheader" then
-            if not known[name] then added = added + 1 end
-            known[name] = true
+            if MarkKnown(known, prof, name) then added = added + 1 end
         end
     end
     return prof, added
@@ -451,8 +483,7 @@ local function ReadModernWindow()
             local r = DATA.recipes[id]
             local name = r and r.name or S.Value(ri.name)
             if type(name) == "string" then
-                if not known[name] then added = added + 1 end
-                known[name] = true
+                if MarkKnown(known, prof, name, r and id or nil) then added = added + 1 end
             end
         end
     end
@@ -560,9 +591,10 @@ end
 -- the Auction House) would stay "not learned" until the window is read again.
 local function Learned(r)
     local known = r and KnownFor(r.prof)
-    if not known or known[r.name] then return end
-    known[r.name] = true
-    ns.Data.Changed("crafts")
+    if not known or type(known[r.name]) == "number" then return end
+    local was = known[r.name]
+    MarkKnown(known, r.prof, r.name, r.id)
+    if not was then ns.Data.Changed("crafts") end
 end
 Prof.Learned = Learned
 

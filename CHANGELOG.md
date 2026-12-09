@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.38.1 — 2026-12-09
+
+### Changed
+
+- **Known recipes** are saved with the recipe's number as well as its name, so tools that read your saved data can
+  tell them apart. Nothing changes in game; older versions read the new data as before.
+
 ## 0.38.0 — 2026-12-09
 
 ### Changed

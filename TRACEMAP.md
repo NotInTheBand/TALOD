@@ -94,7 +94,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Skills.lua` | Skill lines and the skill-up log |
 | `EnhanceData.lua`, `Enhance.lua` | Generated enhancement data; enchants and kits that fit your gear |
 | `Prices.lua` | AH prices seen, ladders, own listings, bids, price history (Auctionator fallback) |
-| `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, crafting log, buying costs by the profit price rule (`Prof.BuyCost`: fresh ladder, at most, usual, Auctionator, never the Wowhead average); Professions tabs (Profit shows each price's basis and mark) |
+| `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, known recipes saved with their spell ID (`skills[char].recipes`, else `true`; contract TC01), crafting log, buying costs by the profit price rule (`Prof.BuyCost`: fresh ladder, at most, usual, Auctionator, never the Wowhead average); Professions tabs (Profit shows each price's basis and mark) |
 | `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); the LootChat and SellJunk modules |
 | `PriceChart.lua` | Price graph with volume |
 | `MarketUI.lua` | The Auction House page |
