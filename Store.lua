@@ -2123,6 +2123,7 @@ Store.EXTRA_KEYS = {
     sellJunkGrayDefault = true,   -- Sell junk's one-time switch to Gray only (0.34.4)
     overviewWidth = true,         -- the Overview's dragged width; nil = each tab's natural width (0.35.1)
     refusals = true,              -- this session's calls the game refused (Probe.lua: 3 kept, the rest counted) (0.35.2)
+    panelCombatCheck = true,      -- the Overview's fight-start check: lockdown and protection, last 5 fights (0.36.10)
 }
 
 local MAX_LEGACY = 100

@@ -129,8 +129,8 @@ scenarios.fishing_safety_swap_button = function()
     equip(GREATSWORD, nil)
     check(FS.Weapons().mh == GREATSWORD and FS.Weapons().oh == nil, "two-hander, no off hand")
     check(not b:IsShown(), "hidden once the pole is gone")
-    MOCK.lockdown = true
     MOCK.FireEvent("PLAYER_REGEN_DISABLED")
+    MOCK.lockdown = true
     equip(POLE, nil)
     MOCK.Tick(0.3)
     check(not b:IsShown(), "not shown in combat")
@@ -140,8 +140,8 @@ scenarios.fishing_safety_swap_button = function()
     check(b:IsShown() and b:GetAttribute("macrotext") == "/equipslot 16 Claymore", "set after combat: " .. tostring(b:GetAttribute("macrotext")))
 
     -- Shown before combat: it stays through the fight, even after the pole is gone.
-    MOCK.lockdown = true
     MOCK.FireEvent("PLAYER_REGEN_DISABLED")
+    MOCK.lockdown = true
     equip(GREATSWORD, nil)
     check(b:IsShown(), "stays usable in combat")
     MOCK.lockdown = false

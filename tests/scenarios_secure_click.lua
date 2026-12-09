@@ -272,8 +272,10 @@ scenarios.secure_float_pieces_above_overlays = function()
     end
     -- The overlays keep their place: still over the panel's rows.
     for _, o in ipairs(overlays) do
-        local a = anchorsOf(o)[1]
-        check(a and a._parent == TALODPanel, "overlay still covers a panel row")
+        -- On its own holder (never anchored to the panel), over a row of the panel.
+        local a = o.row
+        local _, _, _, px, py = o:GetPoint(1)
+        check(a and a._parent == TALODPanel and px >= a:GetLeft() and py == a:GetTop(), "overlay still covers a panel row")
         check(Above(o, TALODPanel), "overlay above its panel")
     end
     -- Under the HUD: the swap and lure buttons stay above it.

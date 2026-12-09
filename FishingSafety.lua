@@ -408,9 +408,10 @@ end
 
 ---------------------------------------------------------------------------
 -- Weapon row: a secure macro button over the HUD's Weapon row, same macro as
--- the swap button (one click, one equip). It is anchored to the row, so it is
--- set up out of combat only and hidden when combat starts (the HUD stays
--- movable); the swap button under the HUD covers the fight.
+-- the swap button (one click, one equip). It sits on the row's screen place,
+-- never anchored to the row (that would make the HUD protected), set up out
+-- of combat only and hidden when combat starts (the row may move); the swap
+-- button under the HUD covers the fight.
 ---------------------------------------------------------------------------
 local rowButton
 -- Set by this module's own PLAYER_REGEN_DISABLED: InCombatLockdown() is
@@ -457,7 +458,9 @@ end
 function Safety.UpdateRowButton()
     if combatLocked or InCombatLockdown() then return end
     local UI = ns.FishingUI
-    local row = UI and UI.HUDRowByKey and UI.HUDRowByKey("weapon")
+    local hud = UI and UI.HUDFrame and UI.HUDFrame()
+    -- Only over a HUD on screen: a button left over a hidden HUD would still take clicks.
+    local row = hud and hud:IsVisible() and UI.HUDRowByKey and UI.HUDRowByKey("weapon")
     local w = row and db().enabled and db().fishSwapRow and Fishing.PoleEquipped() == true and Safety.SwapWeapons()
     local text = w and Safety.MacroText(w)
     if not text then return ClearRowButton() end
@@ -468,24 +471,20 @@ function Safety.UpdateRowButton()
         b:SetAttribute("macrotext", text)
         b.macro = text
     end
-    if b.row ~= row then
-        local hud = UI.HUDFrame()
-        b:SetScale(hud and hud:GetScale() or 1)
-        b:SetFrameStrata(hud and hud:GetFrameStrata() or "MEDIUM")
-        b:SetFrameLevel((row:GetFrameLevel() or 1) + 5)
-        b:ClearAllPoints()
-        b:SetAllPoints(row)
-        b.row = row
+    -- Placed by the row's screen edges, never anchored to it (FishingGear.lua).
+    if not (ns.FishingGear and ns.FishingGear.PlaceOverRow(b, row, UI.HUDFrame())) then
+        if b:IsShown() then b:Hide() end
+        return
     end
     if not b:IsShown() then b:Show() end
 end
 
--- Anchored to the HUD: away before combat locks it in place.
+-- Over a HUD row that may move in the fight: away before combat starts.
 local function HideRowButton()
     if not rowButton then return end
     rowButton:Hide()
     rowButton:ClearAllPoints()
-    rowButton.row = nil
+    rowButton.row, rowButton._x, rowButton._y, rowButton._w, rowButton._h = nil, nil, nil, nil, nil
 end
 
 -- Colors are no protected change: the border turns red in combat too.
@@ -618,6 +617,19 @@ end
 Fishing.AddSlash(Slash, "safety [on|off]")
 ns.Options.AddSection("fishing", { groups = { { label = "Safety", build = BuildGroup } } })
 ns.FishingUI.AddHUDLine(WeaponRow)
+
+-- The HUD hidden or dragged (also docked to the Overview while that is
+-- dragged): the Weapon row's button follows at once (it waits in a fight;
+-- PLAYER_REGEN_ENABLED runs it again).
+local function FollowHUD() ns.SafeCall(Safety.UpdateRowButton) end
+ns.FishingUI.OnHUDBuilt(function(hud)
+    if hud.HookScript then
+        hud:HookScript("OnHide", FollowHUD)
+        hud:HookScript("OnDragStop", FollowHUD)
+    end
+    local panel = _G[ns.FRAME .. "Panel"]
+    if panel and panel.HookScript then panel:HookScript("OnDragStop", FollowHUD) end
+end)
 ns.FishingUI.AddHUDLine(NearestRow)
 ns.FishingUI.OnHUDUpdated(function() Safety.UpdateRowButton() end)
 -- On the fishing page's Now tab: the swap macro rides along (click copies it).

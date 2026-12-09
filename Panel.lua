@@ -302,10 +302,28 @@ local function Row(i)
     return r
 end
 
+-- The target buttons' holder: a frame of its own on UIParent, never anchored
+-- to the panel. A protected frame anchored to a row would make that row, and
+-- through it the panel, protected: the panel could then not grow, shrink or
+-- move in a fight (blocked SetHeight / SetPoint). The holder covers the screen
+-- and takes no mouse; each button sits on it by the row's screen position. The
+-- game hides it for every fight (a state driver), so no button can sit over a
+-- row that moved. Made out of combat only (the buttons are).
+local holder
+local function Holder()
+    if holder then return holder end
+    local h = ns.CreateFrameSafe("Frame", ns.FRAME .. "PanelClicks", UIParent, "SecureHandlerStateTemplate")
+    h:SetAllPoints(UIParent)
+    if RegisterStateDriver then RegisterStateDriver(h, "visibility", "[combat] hide; show") end
+    holder = h
+    return h
+end
+Panel.Holder = function() return holder end
+
 local function ClickButton(i)
     local b = clicks[i]
     if b then return b end
-    b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+    b = CreateFrame("Button", nil, Holder(), "SecureActionButtonTemplate")
     b:RegisterForClicks("AnyUp", "AnyDown")
     b:SetAttribute("type", "target")
     -- Over the name: the row lightens, the name cell gets a light box and
@@ -390,12 +408,24 @@ local function PlaceClick(i, r, e, x, w, h)
     b.entry = e
     r.nameCell = r.nameCell or {}
     r.nameCell[1], r.nameCell[2], r.nameCell[3] = x, w, h
-    -- Placed again only when its row or cell changed (the same row each update otherwise).
-    if b.row ~= r or b._x ~= x or b._w ~= w or b._h ~= h then
-        b.row, b._x, b._w, b._h = r, x, w, h
+    -- The name cell's place on the screen, in the holder's units: the button
+    -- is never anchored to the row. A row not laid out yet has no edges: the
+    -- button waits for the next update.
+    local left, top = r:GetLeft(), r:GetTop()
+    if not (left and top) then
+        if b:IsShown() then b:Hide() end
+        Panel.pendingClicks = true
+        return
+    end
+    local k = (r:GetEffectiveScale() or 1) / (holder:GetEffectiveScale() or 1)
+    local bx, by, bw, bh = (left + x) * k, top * k, w * k, h * k
+    b.row = r
+    -- Placed again only when the cell moved (the same place each update otherwise).
+    if b._x ~= bx or b._y ~= by or b._w ~= bw or b._h ~= bh then
+        b._x, b._y, b._w, b._h = bx, by, bw, bh
         b:ClearAllPoints()
-        b:SetPoint("TOPLEFT", r, "TOPLEFT", x, 0)
-        b:SetSize(w, h)
+        b:SetPoint("TOPLEFT", holder, "BOTTOMLEFT", bx, by)
+        b:SetSize(bw, bh)
     end
     local strata, level = frame:GetFrameStrata(), frame:GetFrameLevel() + 10
     if b:GetFrameStrata() ~= strata then b:SetFrameStrata(strata) end
@@ -923,7 +953,12 @@ local function Create()
     frame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         SavePosition(self)
+        -- The target buttons follow at once, not at the next update.
+        Panel.Update()
     end)
+    -- Hidden by any path (not only Update's): the invisible target buttons
+    -- leave with it, or a click on the empty screen would still target.
+    frame:HookScript("OnHide", function() Panel.HideClicks() end)
     frame:SetScript("OnMouseWheel", function(_, delta)
         local was = Panel.scroll or 0
         Panel.scroll = math.max(0, math.min(Panel.scrollMax or 0, was - (delta or 0)))
@@ -999,6 +1034,31 @@ local function Create()
     frame.footerRight:SetPoint("BOTTOMRIGHT", -9, 6)
     frame.footerRight:SetJustifyH("RIGHT")
     frame.footerRight:SetWordWrap(false)
+    -- A footer line cut with "..." shows whole in its tooltip. The strip takes
+    -- the mouse only for the tooltip where the client allows it, so a drag on
+    -- it still moves the panel; otherwise it hands the drag on.
+    local hit = CreateFrame("Frame", nil, frame)
+    hit:SetPoint("BOTTOMLEFT", 1, 1)
+    hit:SetPoint("BOTTOMRIGHT", -1, 1)
+    hit:SetHeight(FOOTER - 3)
+    if hit.SetMouseMotionEnabled and hit.SetMouseClickEnabled then
+        hit:SetMouseMotionEnabled(true)
+        hit:SetMouseClickEnabled(false)
+    else
+        hit:EnableMouse(true)
+        hit:RegisterForDrag("LeftButton")
+        hit:SetScript("OnDragStart", function() local f = frame:GetScript("OnDragStart") if f then f(frame) end end)
+        hit:SetScript("OnDragStop", function() local f = frame:GetScript("OnDragStop") if f then f(frame) end end)
+    end
+    hit:SetScript("OnEnter", function(self)
+        local fs, full = frame.footer, frame.footer.full
+        if not (full and full ~= "" and fs:IsShown()) then return end
+        if fs.IsTruncated and not fs:IsTruncated() then return end
+        ns.Tooltip.Text(self, { full })
+    end)
+    hit:SetScript("OnLeave", HideTooltip)
+    hit:Hide()
+    frame.footerHit = hit
     -- "Suggested none" with its reason on hover (Suggest a target on).
     frame.sugHit = CreateFrame("Frame", nil, frame)
     frame.sugHit:SetHeight(SUGLINE)
@@ -1064,31 +1124,45 @@ local function TargetLine()
     return Style.HEX.muted .. "Target|r " .. who .. targetText
 end
 
--- The footer: in a fight the combat strip in the danger tint; out of
--- combat today's target line and "click a name to target". Returns its
--- height (0 when there is nothing to say).
+-- The footer: one line inside the panel. In a fight the combat strip in the
+-- danger tint and one string after its tag: the target line, or without a
+-- target the hint (never both, never over each other). Out of combat the
+-- target line and "click a name to target". A line too long is cut with
+-- "..." and shows whole in its tooltip. Returns its height (0 when there is
+-- nothing to say).
+Panel.COMBAT_FOOTER = "Rows only show. Click the nameplate to target."
 local function DrawFooter(d)
     local inCombat = combatLocked or InCombatLockdown()
     local target = TargetLine()
     frame.footerBg:SetShown(inCombat)
     frame.combatTag:SetShown(inCombat)
     frame.footer:ClearAllPoints()
+    local text, right
     if inCombat then
         frame.footerBg:SetColorTexture(ns.GetColor("danger")[1], ns.GetColor("danger")[2], ns.GetColor("danger")[3], 0.10)
         frame.combatTag:Set("In combat", "danger", false)
-        frame.footer:SetPoint("LEFT", frame.combatTag, "RIGHT", 6, 0)
-        frame.footer:SetText("Rows only show. Click the nameplate to target.")
-        frame.footerRight:SetText(target or "")
+        text = target or Panel.COMBAT_FOOTER
+        -- Bottom edges on both ends (the tag sits at 4, the line at 6): a
+        -- "RIGHT" on the panel would pull the line to the panel's middle.
+        frame.footer:SetPoint("BOTTOMLEFT", frame.combatTag, "BOTTOMRIGHT", 6, 2)
     else
+        text = target
+        right = (target and d.panelClickTarget) and (Style.HEX.muted .. "click a name to target|r") or nil
         frame.footer:SetPoint("BOTTOMLEFT", 9, 6)
-        frame.footer:SetText(target or "")
-        frame.footerRight:SetText((target and d.panelClickTarget) and (Style.HEX.muted .. "click a name to target|r") or "")
     end
-    frame.footer:SetPoint("RIGHT", frame.footerRight, "LEFT", -8, 0)
+    if right then
+        frame.footer:SetPoint("RIGHT", frame.footerRight, "LEFT", -8, 0)
+    else
+        frame.footer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -9, 6)
+    end
+    frame.footer:SetText(text or "")
+    frame.footer.full = text
+    frame.footerRight:SetText(right or "")
     local shown = inCombat or target ~= nil
     frame.footer:SetShown(shown)
-    frame.footerRight:SetShown(shown)
+    frame.footerRight:SetShown(shown and right ~= nil)
     frame.footerLine:SetShown(shown)
+    frame.footerHit:SetShown(shown)
     return shown and FOOTER or 0, target ~= nil
 end
 
@@ -1129,8 +1203,20 @@ local function UpdateEnemiesList(d, now)
 end
 
 local ovList, wideShown = {}, false
+-- Safety net: should anything protected still hang on the panel in a fight,
+-- its layout waits for the end of combat instead of a blocked call per update.
+local function GeometryLocked()
+    if not (InCombatLockdown() and frame.IsProtected) then return false end
+    if frame:IsProtected() then
+        Panel.pendingLayout = true
+        return true
+    end
+    return false
+end
+
 function Panel.Update()
     if not frame then return end
+    if GeometryLocked() then return end
     local d = db()
     if not d.enabled or not d.panelShown then
         frame:Hide()
@@ -1219,9 +1305,48 @@ function Panel.Update()
     end
 end
 
+-- The panel was hidden: its target buttons go too. In lockdown a secure
+-- button is never touched (the holder is hidden for the fight anyway): the
+-- change waits for the end of combat, when Update places them again.
+function Panel.HideClicks()
+    if combatLocked or InCombatLockdown() then
+        Panel.pendingClicks = true
+        return
+    end
+    for i = 1, #clicks do PlaceClick(i, nil, nil) end
+end
+
 -- Before combat lockdown: detach and hide every secure button so nothing
 -- protected depends on the panel during combat.
+-- In-game check (kept in saved data, read after a /reload): at the start of
+-- each fight, whether the game's lockdown had already begun when this ran and
+-- whether the panel or its first row counted as protected; then the same one
+-- update into the fight. Short lines, the last 5 fights.
+local function Flag(v) return v and "1" or "0" end
+local function Prot(f)
+    if not (f and f.IsProtected) then return "-" end
+    local p, explicit = f:IsProtected()
+    return explicit and "E" or Flag(p)
+end
+local function CheckLine(stage)
+    return stage .. " L" .. Flag(InCombatLockdown()) .. " P" .. Prot(frame) .. " R" .. Prot(rows[1] or (ns.OverviewUI and ns.OverviewUI.rows and ns.OverviewUI.rows[1]))
+end
+local function RecordCheck(line, append)
+    local d = db()
+    local log = type(d.panelCombatCheck) == "table" and d.panelCombatCheck or {}
+    d.panelCombatCheck = log
+    if append and log[1] then
+        log[1] = log[1] .. " | " .. line
+    else
+        table.insert(log, 1, tostring(ns.VERSION) .. " " .. line)
+        while #log > 5 do table.remove(log) end
+    end
+end
+Panel.CheckLine = CheckLine
+
 local function EnterCombat()
+    RecordCheck(CheckLine("start"))
+    Panel.checkPending = true
     combatLocked = true
     Panel.CancelResize()
     if ns.OverviewUI and ns.OverviewUI.CancelLine then ns.OverviewUI.CancelLine() end
@@ -1230,7 +1355,7 @@ local function EnterCombat()
         b:Hide()
         b:ClearAllPoints()
         -- No anchor now: after combat PlaceClick must place it again.
-        b.row = nil
+        b.row, b._x, b._y, b._w, b._h = nil, nil, nil, nil, nil
     end
 end
 
@@ -1244,9 +1369,17 @@ local function PlateChanged(token)
     end
 end
 
+local function Tick()
+    if Panel.checkPending and InCombatLockdown() then
+        Panel.checkPending = nil
+        RecordCheck(CheckLine("in"), true)
+    end
+    Panel.Update()
+end
+
 ns.RegisterModule("Panel", {
     init = Create,
-    tick = Panel.Update,
+    tick = Tick,
     refresh = function()
         Panel.ApplyStyle()
         if ns.OverviewUI and ns.OverviewUI.Forget then ns.OverviewUI.Forget() end
@@ -1262,6 +1395,8 @@ ns.RegisterModule("Panel", {
             -- Combat over: the queued button changes happen now.
             combatLocked = false
             Panel.pendingClicks = false
+            Panel.pendingLayout = nil
+            Panel.checkPending = nil
             Panel.Update()
         end
     end,

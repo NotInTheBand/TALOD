@@ -248,14 +248,20 @@ scenarios.float_secure_untouched = function()
     for _, w in ipairs(MOCK.frames) do
         if w._template == "SecureActionButtonTemplate" and w._name == nil and w:GetAttribute("type") == "target" then overlay = w end
     end
-    -- It covers the row's name cell (click a name to target), placed on that row.
+    -- It covers the row's name cell (click a name to target), placed by the
+    -- cell's screen position on its own holder, never anchored to the row.
     local p = overlay and overlay._points[1]
-    check(overlay and overlay._parent == UIParent and #overlay._points == 1 and p[1] == "TOPLEFT" and p[2] == TALODPanel.rows[1]
-        and p[3] == "TOPLEFT", "target overlay anchored to its row's name cell")
+    local row = TALODPanel.rows[1]
+    check(overlay and overlay._parent == TALODPanelClicks and #overlay._points == 1 and p[1] == "TOPLEFT" and p[2] == TALODPanelClicks
+        and p[3] == "BOTTOMLEFT" and overlay.row == row and p[4] == row:GetLeft() + 3 and p[5] == row:GetTop(),
+        "target overlay over its row's name cell, on the holder")
     for key, rowKey in pairs({ TALODFishingWeaponRowButton = "weapon", TALODFishingLureAgainButton = "lure" }) do
         local b = _G[key]
         if b and b:IsShown() then
-            check(b._parent == UIParent and b._allPoints == ns.FishingUI.HUDRowByKey(rowKey), key .. " anchored to the HUD's " .. rowKey .. " row")
+            -- Over the row by its screen edges, never anchored to the HUD.
+            local r, p = ns.FishingUI.HUDRowByKey(rowKey), b._points[1]
+            check(b._parent == UIParent and b.row == r and #b._points == 1 and p[2] == UIParent
+                and p[4] == r:GetLeft() and p[5] == r:GetTop(), key .. " over the HUD's " .. rowKey .. " row")
         end
     end
 
@@ -287,8 +293,8 @@ scenarios.float_combat_waits = function()
     local ns = setup({})
     buildRest(ns)
     MOCK.prints = {}
-    MOCK.lockdown = true
     MOCK.FireEvent("PLAYER_REGEN_DISABLED")
+    MOCK.lockdown = true
     TALODPanel.floatBar.hide:Fire("OnClick", "LeftButton")
     check(TALODDB.panelShown == true and ns.Nav.PiecePending("panel") == false, "panel: waits")
     check(printed("Overview: hides when combat ends"), "panel: says so")

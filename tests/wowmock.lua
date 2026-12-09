@@ -160,6 +160,8 @@ function Widget:SetFormattedText(fmt, ...)
 end
 function Widget:GetStringHeight() return 14 end
 function Widget:GetStringWidth() return 100 end
+-- No layout engine: a test sets _truncated on a font string to say the game cut it with "...".
+function Widget:IsTruncated() return self._truncated == true end
 function Widget:SetTextColor(r, g, b, a) self._color = { r, g, b, a } end
 function Widget:GetTextColor() local c = self._color or { 1, 1, 1 } return c[1], c[2], c[3], c[4] or 1 end
 -- Colours kept so tests can read them back (the look's tones).
@@ -288,6 +290,130 @@ function CreateFrame(kind, name, parent, template)
     if template == "UIPanelButtonTemplate" then w._fs = NewWidget("FontString", nil, w) end
     if template and template:find("CheckButton") then w.Text = NewWidget("FontString", nil, w) end
     return w
+end
+
+-- Protected frames, as the game has them. A frame made from a secure template
+-- is protected; a frame a protected frame is anchored to becomes protected too
+-- (and so does the frame that one is anchored to, and so on), and stays so after
+-- the anchor is cleared: the strictest reading of the game's rule ([VERIFY] in
+-- game; TALOE keeps it the same way). In combat lockdown a protected frame's
+-- position, size and visibility calls do nothing and raise ADDON_ACTION_BLOCKED
+-- (no Lua error): kept in MOCK.blocked, so the scenario fails. UIParent is the
+-- game's own and never counts.
+local function Protect(w, kind)
+    if not w or type(w) ~= "table" or w == UIParent or w._protected then return end
+    w._protected = kind
+    -- Protection follows the anchor chain upward.
+    for _, p in ipairs(w._points or {}) do
+        local rel = p[2]
+        if type(rel) == "string" then rel = _G[rel] end
+        if type(rel) == "table" then Protect(rel, "anchor") elseif w._parent then Protect(w._parent, "anchor") end
+    end
+end
+MOCK.Protect = Protect
+local plainCreate = CreateFrame
+function CreateFrame(kind, name, parent, template)
+    local w = plainCreate(kind, name, parent, template)
+    if template and tostring(template):find("Secure") then w._protected = "explicit" end
+    return w
+end
+function Widget:IsProtected() return self._protected ~= nil, self._protected == "explicit" end
+local plainSetPoint = Widget.SetPoint
+function Widget:SetPoint(point, rel, ...)
+    if self._protected then
+        local r = rel
+        if type(r) == "string" then r = _G[r] end
+        if type(r) ~= "table" then r = self._parent end
+        Protect(r, "anchor")
+    elseif type(rel) == "table" and rel._protected and false then
+        -- (anchoring a plain frame to a protected one protects nothing)
+    end
+    -- A frame already protected (by an anchor) that anchors itself passes it on.
+    return plainSetPoint(self, point, rel, ...)
+end
+function Widget:SetAllPoints(rel)
+    self:ClearAllPoints()
+    self:SetPoint("TOPLEFT", rel or self._parent, "TOPLEFT", 0, 0)
+    self:SetPoint("BOTTOMRIGHT", rel or self._parent, "BOTTOMRIGHT", 0, 0)
+end
+local GUARDED = { "SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeight", "Show", "Hide",
+    "SetShown", "SetScale", "StartMoving", "StopMovingOrSizing" }
+for _, fn in ipairs(GUARDED) do
+    local plain = Widget[fn] or function() end
+    Widget[fn] = function(self, ...)
+        if MOCK.lockdown and self._protected and not MOCK.secureContext then
+            local label = (self._name or self._kind or "Frame") .. ":" .. fn .. "()"
+            MOCK.blocked[#MOCK.blocked + 1] = label
+            MOCK.protectedBlocked = MOCK.protectedBlocked or {}
+            MOCK.protectedBlocked[#MOCK.protectedBlocked + 1] = label
+            return
+        end
+        return plain(self, ...)
+    end
+end
+-- Edges without a layout engine: a frame's left and top follow its first
+-- anchor's frame plus the offsets (the anchor points' names are ignored);
+-- UIParent is 0 .. its size. Frames given _l / _t keep them.
+local function Edge(self, key, depth)
+    local own = self[key]
+    if own then return own end
+    if self == UIParent then return key == "_l" and 0 or UIParent._height end
+    if (depth or 0) > 30 then return nil end
+    local p = self._points and self._points[1]
+    if not p then return nil end
+    local rel, x, y = p[2], 0, 0
+    if type(rel) == "string" then rel = _G[rel] end
+    if type(rel) == "table" then x, y = tonumber(p[4]) or 0, tonumber(p[5]) or 0
+    else rel, x, y = self._parent, tonumber(p[2]) or 0, tonumber(p[3]) or 0 end
+    if not rel then return nil end
+    local base = Edge(rel, key, (depth or 0) + 1)
+    if not base then return nil end
+    return base + (key == "_l" and x or y)
+end
+function Widget:GetLeft() return Edge(self, "_l") end
+function Widget:GetTop() return Edge(self, "_t") end
+function Widget:GetBottom()
+    if self._b then return self._b end
+    local t, h = self:GetTop(), self:GetHeight()
+    return t and h and t - h or nil
+end
+function Widget:GetRight()
+    if self._r then return self._r end
+    local l, w = self:GetLeft(), self:GetWidth()
+    return l and w and l + w or nil
+end
+-- State drivers: "[combat] hide; show" on "visibility", run when combat starts
+-- and ends (MOCK.EnterCombat / LeaveCombat), inside the game's own code.
+MOCK.stateDrivers = {}
+function RegisterStateDriver(frame, state, values)
+    if MOCK.lockdown then MOCK.blocked[#MOCK.blocked + 1] = "RegisterStateDriver" return end
+    MOCK.stateDrivers[frame] = { state = state, values = values }
+end
+function UnregisterStateDriver(frame, state) MOCK.stateDrivers[frame] = nil end
+local function RunStateDrivers()
+    MOCK.secureContext = true
+    for f, d in pairs(MOCK.stateDrivers) do
+        if d.state == "visibility" then
+            local inCombat = MOCK.lockdown
+            local hide = inCombat and tostring(d.values):find("%[combat%]%s*hide")
+            if hide then f:Hide() else f:Show() end
+        end
+    end
+    MOCK.secureContext = false
+end
+MOCK.RunStateDrivers = RunStateDrivers
+-- Combat as the game runs it: PLAYER_REGEN_DISABLED before lockdown, the
+-- state drivers once it starts; at the end lockdown goes first, then
+-- PLAYER_REGEN_ENABLED.
+function MOCK.EnterCombat()
+    MOCK.FireEvent("PLAYER_REGEN_DISABLED")
+    MOCK.lockdown = true
+    RunStateDrivers()
+end
+function MOCK.LeaveCombat()
+    MOCK.lockdown = false
+    RunStateDrivers()
+    MOCK.FireEvent("PLAYER_REGEN_ENABLED")
 end
 
 UIParent = NewWidget("Frame", "UIParent")

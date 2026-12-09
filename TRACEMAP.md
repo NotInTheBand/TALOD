@@ -83,7 +83,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Journal.lua` | Sightings, kill-on-sight / avoid lists, notes; the Enemies page |
 | `Plates.lua` | Nameplate badges, target readout (Blizzard, Plater, EllesmereUI plates) |
 | `Overview.lua`, `OverviewUI.lua` | Overview data and its window |
-| `Panel.lua` | Enemies-nearby panel, secure click-to-target |
+| `Panel.lua` | Enemies-nearby panel, secure click-to-target. The target buttons sit on their own holder (`TALODPanelClicks`, on UIParent, hidden by the game in every fight), placed by each row's screen position out of combat and never anchored to the panel, so the panel grows, shrinks and moves in a fight; should the panel still be protected in a fight, its layout waits for the end (`Panel.pendingLayout`). Saved check `panelCombatCheck`: lockdown and protection at each fight's start, last 5 (`fix9_panel_in_combat_era`, `fix9_panel_in_combat_forever`, `fix9_layout_waits_when_protected`, `fix9_combat_check_saved`, `float_secure_untouched`, `overview_name_click_era`). The buttons leave with the panel on any hide (`OnHide`, queued in a fight) and follow a drag at once (`OnDragStop`) (`fix9_buttons_follow_panel_hide`, `fix9_buttons_follow_drag`). Footer: one line inside the panel; in a fight one string after the combat tag (the target line, else the hint), cut with "..." and whole in a tooltip (`fix9_footer_one_line_era`, `fix9_footer_one_line_forever`, `overview_traces_era`) |
 | `Safety.lua` | PvP flag indicator and warnings |
 | `Options.lua` | The Settings page, widgets, setting bindings |
 | `Archive.lua` | Load, put and read entries in `TALOD_Archive` |
@@ -102,7 +102,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `AHHelper.lua` | AH scan panel, full scan, one search per click |
 | `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
 | `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page |
-| `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures |
+| `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures. The HUD's secure buttons (apply lure, lure again, weapon row) are placed by the HUD's or the row's screen edges (`FishingGear.PlaceOverRow`), never anchored to the HUD, so the HUD can change in a fight (`fishing_gear_lure_button`, `fishing_safety_weapon_row`, `secure_no_restricted_calls_in_combat`); they leave with a hidden HUD and follow a drag of the HUD or of the docked Overview at once (`fix9_hud_buttons_follow`) |
 | `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records |
 | `GuildSync.lua` | Sharing between members over addon messages (consent, officer ranks, wire format at the top) |
 | `GuildActivity.lua` | Guild chat activity per member (officers only) |
@@ -147,7 +147,8 @@ keeps the last 20 sessions' surname timing for `/talod probe`; both checked by `
 and `Store.JoinSplit` joins one character's two numbers at load), `store` (versions, seals, quarantine, parked copies, legacy notes), `players`, `journal`,
 `census`, `gear[char]`, `skills[char]`, `economy[char]`, `prices[Realm-Faction][itemID]`,
 `ladders`, `ahBids`, `ahOwned[char]`, `fishing`, `craftTrack[char]`, `fishSwap[char]`, `guild`,
-`guildShare`, `guildActivity`, `audit`, `groups`, `errorLog`, `ahScanLog`, `lastProbe`.
+`guildShare`, `guildActivity`, `audit`, `groups`, `errorLog`, `ahScanLog`, `lastProbe`, `panelCombatCheck`
+(the panel's fight-start check, last 5 short lines).
 Packed strings (economy log, gear lists, guild events, cold recruits) are read only through their
 module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rule id] = { "t|c|key|value" } } }`.
 

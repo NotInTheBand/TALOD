@@ -54,6 +54,7 @@ scenarios.price_chart = function()
     chart.looks:Fire("OnClick", "LeftButton")
     check(chart.shownMode == "looks" and #chart.pts == 31, "looks mode")
     chart.plot.IsMouseOver = function() return true end
+    chart.plot._l = 0   -- the plot's left edge (the mock has no layout)
     MOCK.cursorX = chart.pts[5].x
     chart.plot:Fire("OnUpdate", 0.1)
     check(chart.hovering == 5 and GameTooltip:IsShown(), "hover: nearest point")

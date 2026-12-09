@@ -596,9 +596,21 @@ function Gear.UpdateButton()
     -- Above the HUD it sits under (the HUD is raised over the Enemies panel).
     local level = (hud:GetFrameLevel() or 1) + 20
     if b:GetFrameLevel() ~= level then b:SetFrameLevel(level) end
-    b:SetWidth(hud:GetWidth() or 200)
-    b:ClearAllPoints()
-    b:SetPoint("TOPLEFT", hud, "BOTTOMLEFT", 0, -2)
+    -- Placed by the HUD's screen edge, never anchored to it: a protected frame
+    -- anchored to the HUD would make the HUD protected, and the HUD could then
+    -- not grow, shrink or move in a fight. Same scale, so the same units.
+    local left, bottom = hud:GetLeft(), hud:GetBottom()
+    if not (left and bottom) then
+        if b:IsShown() then b:Hide() end
+        return
+    end
+    local w = hud:GetWidth() or 200
+    if b._x ~= left or b._y ~= bottom or b._w ~= w then
+        b._x, b._y, b._w = left, bottom, w
+        b:SetWidth(w)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, bottom - 2)
+    end
     b:Show()
 end
 
@@ -619,6 +631,29 @@ local function AgainTooltip(self)
         "One click uses one lure on your fishing pole (main hand).",
         HEX.muted .. "Set up out of combat only; hidden in combat.|r",
     })
+end
+
+-- A secure button over a HUD row, placed by the row's screen edges and never
+-- anchored to it (an anchor would make the row and the HUD protected: no
+-- resize or move in a fight). Out of combat only; placed again when the row
+-- moved. False while the row has no edges yet.
+function Gear.PlaceOverRow(b, row, hud)
+    local left, top, w, h = row:GetLeft(), row:GetTop(), row:GetWidth(), row:GetHeight()
+    if not (left and top and w and h) then return false end
+    local k = (row:GetEffectiveScale() or 1) / ((hud and hud:GetEffectiveScale()) or row:GetEffectiveScale() or 1)
+    left, top, w, h = left * k, top * k, w * k, h * k
+    b.row = row
+    b:SetScale(hud and hud:GetScale() or 1)
+    b:SetFrameStrata(hud and hud:GetFrameStrata() or "MEDIUM")
+    local level = (row:GetFrameLevel() or 1) + 5
+    if b:GetFrameLevel() ~= level then b:SetFrameLevel(level) end
+    if b._x ~= left or b._y ~= top or b._w ~= w or b._h ~= h then
+        b._x, b._y, b._w, b._h = left, top, w, h
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+        b:SetSize(w, h)
+    end
+    return true
 end
 
 local function CreateAgain()
@@ -655,7 +690,9 @@ end
 function Gear.UpdateAgain()
     if combatLocked or InCombatLockdown() then return end
     local UI = ns.FishingUI
-    local row = UI and UI.HUDRowByKey and UI.HUDRowByKey("lure")
+    local hud = UI and UI.HUDFrame and UI.HUDFrame()
+    -- Only over a HUD on screen: a button left over a hidden HUD would still take clicks.
+    local row = hud and hud:IsVisible() and UI.HUDRowByKey and UI.HUDRowByKey("lure")
     local pick
     if row and db().fishLureAgain and db().fishingEnabled and Fishing.PoleEquipped() == true and not MerchantOpen() then
         pick = Gear.AgainLure()
@@ -670,14 +707,9 @@ function Gear.UpdateAgain()
     end
     b.count = pick.n
     b.hint:SetText(HEX.muted .. "click: " .. Name(pick.id, LURES[pick.id].name) .. " again|r")
-    if b.row ~= row then
-        local hud = UI.HUDFrame()
-        b:SetScale(hud and hud:GetScale() or 1)
-        b:SetFrameStrata(hud and hud:GetFrameStrata() or "MEDIUM")
-        b:SetFrameLevel((row:GetFrameLevel() or 1) + 5)
-        b:ClearAllPoints()
-        b:SetAllPoints(row)
-        b.row = row
+    if not Gear.PlaceOverRow(b, row, UI.HUDFrame()) then
+        if b:IsShown() then b:Hide() end
+        return
     end
     if not b:IsShown() then b:Show() end
 end
@@ -688,11 +720,12 @@ local function EnterCombat()
     if button then
         button:Hide()
         button:ClearAllPoints()
+        button._x, button._y, button._w = nil, nil, nil
     end
     if again then
         again:Hide()
         again:ClearAllPoints()
-        again.row = nil
+        again.row, again._x, again._y, again._w, again._h = nil, nil, nil, nil, nil
     end
 end
 
@@ -749,11 +782,21 @@ end)
 
 UI.OnHUDUpdated(function() Gear.UpdateAgain() end)
 
+-- The HUD shown, hidden or dragged (also docked to the Overview while that
+-- is dragged): the apply-lure and lure-again buttons follow at once. In a
+-- fight both update functions wait; PLAYER_REGEN_ENABLED runs them again.
+local function FollowHUD()
+    ns.SafeCall(Gear.UpdateButton)
+    ns.SafeCall(Gear.UpdateAgain)
+end
 UI.OnHUDBuilt(function(hud)
     if hud.HookScript then
-        hud:HookScript("OnShow", function() ns.SafeCall(Gear.UpdateButton) end)
-        hud:HookScript("OnHide", function() ns.SafeCall(Gear.UpdateButton) end)
+        hud:HookScript("OnShow", FollowHUD)
+        hud:HookScript("OnHide", FollowHUD)
+        hud:HookScript("OnDragStop", FollowHUD)
     end
+    local panel = _G[ns.FRAME .. "Panel"]
+    if panel and panel.HookScript then panel:HookScript("OnDragStop", FollowHUD) end
 end)
 
 Fishing.On("start", OnCastStart)

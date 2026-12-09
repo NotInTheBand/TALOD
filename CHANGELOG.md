@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.36.10 — 2026-12-09
+
+### Fixed
+
+- **Overview in a fight:** the panel grows, shrinks and moves again during combat. Before, its name buttons (click a
+  name to target) tied the panel down for the whole fight, so new enemies did not show and moving or resizing it did
+  nothing. The name buttons are still hidden in a fight and come back when it ends.
+- **Fishing HUD in a fight:** the same for the HUD: its Lure and Weapon line buttons and the apply-lure button no
+  longer stop it from growing or moving in combat.
+- **Overview footer in a fight:** one line inside the panel again. With a target it shows the target line in place of
+  the hint (before, both were drawn over each other and the line ran out past the panel's left edge). A line too long
+  for the panel ends in "..." and shows whole when you point at it.
+- **Name buttons follow the Overview:** they now leave with it whenever it is hidden, and move with it right after a
+  drag instead of a moment later. The same for the fishing HUD's Lure and Weapon line buttons.
+
 ## 0.36.9 — 2026-12-08
 
 ### Fixed

@@ -264,6 +264,7 @@ PlayerLocation
 PowerBarColor
 QueryAuctionItems
 RAID_CLASS_COLORS
+RegisterStateDriver
 RepairAllItems
 ReportFrame
 ReportInfo

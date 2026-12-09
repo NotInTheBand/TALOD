@@ -1,7 +1,13 @@
 {
-  "version": "0.36.9",
-  "date": "2026-12-08",
+  "version": "0.36.10",
+  "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.36.10",
+      "date": "2026-12-09",
+      "from": "0.36.9",
+      "note": "Overview and fishing HUD change in a fight again: click buttons off their anchors"
+    },
     {
       "version": "0.36.9",
       "date": "2026-12-08",

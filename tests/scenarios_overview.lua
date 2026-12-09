@@ -917,7 +917,9 @@ local function traces(iface)
     tr.line("  pinged: not drawn. No ping can be read for a unit (see the spec gaps); no row claims one.")
     if not forever then tr.line("  hostility hidden / power and target hidden / NPC health ?: the Era client hides none of these; the rows show the values.") end
     check(#rows >= (forever and 7 or 5), "rows in the fight: " .. #rows)
-    check(TALODPanel.footer:GetText() == "Rows only show. Click the nameplate to target.", "the combat footer")
+    -- One footer string in a fight: with a target its line replaces the hint (Design, 0.36.10).
+    check(tostring(TALODPanel.footer:GetText()):find("Target") ~= nil and not TALODPanel.footerRight:IsShown(),
+        "the combat footer: the target line alone")
     check(TALODPanel.combatTag:IsShown() and TALODPanel.footerBg:IsShown(), "the In combat tag and the danger tint")
     rowOf(ns, "Grukk"):Fire("OnEnter")
     tr.tooltip(tips, forever and "hover Grukk, in combat" or "hover Grukk, the Suggested row, in combat")
@@ -2610,7 +2612,9 @@ local function nameClickRun(iface)
     -- Inside its cell: from the cell's left edge, never into the next column (Health).
     local nextCol
     for i, c in ipairs(UI.layout.cols) do if c.id == "name" then nextCol = UI.layout.cols[i + 1] end end
-    local _, _, _, bx = btn:GetPoint(1)
+    -- On its own holder, placed by the row's screen edge (never anchored to the row).
+    local _, _, _, px = btn:GetPoint(1)
+    local bx = px - btn.row:GetLeft()
     check(bx == nameCol.x and nextCol and bx + btn:GetWidth() <= nextCol.x and nextCol.id == "health",
         "the button stays in the name cell: " .. tostring(bx) .. "+" .. btn:GetWidth() .. " before " .. tostring(nextCol and nextCol.x))
     btn:Fire("OnEnter")
@@ -2647,10 +2651,11 @@ local function nameClickRun(iface)
     r:Fire("OnLeave")
     calm()
     check(#secureShown() > 0, "the buttons come back after the fight")
-    -- Each one is placed again on its row, not shown with no anchor.
+    -- Each one is placed again over its row (by the row's screen edge, on the
+    -- holder), not shown with no anchor.
     for _, b in ipairs(secureShown()) do
-        check(b.row and #b._points == 1 and b._points[1][2] == b.row,
-            "after the fight the button is anchored to its row: " .. #b._points .. " points")
+        check(b.row and #b._points == 1 and b._points[1][2] == TALODPanelClicks and b._points[1][5] == b.row:GetTop(),
+            "after the fight the button is placed over its row: " .. #b._points .. " points")
     end
 end
 scenarios.overview_name_click_era = function() nameClickRun(11509) end
