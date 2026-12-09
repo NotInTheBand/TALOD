@@ -266,6 +266,7 @@ scenarios.guild_pages_roster_views = function()
     local UI = ns.GuildUI
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     check(ns.Guild.IsOfficer() == false, "not an officer")
     UI.Show("roster")
     check(TALODMembersWindow:IsShown() and not TALODGuildWindow:IsShown(), "Members page, one window")
@@ -281,6 +282,7 @@ scenarios.guild_pages_roster_views = function()
     UI = ns.GuildUI
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     UI.Show("roster")
     check(table.concat(UI.RosterViews(), ",") == "roster,activity,members", "officer: " .. table.concat(UI.RosterViews(), ","))
     local switch

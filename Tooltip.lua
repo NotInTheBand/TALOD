@@ -120,6 +120,28 @@ function Builder:Pair(label, value, tone, labelTone)
     return self
 end
 
+-- label on the left; on the right fmt with values the game may hide (its
+-- widgets show what addons cannot read): the line's own text takes them in
+-- pcall. False when it refused them (the right side is left blank).
+function Builder:PairFormatted(label, tone, fmt, ...)
+    local SD = ns.SecretDisplay
+    if SD and SD.Fits and not SD.Fits(fmt, ...) then return false end
+    if self.n == 0 then self:Title(" ") end
+    self:Header()
+    local tip = self.tip
+    local lr, lg, lb = RGB(nil, "label")
+    local r, g, b = RGB(tone, "value")
+    tip:AddDoubleLine(label or " ", " ", lr, lg, lb, r, g, b)
+    self.n = self.n + 1
+    local name = tip.GetName and tip:GetName()
+    local n = tip.NumLines and tip:NumLines()
+    local fs = type(name) == "string" and type(n) == "number" and _G[name .. "TextRight" .. n]
+    if not fs then return false end
+    if pcall(fs.SetFormattedText, fs, fmt, ...) then return true end
+    fs:SetText("")
+    return false
+end
+
 -- A detail under the last Pair, on the right (muted by default).
 function Builder:More(text, tone)
     if text == nil or text == "" then return self end
@@ -252,8 +274,46 @@ function Tip.ItemLines(tooltip, id)
     end
     if type(id) ~= "number" then return end
     local t = Tip.On(tooltip, ns.TITLE)
-    for _, s in ipairs(sections) do ns.SafeCall(s.fn, t, id) end
+    -- Amounts under item tooltips show the coin icons (ns.Money).
+    for _, s in ipairs(sections) do ns.SafeCall(ns.WithCoins, s.fn, t, id) end
     if t.header == nil then tooltip:Show() end   -- resize when lines were added
+end
+
+-- Draws the game's item tooltip again when it still shows item `id` (a
+-- section's data landed from the background after the hover). The newer
+-- engine re-reads its data. Classic Era has no RefreshData: only a bag slot
+-- button that still holds the item is shown again (SetBagItem for its bag
+-- and slot); any other owner waits for the next hover. Another frame's
+-- OnEnter is never run (it could taint a Blizzard button or set off other
+-- addons). True when it was redrawn.
+function Tip.RefreshItem(id)
+    local tip = GameTooltip
+    if not tip or type(tip.IsShown) ~= "function" or not tip:IsShown() then return false end
+    if type(tip.GetItem) ~= "function" then return false end
+    local ok, _, link = pcall(tip.GetItem, tip)
+    link = ok and ns.Secret.Value(link) or nil
+    local shown = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+    if not shown or shown ~= id then return false end
+    if type(tip.RefreshData) == "function" then return (pcall(tip.RefreshData, tip)) end
+    if type(tip.SetBagItem) ~= "function" or type(tip.GetOwner) ~= "function" then return false end
+    local okOwner, owner = pcall(tip.GetOwner, tip)
+    if not okOwner or type(owner) ~= "table" or type(owner.GetID) ~= "function" or type(owner.GetParent) ~= "function" then
+        return false
+    end
+    local okP, parent = pcall(owner.GetParent, owner)
+    if not okP or type(parent) ~= "table" or type(parent.GetID) ~= "function" then return false end
+    local okB, bag = pcall(parent.GetID, parent)
+    local okS, slot = pcall(owner.GetID, owner)
+    bag, slot = okB and ns.Secret.Value(bag) or nil, okS and ns.Secret.Value(slot) or nil
+    if type(bag) ~= "number" or type(slot) ~= "number" then return false end
+    -- Only a slot that holds this very item: then the owner is that bag slot.
+    local C = C_Container or {}
+    local linkFn = C.GetContainerItemLink or GetContainerItemLink
+    if type(linkFn) ~= "function" then return false end
+    local okL, inSlot = pcall(linkFn, bag, slot)
+    inSlot = okL and ns.Secret.Value(inSlot) or nil
+    if type(inSlot) ~= "string" or tonumber(inSlot:match("item:(%d+)")) ~= id then return false end
+    return (pcall(tip.SetBagItem, tip, bag, slot))
 end
 
 local hooked = false

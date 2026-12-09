@@ -408,7 +408,9 @@ end
 -- for the fish.
 local function Hour(t) return math.floor((tonumber(date("%H", t)) or 0) / 4) end
 
-local function CharKey() return ns.Gear and ns.Gear.CharKey() or "?" end
+-- nil while the key is not known yet (Forever: surname unreadable): a
+-- session then names no character (unknown, never a made-up "?").
+local function CharKey() return ns.Gear and ns.Gear.CharKey() or nil end
 
 ---------------------------------------------------------------------------
 -- Sessions
@@ -443,14 +445,17 @@ local function OpenSession(place)
     local f = Store()
     local s = f.session
     local now = time()
-    if s and (now - (s.last or 0) > SESSION_IDLE or s.char ~= CharKey() or (place.mapID and s.mapID and s.mapID ~= place.mapID)) then
+    local key = CharKey()
+    -- Once the key is known, a session that had none is this character's.
+    if s and s.char == nil and key then s.char, s.cid = key, s.cid or ns.Store.Me() end
+    if s and (now - (s.last or 0) > SESSION_IDLE or (key and s.char ~= key) or (place.mapID and s.mapID and s.mapID ~= place.mapID)) then
         Fishing.CloseSession()
         s = nil
     end
     if not s then
         local rank = Fishing.Skill()
         s = NewTally()
-        s.start, s.last, s.char, s.cid, s.mapID, s.zone = now, now, CharKey(), ns.Store.Me(), place.mapID, place.zone
+        s.start, s.last, s.char, s.cid, s.mapID, s.zone = now, now, key, ns.Store.Me(), place.mapID, place.zone
         s.x, s.p, s.u, s.e, s.d = 0, 0, 0, 0, 0
         s.skill0, s.skill1 = rank, rank
         f.session = s
@@ -767,10 +772,30 @@ local function OnDeath()
 end
 
 -- Enemy players the Spotter lists while you fish.
-local function OnSpotted(entry, source, isNew)
-    if not isNew or not db().fishingEnabled or not Fishing.IsFishing() or entry.dead then return end
+-- revealed: listed with hostility hidden ("e"), now shown as an enemy: that
+-- encounter becomes "E" (the same count) and the enemy sound plays.
+local threatOf = setmetatable({}, { __mode = "k" })   -- [Spotter entry] = its threat record
+local function OnSpotted(entry, source, isNew, revealed)
+    if not (isNew or revealed) or not db().fishingEnabled or entry.dead then return end
+    -- An encounter counted while fishing is upgraded when the game shows the
+    -- enemy later, also past the 45 s after the last cast, while it belongs
+    -- to the fishing session still open; a new one needs fishing now.
+    local s = Store().session
+    local mine = revealed and not isNew and threatOf[entry] and s and (threatOf[entry].t or 0) >= (s.start or math.huge)
+    if not mine and not Fishing.IsFishing() then return end
     local hostile = entry.hostile == true
-    AddThreat(hostile and "E" or "e", { name = entry.name, level = entry.skull and -1 or entry.level, class = entry.classFile }, Place())
+    local who = { name = entry.name, level = entry.skull and -1 or entry.level, class = entry.classFile }
+    local rec = threatOf[entry]
+    if revealed and not isNew and rec then
+        if not hostile or rec.k ~= "e" then return end
+        rec.k = "E"
+        rec.who = who.name and (who.name:gsub(",", "")) or rec.who
+        rec.lvl, rec.cls = who.level or rec.lvl, who.class or rec.cls
+        ns.Data.Changed("fishing")
+    else
+        if revealed and not hostile then return end
+        threatOf[entry] = AddThreat(hostile and "E" or "e", who, Place())
+    end
     -- Hidden hostility never alerts (unknown is not "enemy"); it is only counted.
     if hostile and db().fishEnemySound and db().enabled and db().alertsEnabled then
         local key = entry.key or "?"
@@ -1660,6 +1685,19 @@ ns.RegisterModule("Fishing", {
     init = function()
         Store()
         ns.Spotter.On("spotted", OnSpotted)
+        -- The enemy sound's repeat time follows a player whose key changed.
+        ns.Spotter.On("rekeyed", function(entry, oldKey, newKey, _, f)
+            if enemySoundAt[oldKey] and not enemySoundAt[newKey] then enemySoundAt[newKey] = enemySoundAt[oldKey] end
+            enemySoundAt[oldKey] = nil
+            -- The name shows after the side did (the game reads them apart):
+            -- the encounter counted for this player gets it now.
+            local rec = threatOf[entry]
+            local name = f and f.name
+            if rec and rec.who == nil and type(name) == "string" then
+                rec.who = name:gsub(",", "")
+                ns.Data.Changed("fishing")
+            end
+        end)
     end,
     onEvent = OnEvent,
     tick = Tick,

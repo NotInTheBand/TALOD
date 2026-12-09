@@ -118,10 +118,10 @@ local function UnitReport(out, unit)
             local aok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, 1, filter)
             if not aok then
                 out("   aura %s: error", filter)
-            elseif type(aura) == "table" then
-                out("   aura %s #1: spellId=%s name=%s duration=%s", filter, D(aura.spellId), D(aura.name), D(aura.duration))
             elseif S.IsSecret(aura) then
                 out("   aura %s #1: SECRET", filter)
+            elseif type(aura) == "table" then
+                out("   aura %s #1: spellId=%s name=%s duration=%s", filter, D(aura.spellId), D(aura.name), D(aura.duration))
             else
                 out("   aura %s #1: none", filter)
             end
@@ -161,6 +161,18 @@ local function Collect(out)
         tostring(version), tostring(build), tostring(iface), ns.FLAVOR, tostring(WOW_PROJECT_ID), tostring(ns.InCombat()),
         tostring(InCombatLockdown and InCombatLockdown()))
     out("issecretvalue=%s canaccessvalue=%s", type(issecretvalue), type(canaccessvalue))
+    Probe.RefusalLines(out)
+    -- The modern Auction House's duration codes (Economy.lua MODERN_DURATION).
+    if ns.Economy and C_AuctionHouse then
+        local p, k = ns.Economy.lastPostDuration, ns.Economy.durationCheck
+        out("auction duration: last post raw=%s shown=%s  my auctions say=%s",
+            p and tostring(p.raw) or "none this session", p and tostring(p.shown) or "-",
+            k and ("fits " .. k.hours .. " h or longer" .. (k.ok and " (matches)" or " (differs: corrected)")) or "not seen yet (open My auctions)")
+    end
+    -- Forever: was the surname readable when the saved data loaded? (Store.Me waits for it.)
+    if ns.Store then
+        out("surname at load=%s  my number=%s  key=%s", tostring(ns.Store.surnameAtLoad), tostring(ns.Store.Me()), tostring(ns.Store.CharKey()))
+    end
     local zone = GetZoneText and S.Call(GetZoneText)
     out("zone=%s pvpInfo=%s  hardcore: C_GameRules.IsHardcoreActive=%s (%s)", tostring(zone), call(ns.ZonePvPInfo),
         has("C_GameRules.IsHardcoreActive"), C_GameRules and call(C_GameRules.IsHardcoreActive) or "n/a")
@@ -183,6 +195,45 @@ local function Collect(out)
         has("C_AuctionHouse"), has("C_AuctionHouse.SendSearchQuery"), has("C_AuctionHouse.ReplicateItems"),
         has("C_AuctionHouse.GetNumReplicateItems"), call(C_AuctionHouse and C_AuctionHouse.GetNumReplicateItems),
         valid("REPLICATE_ITEM_LIST_UPDATE"), has("AuctionHouseFrame.SearchBar"), has("QueryAuctionItems"), call(CanSendAuctionQuery))
+    -- Loot [VERIFY] on both clients: what the Loot page asks the game first.
+    out("loot: GetLootSourceInfo=%s GetLootRollItemLink=%s LOOT_READY=%s START_LOOT_ROLL=%s  waypoints: C_Map.SetUserWaypoint=%s "
+        .. "UiMapPoint=%s C_SuperTrack.SetSuperTrackedUserWaypoint=%s  quests: C_QuestLog.GetTitleForQuestID=%s "
+        .. "C_QuestLog.IsQuestFlaggedCompleted=%s IsQuestFlaggedCompleted=%s  journal: C_EncounterJournal=%s EJ_GetInstanceInfo=%s "
+        .. "SetPortraitTextureFromCreatureDisplayID=%s  items: C_Item.GetItemNameByID=%s Item.CreateFromItemID=%s  "
+        .. "DressUpItemLink=%s ChatEdit_InsertLink=%s ColorPickerFrame.SetupColorPickerAndShow=%s",
+        has("GetLootSourceInfo"), has("GetLootRollItemLink"), valid("LOOT_READY"), valid("START_LOOT_ROLL"),
+        has("C_Map.SetUserWaypoint"), has("UiMapPoint.CreateFromCoordinates"), has("C_SuperTrack.SetSuperTrackedUserWaypoint"),
+        has("C_QuestLog.GetTitleForQuestID"), has("C_QuestLog.IsQuestFlaggedCompleted"), has("IsQuestFlaggedCompleted"),
+        has("C_EncounterJournal"), has("EJ_GetInstanceInfo"), has("SetPortraitTextureFromCreatureDisplayID"),
+        has("C_Item.GetItemNameByID"), has("Item.CreateFromItemID"), has("DressUpItemLink"), has("ChatEdit_InsertLink"),
+        has("ColorPickerFrame.SetupColorPickerAndShow"))
+    if ns.Loot and ns.Loot.ProbeLines then
+        for _, line in ipairs(ns.Loot.ProbeLines()) do out("%s", line) end
+    end
+    -- Sell junk sells from MERCHANT_SHOW: whether the game took it ("last" after a vendor visit).
+    local J = ns.Market and ns.Market.Junk
+    if J then
+        local gate, scanAt = J.ScanGate()
+        local last = J.last
+        out("sell junk: MERCHANT_SHOW=%s C_Container.UseContainerItem=%s UseContainerItem=%s CalculateCommodityDeposit=%s "
+            .. "CalculateItemDeposit=%s C_Item.IsBound=%s IsInteractingWithNpcOfType=%s BuybackItem=%s house=%s  "
+            .. "on=%s scan=%s (%s) refused=%s last=%s sold=%s for %s, stayed=%s",
+            valid("MERCHANT_SHOW"), has("C_Container.UseContainerItem"), has("UseContainerItem"),
+            has("C_AuctionHouse.CalculateCommodityDeposit"), has("C_AuctionHouse.CalculateItemDeposit"),
+            has("C_Item.IsBound"), has("C_PlayerInteractionManager.IsInteractingWithNpcOfType"), has("BuybackItem"),
+            tostring(ns.AHHelper and ns.AHHelper.HouseKey and ns.AHHelper.HouseKey()),
+            tostring(ns.DB().sellJunk), tostring(gate), scanAt and J.HoursAgo(scanAt) or "never", tostring(J.state.refused),
+            last and tostring(last.stopped) or "none", last and tostring(last.units) or "-", last and tostring(last.received) or "-",
+            last and tostring(last.stayed) or "-")
+    end
+    if ns.AuctionDesk and ns.AuctionDesk.LowestDeposit then
+        -- [VERIFY] the minimum deposit per client: post a cheap item for the
+        -- shortest time, then read the lowest deposit charged here.
+        local low, posts = ns.AuctionDesk.LowestDeposit()
+        out("deposit: client=%s floor used=%sc lowest charged on your posts=%s (%s posts) CalculateAuctionDeposit=%s GetAuctionSellItemInfo=%s",
+            ns.IS_FOREVER and "forever" or "era", tostring(ns.AuctionDesk.MinDeposit()), low and (tostring(low) .. "c") or "none",
+            tostring(posts), has("CalculateAuctionDeposit"), has("GetAuctionSellItemInfo"))
+    end
     if ns.Fishing then
         local F = ns.Fishing
         out("fishing: spell 7620=%s IsFishingLoot=%s GetLootSlotInfo=%s GetWeaponEnchantInfo=%s (%s) pole=%s lure=%s skill=%s "
@@ -251,7 +302,7 @@ local function Collect(out)
 
     -- Item 3: casts by nameplate units.
     out("")
-    out("[3] UNIT_SPELLCAST_START valid=%s CHANNEL=%s  since load: events=%d from players=%d readable spellID=%d in combat=%d",
+    out("[3] UNIT_SPELLCAST_START valid=%s CHANNEL=%s  since the first probe: events=%d from players=%d readable spellID=%d in combat=%d",
         valid("UNIT_SPELLCAST_START"), valid("UNIT_SPELLCAST_CHANNEL_START"), counters.castEvents, counters.castPlayer,
         counters.castReadableSpell, counters.castInCombat)
 
@@ -263,6 +314,10 @@ local function Collect(out)
     if ns.Version then
         for _, line in ipairs(ns.Version.StatusLines()) do out("%s", line) end
     end
+    -- Which window the game opens for a /who, and whether Recruit kept it shut.
+    if ns.Guild and ns.Guild.WhoFramesNote then out("%s", ns.Guild.WhoFramesNote()) end
+    -- Where loot prices go in chat ([VERIFY] the line break shows as one).
+    if ns.Market and ns.Market.LootChat and ns.Market.LootChat.ProbeNote then out("%s", ns.Market.LootChat.ProbeNote()) end
 
     -- Item 6: battleground APIs.
     out("")
@@ -271,11 +326,140 @@ local function Collect(out)
         has("GetNumBattlefieldScores"), call(GetNumBattlefieldScores), has("C_PvP.GetScoreInfo"))
     out("   GetBattlefieldStatus(1)=%s  CHAT_MSG_BG_SYSTEM_ALLIANCE=%s  UPDATE_BATTLEFIELD_SCORE=%s",
         call(GetBattlefieldStatus, 1), valid("CHAT_MSG_BG_SYSTEM_ALLIANCE"), valid("UPDATE_BATTLEFIELD_SCORE"))
+    -- The Loot page: what the client answers itself (Loot.lua is a new file: missing until a restart).
+    out("")
+    if ns.Loot and ns.Loot.ProbeData then ns.Loot.ProbeData(out) else out("loot: Loot.lua not loaded (restart the game)") end
     out("")
     out("Tip: run once out of combat and once in combat, with an enemy player targeted. Addon-message echoes arrive a moment later: probe again to see them.")
 end
 
+-- Casts by nameplate units, counted from the first probe of the session on:
+-- these events fire for every unit (hundreds a second in a raid or a
+-- battleground), so nothing listens to them until a probe asks.
+local castFrame
+local function CountCast(_, _, arg1, _, arg3)
+    -- UNIT_SPELLCAST_*: unit, castGUID, spellID.
+    local unit = S.Value(arg1)
+    if type(unit) ~= "string" or not unit:find("^nameplate") then return end
+    counters.castEvents = counters.castEvents + 1
+    if S.Call(UnitIsPlayer, unit) then counters.castPlayer = counters.castPlayer + 1 end
+    if S.Value(arg3) then counters.castReadableSpell = counters.castReadableSpell + 1 end
+    if ns.InCombat() then counters.castInCombat = counters.castInCombat + 1 end
+end
+local function CountCasts()
+    if castFrame then return end
+    castFrame = CreateFrame("Frame")
+    ns.RegisterEventSafe(castFrame, "UNIT_SPELLCAST_START")
+    ns.RegisterEventSafe(castFrame, "UNIT_SPELLCAST_CHANNEL_START")
+    castFrame:SetScript("OnEvent", function(...) ns.SafeCall(CountCast, ...) end)
+end
+
+-- Where the game refused one of our calls. ADDON_ACTION_BLOCKED / FORBIDDEN
+-- (addon, function) fire inside the refused call, so the stack then still
+-- holds our caller. Kept for this session only (cleared at load, saved
+-- under refusals): the first REFUSAL_KEEP distinct event + function names,
+-- each with one stack taken at its first refusal, a count, first and last
+-- time and whether any came in combat; a further new name only adds to
+-- "other". A refusal can repeat every frame (a check in combat): after its
+-- first one it is a lookup and two counters, never a stack or a new table.
+local REFUSAL_KEEP = 3
+local REFUSAL_FRAMES = 8
+local refusals, refusalIndex
+local function NewRefusalLog()
+    refusals = { since = time(), kept = {}, other = 0 }
+    refusalIndex = { ADDON_ACTION_BLOCKED = {}, ADDON_ACTION_FORBIDDEN = {} }
+end
+NewRefusalLog()
+
+-- Our frames, without the event dispatch above them (this file, SafeCall, Main's routes).
+-- A frame in a Lua file, either form ("Core.lua:439:" or "Core.lua]:439:").
+local FILE_FRAME = "%.lua%]?:%d"
+local DISPATCH = { "Probe%.lua", "Compat%.lua", "Main%.lua", "xpcall", "^%(tail call%)", "^stack traceback" }
+local function RefusalStack()
+    local text = type(debugstack) == "function" and debugstack(1, 16, 0) or nil
+    local frames, skipping = {}, true
+    for line in tostring(text or ""):gmatch("[^\n]+") do
+        -- Paths down to the file name: "Guild.lua:123: in function <Guild.lua:120>".
+        -- The client writes "[Interface/AddOns/TALOD/Guild.lua]:123: in function
+        -- <Interface/AddOns/TALOD/Guild.lua:120>"; older ones '[string "@..."]:123:'.
+        line = line:gsub("^%s+", ""):gsub("[^%s\"'<]*[/\\]([%w_%.]+%.lua)", "%1")
+        line = line:gsub("%[string \"([%w_%.]+%.lua)\"%]", "%1"):gsub("%[?([%w_%.]+%.lua)%]:", "%1:")
+        if skipping then
+            local ours = false
+            for _, p in ipairs(DISPATCH) do if line:find(p) then ours = true break end end
+            skipping = ours
+        end
+        if not skipping then
+            frames[#frames + 1] = #line > 140 and line:sub(1, 140) or line
+            if #frames >= REFUSAL_FRAMES then break end
+        end
+    end
+    return frames
+end
+
+function Probe.OnRefusal(event, addon, fnName)
+    if S.Value(addon) ~= ADDON_NAME then return end
+    local byFn = refusalIndex[event]
+    if not byFn then return end
+    local fn = S.Value(fnName)
+    if type(fn) ~= "string" then fn = "?" end
+    local e = byFn[fn]
+    if e then
+        e.count = e.count + 1
+        e.last = time()
+        if not e.combat and ns.InCombat() then e.combat = true end
+        return
+    end
+    local log = refusals
+    if #log.kept >= REFUSAL_KEEP then
+        log.other = log.other + 1
+        return
+    end
+    local now = time()
+    e = { event = event, fn = fn, count = 1, first = now, last = now, combat = ns.InCombat(), stack = RefusalStack() }
+    log.kept[#log.kept + 1] = e
+    byFn[fn] = e
+    ns.DB().refusals = log
+end
+
+function Probe.RefusalLines(out)
+    local log = refusals
+    if #log.kept == 0 and log.other == 0 then
+        out("refused calls: none this session")
+        return
+    end
+    out("refused calls this session: %d kept, %d other", #log.kept, log.other)
+    for _, e in ipairs(log.kept) do
+        -- The game's own function the refusal came from, when the stack names it
+        -- (its message may say only "UNKNOWN()"): the [C] line right above our
+        -- first frame in a file, past a pcall, not a deeper dispatch one. Then
+        -- the first 3 frames in a file.
+        local via, shown = nil, 0
+        for _, line in ipairs(e.stack) do
+            if line:find(FILE_FRAME) then break end
+            if line:find("^%[C%]") then
+                local c = line:match("^%[C%]: in function '([^']+)'")
+                if c ~= "pcall" and c ~= "xpcall" and c ~= "error" then via = c end
+            else
+                via = nil
+            end
+        end
+        out("  %s %s%s x%d  in combat=%s  first %s  last %s", e.event, e.fn, via and (" via " .. via) or "", e.count,
+            e.combat and "yes" or "no", date("%H:%M:%S", e.first), date("%H:%M:%S", e.last))
+        for _, line in ipairs(e.stack) do
+            if shown < 3 and line:find(FILE_FRAME) then
+                out("    at %s", line)
+                shown = shown + 1
+            end
+        end
+        if shown == 0 then
+            for i = 1, math.min(3, #e.stack) do out("    at %s", e.stack[i]) end
+        end
+    end
+end
+
 function Probe.Run()
+    CountCasts()
     local lines = {}
     local function out(fmt, ...)
         local ok, msg = pcall(string.format, fmt, ...)
@@ -289,11 +473,15 @@ function Probe.Run()
 end
 
 ns.RegisterModule("Probe", {
-    events = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START", "CHAT_MSG_ADDON" },
+    -- The refusals come through Main's one event frame, as Guild's and Market's do.
+    events = { "CHAT_MSG_ADDON", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "PLAYER_LOGOUT" },
     init = function()
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             pcall(C_ChatInfo.RegisterAddonMessagePrefix, ADDON_PREFIX)
         end
+        -- Last session's refusals stay in the saved file until this load.
+        NewRefusalLog()
+        ns.DB().refusals = nil
     end,
     onEvent = function(event, arg1, arg2, arg3, arg4)
         if event == "CHAT_MSG_ADDON" then
@@ -301,14 +489,10 @@ ns.RegisterModule("Probe", {
                 local channel = S.Value(arg3) or "?"
                 counters.addonEcho[channel] = (counters.addonEcho[channel] or 0) + 1
             end
-            return
+        elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+            Probe.OnRefusal(event, arg1, arg2)
+        elseif event == "PLAYER_LOGOUT" then
+            if #refusals.kept > 0 or refusals.other > 0 then ns.DB().refusals = refusals end
         end
-        -- UNIT_SPELLCAST_*: unit, castGUID, spellID.
-        local unit = S.Value(arg1)
-        if type(unit) ~= "string" or not unit:find("^nameplate") then return end
-        counters.castEvents = counters.castEvents + 1
-        if S.Call(UnitIsPlayer, unit) then counters.castPlayer = counters.castPlayer + 1 end
-        if S.Value(arg3) then counters.castReadableSpell = counters.castReadableSpell + 1 end
-        if ns.InCombat() then counters.castInCombat = counters.castInCombat + 1 end
     end,
 })

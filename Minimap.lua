@@ -1,6 +1,6 @@
 -- TALOD - minimap button: the addon's icon on the minimap's edge.
 -- Left-click opens TALOD where you left it (Home the first time), Shift the
--- Gold page, Alt the Auction House, Ctrl the Enemies nearby panel on / off;
+-- Gold page, Alt the Auction House, Ctrl the Overview on / off;
 -- right-click Settings, Shift + right-click the Guild page used last
 -- (Recruit or Members); drag it along the edge.
 --
@@ -72,9 +72,9 @@ local function OnClick(_, mouse)
     elseif IsControlKeyDown and IsControlKeyDown() then
         local on = not db().panelShown
         if Nav.SetPiece("panel", on) == "wait" then
-            ns.Print("Enemies nearby panel: " .. (on and "shows" or "hides") .. " when combat ends.")
+            ns.Print("Overview: " .. (on and "shows" or "hides") .. " when combat ends.")
         else
-            ns.Print("Enemies nearby panel " .. (on and "shown." or "hidden."))
+            ns.Print("Overview " .. (on and "shown." or "hidden."))
         end
     elseif Nav.Current() then
         Nav.CloseAll()
@@ -88,7 +88,7 @@ local function Tooltip(self)
     t:Pair("Left-click", "open where you left it (Home the first time)")
     t:Pair("Shift + left-click", "Gold")
     t:Pair("Alt + left-click", "Auction House")
-    t:Pair("Ctrl + left-click", "show / hide the Enemies nearby panel")
+    t:Pair("Ctrl + left-click", "show / hide the Overview")
     t:Pair("Right-click", "Settings")
     t:Pair("Shift + right-click", "Guild: " .. (ns.Nav.LastGuildPage() == "members" and "Members" or "Recruit"))
     if OnMinimap() then t:Note("Drag: move it around the minimap.") end

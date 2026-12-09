@@ -130,43 +130,91 @@ function Safety.TargetFlagRisk()
     local flagged = Safety.PlayerFlag()
     if flagged ~= false then return nil end   -- already flagged, or unknown (the indicator says "?")
     if S.Call(UnitIsUnit, "target", "player") then return nil end
-    if not S.Call(UnitIsPlayer, "target") then
+    local isPlayer, playerHidden = S.Call(UnitIsPlayer, "target")
+    local canAttack, canAttackHidden = S.Call(UnitCanAttack, "player", "target")
+    -- Hidden whether it is a player at all: an attackable (or hidden) target
+    -- may be an enemy player. Unknown is never silence.
+    if playerHidden and canAttack ~= false then
+        local name = S.Call(UnitName, "target") or "this target"
+        return "Attacking " .. name .. " may flag you for PvP: " .. ns.UnknownText("?") .. " (the game hides whether it is a player)", name, "unknown"
+    end
+    if not isPlayer and not playerHidden then
         -- Attacking an enemy player's pet or totem, or an NPC of the enemy
         -- faction (guards, flight masters, quest givers), flags you as well.
-        if S.Call(UnitCanAttack, "player", "target") ~= true then return nil end
+        -- What the game hides here is "may flag you: ?", never silence.
         local name = S.Call(UnitName, "target") or "this target"
-        if S.Call(UnitPlayerControlled, "target") == true then
+        local function Hidden(what)
+            return "Attacking " .. name .. " may flag you for PvP: " .. ns.UnknownText("?") .. " (the game hides " .. what .. ")", name, "unknown"
+        end
+        if canAttackHidden then return Hidden("whether you can attack it") end
+        if canAttack ~= true then return nil end
+        local controlled, controlledHidden = S.Call(UnitPlayerControlled, "target")
+        if controlled == true then
             return "Attacking " .. name .. " (a player's pet) will flag you for PvP", name
         end
-        local mine, theirs = S.Call(UnitFactionGroup, "player"), S.Call(UnitFactionGroup, "target")
-        if S.Call(UnitIsPVP, "target") == true and (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine then
+        local mine = S.Call(UnitFactionGroup, "player")
+        local theirs, theirsHidden = S.Call(UnitFactionGroup, "target")
+        local pvp, pvpHidden = S.Call(UnitIsPVP, "target")
+        local enemyFaction = (theirs == "Alliance" or theirs == "Horde") and theirs ~= mine
+        if pvp == true and enemyFaction then
             return "Attacking " .. name .. " (" .. theirs .. ") will flag you for PvP", name
         end
+        if controlledHidden then return Hidden("whether a player controls it") end
+        if (pvp == true or pvpHidden) and theirsHidden then return Hidden("its faction") end
+        if pvpHidden and enemyFaction then return Hidden("whether it is flagged") end
         return nil
     end
     local name = S.Call(UnitName, "target") or "this player"
-    local targetFlagged = UnitIsPVP and S.Call(UnitIsPVP, "target") == true
-    local enemy = S.Call(UnitIsEnemy, "player", "target") == true
-    local friend = S.Call(UnitIsFriend, "player", "target") == true
-    if enemy and S.Call(UnitCanAttack, "player", "target") == true then
+    local flag, flagHidden
+    if UnitIsPVP then flag, flagHidden = S.Call(UnitIsPVP, "target") end
+    local enemy, enemyHidden = S.Call(UnitIsEnemy, "player", "target")
+    local friend, friendHidden = S.Call(UnitIsFriend, "player", "target")
+    canAttack = canAttack == true
+    if enemy == true and canAttack then
         return "Attacking " .. name .. " will flag you for PvP", name
     end
-    if friend and targetFlagged then
+    -- The game hides this player's side (in combat): an attackable player
+    -- may be an enemy. Unknown is never shown as safe.
+    if enemyHidden and canAttack and friend ~= true then
+        return "Attacking " .. name .. " may flag you for PvP (the game hides their side)", name, "unknown"
+    end
+    -- Whether they can be attacked is hidden too (or their side is known as
+    -- an enemy's): attacking may flag you. Never silence.
+    if canAttackHidden and friend ~= true and enemy ~= false then
+        return "Attacking " .. name .. " may flag you for PvP: " .. ns.UnknownText("?") .. " (the game hides "
+            .. (enemyHidden and "their side" or "whether you can attack them") .. ")", name, "unknown"
+    end
+    if friend == true and flag == true then
         return "Helping " .. name .. " (heals, buffs) will flag you for PvP", name
+    end
+    if (friend == true or (friendHidden and not canAttack)) and (flag == true or flagHidden) then
+        return "Helping " .. name .. " (heals, buffs) may flag you for PvP (the game hides "
+            .. (flagHidden and "their flag" or "their side") .. ")", name, "unknown"
     end
     return nil
 end
 
 local function CheckTarget()
     if not db().enabled or not db().flagWarnTarget then return end
-    local text, name = Safety.TargetFlagRisk()
+    local text, name, tone = Safety.TargetFlagRisk()
     if not text then return end
+    -- The repeat limit follows the unit (its GUID, else a player's readable
+    -- name and realm): two players whose names are hidden are two warnings,
+    -- and so are two NPCs of one name (guards share names). Unknown who it
+    -- is: no limit.
+    local key = S.Call(UnitGUID, "target")
+    if not key and S.Call(UnitIsPlayer, "target") == true then
+        local name, realm = S.CallMulti(2, UnitName, "target")
+        if type(name) == "string" then key = name .. "-" .. (type(realm) == "string" and realm ~= "" and realm or "") end
+    end
     local now = GetTime()
-    if lastWarnAt[name] and now - lastWarnAt[name] < WARN_REPEAT then return end
-    lastWarnAt[name] = now
-    -- "This would flag you" is one of the danger lines (center text is danger only).
-    ns.Alerts.Show(text, ns.GetColor("danger"), false)
-    ns.Print(ns.ColorCode("danger") .. text .. ".|r")
+    if key and lastWarnAt[key] and now - lastWarnAt[key] < WARN_REPEAT then return end
+    if key then lastWarnAt[key] = now end
+    -- "This would flag you" is one of the danger lines (center text is danger
+    -- only); "may flag you" (the game hides their side) in the unknown tone.
+    tone = tone or "danger"
+    ns.Alerts.Show(text, ns.GetColor(tone), false)
+    ns.Print(ns.ColorCode(tone) .. text .. ".|r")
 end
 
 ---------------------------------------------------------------------------
@@ -187,7 +235,7 @@ function Safety.CheckZone(force)
         local count, latest = ns.Journal.ZoneSummary(zone, 86400)
         if count > 0 then
             text = text .. string.format("  —  %d enem%s seen here in 24 h (latest %s, %s ago)", count,
-                count == 1 and "y" or "ies", tostring(latest.name), ns.FormatAge(time() - (latest.t2 or latest.t)))
+                count == 1 and "y" or "ies", latest.name or ns.UnknownText("?"), ns.FormatAge(time() - (latest.t2 or latest.t)))
         end
     end
     ns.Alerts.Show(text, ns.GetColor(pvpType == "hostile" and "danger" or "threshold"), pvpType == "hostile")
@@ -204,9 +252,12 @@ ns.RegisterModule("Safety", {
         Safety.RestorePosition()
         Safety.UpdateIndicator()
     end,
-    events = { "PLAYER_TARGET_CHANGED", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "PLAYER_FLAGS_CHANGED",
-        "UNIT_FACTION" },
+    events = { "PLAYER_TARGET_CHANGED", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "PLAYER_FLAGS_CHANGED" },
+    -- Your own flag only: every unit's UNIT_FACTION (a raid, 25 plates) reached
+    -- the indicator before.
+    playerEvents = { "UNIT_FACTION" },
     onEvent = function(event, unit)
+        if event == "UNIT_FACTION" and S.Value(unit) ~= "player" then return end
         if event == "PLAYER_TARGET_CHANGED" then
             CheckTarget()
         elseif event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" then

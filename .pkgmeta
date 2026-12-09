@@ -21,9 +21,11 @@ ignore:
   - tests
   - docs
   - dist
+  - "*/dist"
   - .pkgmeta
+  # Generator download cache, at any depth
   - tools/cache
-  - tools/__pycache__
+  - "*/cache"
   - tools/build_release.py
   - build.sh
   - tools/version.py
@@ -40,8 +42,31 @@ ignore:
   - "*SIGNING_KEY*"
   - "*signing_key*"
   - "*release_key*"
+  - "*KEY_FINGERPRINT*"
+  - "*key_fingerprint*"
   - "*.pem"
   - "*.key"
+  - "*.p12"
+  - "*.pfx"
+  # Python and editor / OS clutter (every .gitignore pattern is here too; tests/run.py checks it)
+  - __pycache__
+  - "*/__pycache__"
+  - "*.pyc"
+  - .venv
+  - "*/.venv"
+  - .vscode
+  - "*/.vscode"
+  - .idea
+  - "*/.idea"
+  - "*.swp"
+  - .DS_Store
+  - "*/.DS_Store"
+  - Thumbs.db
+  - "*/Thumbs.db"
+  - desktop.ini
+  - "*/desktop.ini"
   # Viewer output (other players' names)
   - census
+  - "*/census"
   - fishing
+  - "*/fishing"

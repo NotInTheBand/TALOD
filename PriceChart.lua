@@ -86,6 +86,11 @@ function Chart.Data(id, mode)
                 pt.over = m.over == m.all or nil
                 pt.under = m.under == m.all or nil
                 pt.hiOver = (m.over > 0 and m.over < m.all) or nil
+            elseif cap then
+                -- A day older than the kept looks has no marks: judged by the
+                -- overpriced line alone, or one joke listing sets the scale.
+                pt.over = pt.p > cap or nil
+                pt.hiOver = (not pt.over and type(pt.hi) == "number" and pt.hi > cap) or nil
             end
         else
             local mark = byT[pt.t]
@@ -227,6 +232,7 @@ function Chart.New(parent, opts)
         if hi - lo < 1 then lo, hi = lo - 1, hi + 1 end
         local pad = (hi - lo) * 0.08
         lo, hi = math.max(0, lo - pad), hi + pad
+        self.scaleLo, self.scaleHi = lo, hi
         local function Y(p) return base + (math.min(p, hi) - lo) / (hi - lo) * priceH end
         local t0, t1 = pts[1].t, pts[#pts].t
         local function X(i)
@@ -326,7 +332,7 @@ function Chart.New(parent, opts)
             c.cross:SetPoint("TOP", self, "TOPLEFT", pt.x, 0)
             c.cross:SetPoint("BOTTOM", self, "BOTTOMLEFT", pt.x, 0)
             c.cross:Show()
-            ns.Tooltip.Text(self, PointLines(pt, c.shownMode))
+            ns.Tooltip.Text(self, ns.WithCoins(PointLines, pt, c.shownMode))
         end)
     end
     return c
@@ -366,8 +372,6 @@ function Chart.UnderTooltip(tooltip, id)
     tipFrame.chart:SetItem(id)
     return true
 end
-
-function Chart.TooltipFrame() return tipFrame end
 
 -- Tooltip.lua shows it with GameTooltip's item tooltips and hides it with them.
 ns.Tooltip.AddItemExtra("priceGraph", { show = Chart.UnderTooltip, hide = HideTip })

@@ -73,7 +73,7 @@ function Sync.AddCategory(def)
     return true
 end
 
-local queue, pieces, lastSend, msgId = {}, {}, -math.huge, 0
+local queue, pieces, lastSend, msgId, groupId = {}, {}, -math.huge, 0, 0
 local lastAnswer = {}        -- [sender or "Q0"/"Q2"] = GetTime()
 local lastAsk = -math.huge
 local askedNotice = false
@@ -86,6 +86,27 @@ local function Me() return Guild.Me() end
 -- Text that goes on the wire: no separators, no escape codes.
 local function Clean(v) return (tostring(v or ""):gsub("[~;:,|\r\n]", "")) end
 Sync.Clean = Clean
+
+-- Text that came in: shown as plain text, never as the game's markup (colors,
+-- links, textures, icons), and at most `max` bytes (whole characters).
+local function Plain(v, max)
+    local s = tostring(v or ""):gsub("|+", "|")
+    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:|]*:", ""):gsub("|r", "")
+        :gsub("|H[^|]*|h", ""):gsub("|[TAK][^|]*|[tak]", ""):gsub("|n", " "):gsub("|", ""):gsub("%c", " ")
+    max = max or 64
+    if #s > max then
+        s = s:sub(1, max)
+        -- Not half a character at the end.
+        local lead = s:find("[\192-\255][\128-\191]*$")
+        if lead then
+            local b = s:byte(lead)
+            local need = b >= 240 and 4 or b >= 224 and 3 or 2
+            if #s - lead + 1 < need then s = s:sub(1, lead - 1) end
+        end
+    end
+    return s
+end
+Sync.Plain = Plain
 
 local function Split(s, sep)
     local out = {}
@@ -118,15 +139,19 @@ function Sync.Shared()
     return out
 end
 
-local Send
+local Send, Unqueue
 -- A No (or Yes) goes out at once so officers' addons drop what they hold.
+-- What of that category is still queued (a long answer half sent) never
+-- leaves: it is taken out before anything else is sent, and the drop notice
+-- goes ahead of the rest of the queue.
 function Sync.SetConsent(key, value)
     if not CAT[key] then return end
     db().guildShare = type(db().guildShare) == "table" and db().guildShare or {}
     local old = db().guildShare[key]
     db().guildShare[key] = value
-    if old == true and value ~= true and Guild.Mine() then
-        Send("GUILD", "A0~" .. table.concat(Sync.Shared(), ","), "A0")
+    if old == true and value ~= true then
+        Unqueue(key)
+        if Guild.Mine() then Send("GUILD", "A0~" .. table.concat(Sync.Shared(), ","), "A0", nil, nil, true) end
     end
     ns.Refresh()
 end
@@ -208,7 +233,9 @@ local function API()
     if type(C) == "table" and type(C.SendAddonMessage) == "function" then return C end
 end
 
-function Send(dist, msg, key, target)
+-- cat: the shared category the message carries (every piece is tagged, so a
+-- No can take them all back); first: goes ahead of the queue (a drop notice).
+function Send(dist, msg, key, target, cat, first)
     if not API() or not Guild.Mine() then return false end
     local parts = { msg }
     if #msg > 250 then
@@ -219,31 +246,68 @@ function Send(dist, msg, key, target)
         for i = 1, n do parts[i] = "C" .. msgId .. ":" .. i .. ":" .. n .. ":" .. msg:sub((i - 1) * CHUNK + 1, i * CHUNK) end
         key = nil
     end
-    for _, part in ipairs(parts) do
-        local replaced = false
-        if key then
-            for _, item in ipairs(queue) do
-                if item.key == key and item.target == target then item.msg, replaced = part, true end
+    -- A keyed message (never in pieces) replaces its queued copy.
+    if key then
+        for i = #queue, 1, -1 do
+            local item = queue[i]
+            if item.key == key and item.target == target then
+                if not first then item.msg = msg return true end
+                table.remove(queue, i)
             end
         end
-        if not replaced then
-            if #queue >= MAX_QUEUE then table.remove(queue, 1) end
-            queue[#queue + 1] = { dist = dist, msg = part, key = key, target = target }
+    end
+    -- A full queue takes whole messages or none: a missing piece would leave
+    -- the other side waiting for a message that never completes. A drop
+    -- notice always goes: the newest whole message makes room for it.
+    if #queue + #parts > MAX_QUEUE then
+        if not first then return false end
+        while #queue + #parts > MAX_QUEUE and #queue > 1 do
+            local group = queue[#queue].group
+            while #queue > 1 and queue[#queue].group == group do table.remove(queue) end
         end
+    end
+    groupId = groupId + 1
+    for _, part in ipairs(parts) do
+        local item = { dist = dist, msg = part, key = key, target = target, cat = cat, group = groupId }
+        if first then table.insert(queue, 1, item) else queue[#queue + 1] = item end
     end
     return true
 end
 Sync.Send = function(dist, msg, key, target) return Send(dist, msg, key, target) end
 
+-- A category no longer shared: its queued data goes, and the queued lists of
+-- what is shared (A0) and seals (A2) stop naming it.
+function Unqueue(key)
+    local now = table.concat(Sync.Shared(), ",")
+    for i = #queue, 1, -1 do
+        local item = queue[i]
+        if item.cat == key then
+            table.remove(queue, i)
+        elseif item.target and item.msg:find("^A0~") then
+            item.msg = "A0~" .. now
+        elseif item.msg:find("^A2~") then
+            local kept = {}
+            for _, x in ipairs(Split(item.msg:sub(4), ",")) do
+                if x:match("^(%a+)=") ~= key then kept[#kept + 1] = x end
+            end
+            if #kept == 0 then table.remove(queue, i) else item.msg = "A2~" .. table.concat(kept, ",") end
+        end
+    end
+end
+
 local function Pump()
     local now = GetTime()
-    if not queue[1] or now - lastSend < SEND_GAP then return end
+    if now - lastSend < SEND_GAP then return end
     local item = table.remove(queue, 1)
+    -- Never anything of a category that is not a Yes now.
+    while item and item.cat and Sync.Consent(item.cat) ~= true do item = table.remove(queue, 1) end
+    if not item then return end
     lastSend = now
     local C = API()
     if C and Guild.Mine() then pcall(C.SendAddonMessage, PREFIX, item.msg, item.dist, item.target) end
 end
 Sync.Pump = Pump
+-- The sharing tests read it.
 function Sync.QueueSize() return #queue end
 
 ---------------------------------------------------------------------------
@@ -337,6 +401,8 @@ local function TrackActivity()
         -- This character's full name, for the alts of the others; play time
         -- counted under the short form before names were read in full moves over.
         local me, short = Me(), ns.Gear and ns.Gear.CharKey()
+        -- Forever: never a full name without the surname (still unreadable).
+        if me and ns.IS_FOREVER and not me:find(" ", 1, true) then me = nil end
         if me and short then
             db().guildMyNames = type(db().guildMyNames) == "table" and db().guildMyNames or {}
             db().guildMyNames[short] = me
@@ -362,11 +428,17 @@ end
 
 -- Nothing shared: no answer at all (not even "nothing"), so a player who
 -- never said Yes does not show up as running the addon.
+-- The officer is kept the server's way ("First Surname-Realm" on Forever), but
+-- Forever finds whispers only by "First Surname" (Guild.Target), so the answer
+-- is addressed that way there; Classic Era takes the realm form unchanged.
+-- [VERIFY] in game on Forever that an addon WHISPER to "First Surname" reaches
+-- the officer (the answers show in the officer's Members › Roster › Shared).
 local function Answer(officer)
     local shared = Sync.Shared()
     if #shared == 0 then return end
+    if Guild.SplitNames() then officer = Guild.Target(officer) end
     Send("WHISPER", "A0~" .. table.concat(shared, ","), "A0", officer)
-    for _, key in ipairs(shared) do Send("WHISPER", "A1~" .. key .. "~" .. Payload(key), "A1" .. key, officer) end
+    for _, key in ipairs(shared) do Send("WHISPER", "A1~" .. key .. "~" .. Payload(key), "A1" .. key, officer, key) end
     local seals = {}
     for _, key in ipairs(shared) do
         local state, since = ns.Store.SealState(key)
@@ -398,15 +470,19 @@ local PARSE = {
         local out = {}
         for _, item in ipairs(Split(p, ";")) do
             local f = Split(item, ":")
-            if f[1] and f[1] ~= "" then
-                out[#out + 1] = { full = f[1], t = tonumber(f[2]), status = f[3], replied = f[4] == "1" }
+            local full = Plain(f[1])
+            if full ~= "" then
+                out[#out + 1] = { full = full, t = tonumber(f[2]), status = Plain(f[3], 16), replied = f[4] == "1" }
             end
         end
         return out
     end,
     alts = function(p)
         local out = {}
-        for _, a in ipairs(Split(p, ";")) do if a ~= "" then out[#out + 1] = a end end
+        for _, a in ipairs(Split(p, ";")) do
+            a = Plain(a)
+            if a ~= "" then out[#out + 1] = a end
+        end
         return out
     end,
     prof = function(p)
@@ -414,7 +490,8 @@ local PARSE = {
         local out = { level = tonumber(f[1]), skills = {} }
         for i = 2, #f do
             local s = Split(f[i], ":")
-            if s[1] and s[1] ~= "" then out.skills[#out.skills + 1] = { name = s[1], rank = tonumber(s[2]), max = tonumber(s[3]) } end
+            local name = Plain(s[1], 40)
+            if name ~= "" then out.skills[#out.skills + 1] = { name = name, rank = tonumber(s[2]), max = tonumber(s[3]) } end
         end
         return out
     end,
@@ -599,14 +676,28 @@ end
 ---------------------------------------------------------------------------
 local Handle
 
+local MAX_OPEN = 3           -- piece sets one sender may have open; the oldest goes
+local openSeq = 0
+
 local function Assemble(sender, text)
-    local id, i, n, piece = text:match("^C(%d+):(%d+):(%d+):(.*)$")
+    -- Ids as the sender writes them (0-999).
+    local id, i, n, piece = text:match("^C(%d%d?%d?):(%d+):(%d+):(.*)$")
     i, n = tonumber(i), tonumber(n)
     if not (id and i and n) or n > MAX_PIECES or i < 1 or i > n then return end
-    local key = sender .. "#" .. id
+    local key = sender .. "#" .. tonumber(id)
     local p = pieces[key]
     if not p or p.n ~= n then
-        p = { n = n, got = 0, parts = {}, t = GetTime() }
+        -- A sender sends one message at a time: more open sets than a few is a flood.
+        local open, oldest = 0, nil
+        for k, q in pairs(pieces) do
+            if q.sender == sender and k ~= key then
+                open = open + 1
+                if not oldest or q.seq < pieces[oldest].seq then oldest = k end
+            end
+        end
+        if open >= MAX_OPEN then pieces[oldest] = nil end
+        openSeq = openSeq + 1
+        p = { n = n, got = 0, parts = {}, t = GetTime(), sender = sender, seq = openSeq }
         pieces[key] = p
     end
     if not p.parts[i] then p.parts[i], p.got = piece, p.got + 1 end

@@ -221,6 +221,94 @@ function Style.ApplySettings()
     Style.textSize = (size == 11 or size == 13) and size or 12
     Style.ROW = (d and d.compactRows) and 18 or 20
     Style.SetLook(d and d.classicLook and "classic" or "ledger")
+    Style.ApplyAccent(d and d.accentColor)
+end
+
+---------------------------------------------------------------------------
+-- Custom accent (Settings › General › Colors): the brand colour only. The
+-- safety tones (Core's ns.COLORS and the colorblind set) never change, and an
+-- accent a player could mistake for danger or unknown is refused, in both
+-- palettes: center text, tags and tooltips must keep meaning what they mean.
+---------------------------------------------------------------------------
+Style.ACCENT_MIN = 0.15     -- weighted RGB distance (0..1) to the danger / unknown tones
+Style.ACCENTS = {
+    { value = "", label = "The look's own (orange)" },
+    { value = "d4a638", label = "Brass" },
+    { value = "40c8b4", label = "Teal" },
+    { value = "5a8cff", label = "Blue" },
+    { value = "e07a5f", label = "Rose" },
+}
+
+-- "rrggbb" (a leading # or |cff allowed) -> r, g, b in 0..1, or nil.
+function Style.ParseHex(hex)
+    if type(hex) ~= "string" then return nil end
+    hex = hex:gsub("^#", ""):gsub("^|c%x%x", "")
+    if not hex:match("^%x%x%x%x%x%x$") then return nil end
+    return tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255
+end
+
+function Style.ColorDistance(a, b)
+    local dr, dg, db = a[1] - b[1], a[2] - b[2], a[3] - b[3]
+    return math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3
+end
+
+-- true, or false and the tone it is too close to ("danger" / "unknown").
+function Style.AccentAllowed(r, g, b)
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then return false, "unreadable" end
+    local c = { r, g, b }
+    for _, palette in ipairs({ ns.COLORS or {}, ns.COLORBLIND_COLORS or {} }) do
+        for _, tone in ipairs({ "danger", "unknown" }) do
+            local t = palette[tone]
+            if t and Style.ColorDistance(c, t) < Style.ACCENT_MIN then return false, tone end
+        end
+    end
+    return true
+end
+
+local function Lighter(c, f) return { c[1] + (1 - c[1]) * f, c[2] + (1 - c[2]) * f, c[3] + (1 - c[3]) * f } end
+
+-- Puts the accent over the look's (after SetLook); "" / nil / refused = the look's own.
+function Style.ApplyAccent(hex)
+    local tones = ns.Tooltip and ns.Tooltip.TONES
+    if tones and tones.accent then tones.accent[1], tones.accent[2], tones.accent[3] = COLORS.accent[1], COLORS.accent[2], COLORS.accent[3] end
+    local r, g, b = Style.ParseHex(hex)
+    if not r or not Style.AccentAllowed(r, g, b) then return false end
+    local c = { r, g, b, 1 }
+    local hi = Lighter(c, 0.35)
+    local function Put(key, v, a)
+        local t = COLORS[key]
+        if type(t) ~= "table" then t = {} COLORS[key] = t end
+        t[1], t[2], t[3], t[4] = v[1], v[2], v[3], a
+    end
+    Put("accent", c, 1)
+    Put("accentHi", hi, 1)
+    Put("selected", c, Style.IsLedger() and 0.17 or 0.14)
+    if Style.IsLedger() then Put("bar", c, 1) end
+    -- Text on an accent fill: dark on a light accent, light on a dark one.
+    local light = 0.299 * r + 0.587 * g + 0.114 * b > 0.45
+    Put("onAccent", light and { 0.1, 0.05, 0.02 } or { 0.96, 0.95, 0.92 }, 1)
+    HEX.accent = string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+    if tones and tones.accent then tones.accent[1], tones.accent[2], tones.accent[3] = r, g, b end
+    return true
+end
+
+-- A new accent from the player: refused (with why) when too close to danger
+-- or unknown; "" goes back to the look's own. Open windows change after a /reload.
+function Style.SetAccent(hex)
+    local d = ns.DB and ns.DB()
+    if not d then return false, "no saved data" end
+    hex = type(hex) == "string" and hex:gsub("^#", ""):lower() or ""
+    if hex ~= "" then
+        local r, g, b = Style.ParseHex(hex)
+        if not r then return false, "not a colour" end
+        local ok, near = Style.AccentAllowed(r, g, b)
+        if not ok then
+            return false, "too close to the " .. (near == "unknown" and "unknown" or "danger") .. " colour, which must keep its meaning"
+        end
+    end
+    d.accentColor = hex
+    Style.ApplySettings()
+    return true
 end
 
 Style.SetLook("ledger")
@@ -624,6 +712,14 @@ end
 --   opts.title (tooltip title).
 --   b:SetOn(bool) marks it on; b:SetEnabled(bool, why): off buttons do not
 --   click, and the tooltip says why; b:SetKind(kind).
+-- A toggle button or chip drawn on (accent border, bright label) or off.
+function Style.PaintToggle(b, on)
+    b.borderColor = on and COLORS.accent or nil
+    local col = on and COLORS.accent or COLORS.border
+    b:SetBorderColor(col[1], col[2], col[3], 1)
+    b.label:SetTextColor(on and 1 or 0.45, on and 1 or 0.45, on and 1 or 0.45)
+end
+
 function Style.Button(parent, text, width, onClick, tooltip, opts)
     opts = opts or {}
     local b = CreateFrame("Button", nil, parent)
@@ -723,7 +819,8 @@ function Style.Button(parent, text, width, onClick, tooltip, opts)
         self.hover = true
         if lookName == "ledger" or self.kind or not self.enabled then self:Paint()
         else self:SetBorderColor(COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 0.9) end
-        local tip = type(tooltip) == "function" and tooltip() or tooltip
+        -- Amounts in a button's tooltip show the coin icons (ns.Money).
+        local tip = type(tooltip) == "function" and ns.WithCoins(tooltip) or tooltip
         local why = not self.enabled and self.why
         if tip or why then
             local title = opts.title or ((self.label:GetText() or ""):gsub("%s*>$", ""))
@@ -779,7 +876,7 @@ function Style.IconButton(parent, glyph, onClick, tooltip, opts)
     end
     function b:SetGlyph(name) self.glyph:SetGlyph(name) end
     b:SetScript("OnEnter", function(self)
-        local tip = type(tooltip) == "function" and tooltip() or tooltip
+        local tip = type(tooltip) == "function" and ns.WithCoins(tooltip) or tooltip
         if type(tip) == "table" then ns.Tooltip.Text(self, tip) elseif tip then ns.Tooltip.Text(self, { tip }) end
     end)
     b:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
@@ -1464,11 +1561,11 @@ function Style.FloatBar(frame, opts)
     bar.title:SetText(opts.title or "")
     bar.title:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3])
 
-    -- Right to left: hide, gear, lock, the piece's switch.
-    local x = -2
+    -- Right to left: hide, gear, opts.between (shown only while its
+    -- shown() is true), lock, the piece's switch. A hidden button leaves no gap.
+    local order = {}
     local function Place(b)
-        b:SetPoint("RIGHT", x, 0)
-        x = x - 18 - 2
+        order[#order + 1] = b
         return b
     end
     if opts.hide then
@@ -1478,6 +1575,11 @@ function Style.FloatBar(frame, opts)
     if opts.settings then
         bar.gear = Place(Style.IconButton(bar, "gear", function() Style.OpenSettings(opts.settings) end,
             { "Settings", "Opens its settings." }, { small = true }))
+    end
+    if opts.between then
+        local B = opts.between
+        bar.between = Place(Style.IconButton(bar, B.glyph or "reset", function() B.click() end,
+            B.tooltip, { small = true }))
     end
     if opts.lock then
         local L = opts.lock
@@ -1496,8 +1598,20 @@ function Style.FloatBar(frame, opts)
         end, S.tooltip, { small = true }))
     end
     bar.count = Text(bar, "body", "RIGHT")
-    bar.count:SetPoint("RIGHT", x - 2, 0)
     bar.count:SetTextColor(COLORS.t3[1], COLORS.t3[2], COLORS.t3[3])
+    function bar:Relayout()
+        local x = -2
+        for _, b in ipairs(order) do
+            if b:IsShown() then
+                b:ClearAllPoints()
+                b:SetPoint("RIGHT", x, 0)
+                x = x - 18 - 2
+            end
+        end
+        self.count:ClearAllPoints()
+        self.count:SetPoint("RIGHT", x - 2, 0)
+    end
+    bar:Relayout()
     bar.title:SetPoint("RIGHT", bar.count, "LEFT", -4, 0)
 
     function bar:SetTitle(text) self.title:SetText(text or "") end
@@ -1513,6 +1627,13 @@ function Style.FloatBar(frame, opts)
             local on = S.get() and true or false
             self.switch:SetGlyph(on and (S.glyph or "bell") or (S.offGlyph or S.glyph or "belloff"))
             self.switch.glyph:SetTone(on and "t3" or (S.offTone or "threshold"))
+        end
+        if self.between then
+            local on = opts.between.shown() and true or false
+            if self.between:IsShown() ~= on then
+                self.between:SetShown(on)
+                self:Relayout()
+            end
         end
     end
     bar:Refresh()
@@ -1788,6 +1909,8 @@ end
 --   (when it happened) and search (text to match, else text, label, cols).
 --   opts: labelWidth, colWidths, onClick(item, button, row), menu(item, row)
 --   (a right-click menu, Style.ContextMenu; nil: onClick), fallbackRows,
+--   onDrop() (an item dragged and let go on the list: a drop only, never a
+--   click; a click while an item is on the cursor does nothing),
 --   (colWidths may hold more than three columns: cols[1] is the rightmost),
 --   search = true (a search box; onSearch(text) after each change, for rows
 --   the view adds only when searched), time = true (a time range), hint,
@@ -1846,16 +1969,25 @@ end
 -- A row may carry build(item), which fills its label / text / cols / tooltip
 -- the first time the row is drawn or searched: a list of thousands of rows
 -- then formats only the ones on screen. Header and time must be set up front
--- (filtering reads them).
-local function Ready(item)
+-- (filtering reads them). draw: the row is about to be drawn; only then is a
+-- row that asks to be formatted again with time (Data.Row `every`) formatted
+-- again, so sorting and searching a list of thousands of such rows never
+-- formats them all (they use what the rows were built with).
+-- A row from Data.Row with a generation (opts of Data.Row: gen = { v = n }) is
+-- formatted again, drawn or not, once its owner moves gen.v on: one counter
+-- instead of marking thousands of rows.
+local function Ready(item, draw)
     local build = item.build
+    if not build and item._gen and item._gen.v ~= item._genAt then build = item._rebuild end
+    if not build and draw and item._every and item._at and GetTime() - item._at >= item._every then build = item._rebuild end
     if build then
         item.build = nil
         build(item)
     end
     return item
 end
-Style.ReadyRow = Ready
+-- From outside a list: a row about to be shown (formatted again when due).
+Style.ReadyRow = function(item) return Ready(item, true) end
 
 local function SearchText(item)
     Ready(item)
@@ -2062,7 +2194,13 @@ function Style.List(parent, opts)
             self.pressed, self.pressKey = true, ItemKey(self.item)
         end)
         r:SetScript("OnHide", function(self) self.pressed, self.pressKey = nil, nil end)
+        if opts.onDrop then r:SetScript("OnReceiveDrag", function() opts.onDrop() end) end
         r:SetScript("OnClick", function(self, button)
+            -- An item on the cursor: a click on a row neither adds it nor acts on the row.
+            if opts.onDrop and type(CursorHasItem) == "function" and CursorHasItem() then
+                self.pressed = nil
+                return
+            end
             local item = self.item
             if not SamePress(self, item) then return end
             if item and Titled(item) then
@@ -2077,7 +2215,8 @@ function Style.List(parent, opts)
         r:SetScript("OnEnter", function(self)
             local item = self.item
             if not item then return end
-            if item.tooltip then item.tooltip(self)
+            -- Amounts in a row's tooltip show the coin icons (ns.Money).
+            if item.tooltip then ns.WithCoins(item.tooltip, self)
             elseif Titled(item) then
                 ns.Tooltip.Text(self, { "Sort", "Click a column title to sort the rows under it. Again: the other way. A third time: the usual order." })
             end
@@ -2446,7 +2585,7 @@ function Style.List(parent, opts)
                     r:SetPoint("TOPRIGHT", right, -self.top - (i - 1) * ROW)
                 end
                 if not r.drawn then r.drawn = true r:Show() end
-                Layout(r, Ready(item), i + self.offset)
+                Layout(r, Ready(item, true), i + self.offset)
             elseif r.drawn ~= false then
                 r.drawn = false
                 r:Hide()
@@ -2457,10 +2596,39 @@ function Style.List(parent, opts)
     -- Search and time range: a section header stays only above rows that
     -- match. A header with a time is one entry with its detail rows (a
     -- ledger change): its time decides, and a match anywhere in it shows all.
+    -- Searching reads every row's text, and a row is formatted the first time
+    -- (thousands of rows: a long frame on the first key press). A list over
+    -- SEARCH_IN_FRAME rows reads them in a background job first; its last
+    -- results stay shown meanwhile, and it filters once they are read.
+    local SEARCH_IN_FRAME = 300
+    local searchJob = "list:search:" .. tostring(list):gsub("^table: ", "")
+    local searchRead, searchPending      -- the rows read for searching; being read
+    local function SearchReady(items)
+        if searchRead == items or #items <= SEARCH_IN_FRAME then return true end
+        local D = ns.Data
+        if not (D and D.Background and D.Clock and D.Clock()) or (D.InJob and D.InJob()) then return true end
+        if searchPending ~= items then
+            searchPending = items
+            if D.Cancel then D.Cancel(searchJob) end
+            D.Background(searchJob, function()
+                for _, item in ipairs(items) do
+                    SearchText(item)
+                    D.Step()
+                end
+                if searchPending ~= items then return end
+                searchPending, searchRead = nil, items
+                local function Land() if list.search ~= "" then list:Redo() end end
+                if C_Timer and C_Timer.After then C_Timer.After(0, Land) end
+            end, nil, { budget = D.UI_BUDGET })
+        end
+        return false
+    end
+
     local function Filter(items)
         local needle = list.search
         local since = Style.RangeStart(list.range)
         if needle == "" and not since then return items, false end
+        if needle ~= "" and not SearchReady(items) then return list.items or {}, true end
         local out, header = {}, nil
         local i = 1
         while i <= #items do
@@ -2499,6 +2667,12 @@ function Style.List(parent, opts)
         if not list.count then return end
         -- The same rows again (a redraw with nothing new): the same count.
         if list.all == countAll and list.items == countItems then list.count:SetText(countText) return end
+        -- Nothing filtered: no count to show, so no walk over thousands of rows.
+        if not filtered then
+            countAll, countItems, countText = list.all, list.items, ""
+            list.count:SetText(countText)
+            return
+        end
         -- Entries: dated headers when the list is grouped, else rows.
         local grouped = false
         for _, item in ipairs(list.all) do if item.header and item.time ~= nil then grouped = true break end end
@@ -2530,46 +2704,56 @@ function Style.List(parent, opts)
 
     -- Numbers high first and words A-Z (flip reverses both); numbers before
     -- words; unknown last; ties keep the list's own order.
-    local function SortRun(run, s, out)
+    -- step (optional): Data.Step, when the sort runs as a background job
+    -- (a big list): rows formatted and keys compared a piece per frame.
+    local function SortRun(run, s, out, step)
         local units = {}
-        for _, item in ipairs(run) do
+        for n, item in ipairs(run) do
             Ready(item)
             local last = units[#units]
             if last and item.cols == nil and item.icon == nil and (item.label == nil or item.label == "") then
                 last[#last + 1] = item
             else
-                units[#units + 1] = { item, i = #units + 1, v = Key(item, s.col) }
+                local v = Key(item, s.col)
+                units[#units + 1] = { item, i = #units + 1, v = v, t = type(v) }
             end
+            if step then step() end
         end
-        table.sort(units, function(a, b)
+        -- Ties by position: every pair is ordered, so a sort in steps gives
+        -- the same order as one table.sort.
+        local function less(a, b)
             local x, y = a.v, b.v
             if x == nil or y == nil then
                 if (x == nil) ~= (y == nil) then return y == nil end
                 return a.i < b.i
             end
-            local tx, ty = type(x), type(y)
+            -- The key's type is read once per row (above), not in every comparison.
+            local tx, ty = a.t, b.t
             if tx ~= ty then return tx == "number" end
             if x ~= y then
                 if tx == "number" then return (x > y) ~= s.flip end
                 return (x < y) ~= s.flip
             end
             return a.i < b.i
-        end)
-        for _, u in ipairs(units) do for _, item in ipairs(u) do out[#out + 1] = item end end
+        end
+        if step and ns.Utils and ns.Utils.SortInSteps then units = ns.Utils.SortInSteps(units, less)
+        else table.sort(units, less) end
+        for n, u in ipairs(units) do
+            for _, item in ipairs(u) do out[#out + 1] = item end
+            if step and n % 256 == 0 then step() end
+        end
     end
 
     -- Kept while the same rows come back (Data.List hands the same table
     -- until its data changes) and no title was clicked.
     local sortedFrom, sortedVer, sortedOut
     list.sortVer = 0
-    local function Sorted(items)
-        if next(list.sorts) == nil then return items end
-        if items == sortedFrom and sortedVer == list.sortVer then return sortedOut end
+    local function SortAll(items, step)
         local out, run = {}, {}
         local current = list.sorts[STICKY]
         local function Flush()
             if #run == 0 then return end
-            if current then SortRun(run, current, out) else for _, item in ipairs(run) do out[#out + 1] = item end end
+            if current then SortRun(run, current, out, step) else for _, item in ipairs(run) do out[#out + 1] = item end end
             run = {}
         end
         for _, item in ipairs(items) do
@@ -2585,9 +2769,57 @@ function Style.List(parent, opts)
             end
         end
         Flush()
+        return out
+    end
+
+    -- A big list is sorted as a background job (Data.Background): formatting
+    -- thousands of rows for their keys and comparing them took 100+ ms in one
+    -- frame. Meanwhile the list shows its last order when that holds the same
+    -- rows, else the rows as given; it redraws when the job lands.
+    local SORT_IN_FRAME = 300
+    local sortJob = "list:sort:" .. tostring(list):gsub("^table: ", "")
+    local pending
+    local function SameRows(a, b)
+        if not a or #a ~= #b then return false end
+        local seen = {}
+        for _, item in ipairs(b) do seen[item] = true end
+        for _, item in ipairs(a) do if not seen[item] then return false end end
+        return true
+    end
+    local function Sorted(items)
+        if next(list.sorts) == nil then return items end
+        if items == sortedFrom and sortedVer == list.sortVer then return sortedOut end
+        local D = ns.Data
+        if #items > SORT_IN_FRAME and D and D.Background and D.Clock and D.Clock() and not (D.InJob and D.InJob()) then
+            if not (pending and pending.from == items and pending.ver == list.sortVer) then
+                local p = { from = items, ver = list.sortVer }
+                pending = p
+                if D.Cancel then D.Cancel(sortJob) end
+                -- A smaller slice than the shared one: a row formatted for its key
+                    -- can run a little past the slice's end, and the frame stays in budget.
+                D.Background(sortJob, function()
+                    local out = SortAll(items, D.Step)
+                    if pending ~= p then return end
+                    pending = nil
+                    sortedFrom, sortedVer, sortedOut = p.from, p.ver, out
+                    -- Drawn on the next frame, outside the job's thread.
+                    local function Land() if list.all == p.from and list.sortVer == p.ver then list:Redo() end end
+                    if C_Timer and C_Timer.After then C_Timer.After(0, Land) end
+                end, nil, { budget = D.UI_BUDGET })
+            end
+            -- The same table (a column clicked, keys formatted again): its last
+            -- order holds the same rows. opts.keepOrder (as many rows, rebuilt from the
+            -- same items, as Prices after a price is seen): the last order
+            -- stays shown until the new one lands, instead of the rows unsorted.
+            if sortedOut and (items == sortedFrom or (opts.keepOrder and #sortedOut == #items) or SameRows(sortedOut, items)) then return sortedOut end
+            return items
+        end
+        pending = nil
+        local out = SortAll(items)
         sortedFrom, sortedVer, sortedOut = items, list.sortVer, out
         return out
     end
+    function list:SortPending() return pending ~= nil end
 
     -- The inputs of the last full pass (sort, filter, count). Handed the same
     -- table again with the same search, sort and a range that keeps everything
@@ -2611,6 +2843,17 @@ function Style.List(parent, opts)
         self.offset = math.min(self.offset, math.max(0, #self.items - (self.visible or 1)))
         UpdateCount(active)
         self:Draw()
+    end
+    -- The same rows again after their order was worked out (a background
+    -- sort landed): the full pass runs instead of the kept one.
+    function list:Redo()
+        passItems = nil
+        self:SetItems(self.all)
+    end
+    -- The same rows, whose sort keys changed (formatted again): sorted anew.
+    function list:Resort()
+        sortedVer, pending = nil, nil
+        self:Redo()
     end
 
     if opts.search or opts.time then
@@ -2660,6 +2903,11 @@ function Style.List(parent, opts)
     if list.rangeButton then list:SetRange("all") end
 
     list:EnableMouseWheel(true)
+    if opts.onDrop then
+        -- The empty part of the list takes a dropped item too.
+        list:EnableMouse(true)
+        list:SetScript("OnReceiveDrag", function() opts.onDrop() end)
+    end
     list:SetScript("OnMouseWheel", function(self, delta)
         self.offset = math.max(0, math.min(MaxOffset(), self.offset - delta * 3))
         self:Draw()
@@ -2787,8 +3035,9 @@ end
 --   Style.ContextMenu(owner, menu) -> the menu frame
 --   menu = { title, sub (muted, after the title), items = {
 --     { label, notes = { { text, tone }, ... } (after the label), tone,
---       selected (the current choice: accent bar), disabled, why (the
---       reason, shown when hovered), tooltip = lines, pick = fn },
+--       selected (the current choice: accent bar), check (true / false: a
+--       check row, a box before the label), disabled, why (the reason,
+--       shown when hovered), tooltip = lines, pick = fn },
 --     { header = "Section" }, ... } }
 --   Tones are the tooltip's names (Tooltip.lua TONES): muted, good, bad,
 --   gold, accent, compare. Warnings are "bad", unknowns "gold".
@@ -2859,11 +3108,15 @@ local function BuildContext()
     if UISpecialFrames then table.insert(UISpecialFrames, ns.FRAME .. "ContextMenu") end
 end
 
+local CHECK_ON = "|TInterface\\Buttons\\UI-CheckBox-Check:14:14|t"
+local CHECK_OFF = "|TInterface\\Buttons\\UI-CheckBox-Up:14:14|t"
+
 -- One menu entry → a list row.
 local function MenuRow(it)
     if it.header then return { header = true, text = tostring(it.header) } end
     local tone = it.disabled and "dim" or (it.selected and "accent" or it.tone)
     local text = Toned(tostring(it.label or ""), tone)
+    if it.check ~= nil then text = (it.check and CHECK_ON or CHECK_OFF) .. " " .. text end
     for _, n in ipairs(it.notes or {}) do
         if n[1] and n[1] ~= "" then text = text .. "  " .. Toned(n[1], it.disabled and n[2] ~= "bad" and n[2] ~= "gold" and "dim" or n[2]) end
     end

@@ -275,6 +275,7 @@ end
 -- Purchases and the mailbox
 ---------------------------------------------------------------------------
 local tentative = {}       -- { { id, n, at (GetTime) } } buyouts not yet confirmed
+local recent = {}          -- { { id, at } } buyouts just confirmed by the money leaving
 
 local function Hold(id, n)
     id, n = Num(id), Num(n) or 1
@@ -297,6 +298,9 @@ local function Prune()
     local now = GetTime()
     for i = #tentative, 1, -1 do
         if now - tentative[i].at > CONFIRM_SECONDS then table.remove(tentative, i) end
+    end
+    for i = #recent, 1, -1 do
+        if now - recent[i].at > CONFIRM_SECONDS then table.remove(recent, i) end
     end
 end
 
@@ -352,6 +356,11 @@ function Track.OnWon(msg)
         for i, h in ipairs(tentative) do if h == held then table.remove(tentative, i) break end end
         Confirm(held)
     elseif id then
+        -- The money may leave before the line comes: that buyout is already counted.
+        Prune()
+        for i, r in ipairs(recent) do
+            if r.id == id then table.remove(recent, i) return end
+        end
         Confirm({ id = id, n = 1 })
     end
 end
@@ -360,7 +369,11 @@ end
 function Track.OnMoney(before, after)
     Prune()
     if not (before and after and after < before) then return end
-    for _, h in ipairs(tentative) do Confirm(h) end
+    local now = GetTime()
+    for _, h in ipairs(tentative) do
+        Confirm(h)
+        recent[#recent + 1] = { id = h.id, at = now }
+    end
     tentative = {}
 end
 

@@ -660,6 +660,14 @@ ns.RegisterModule("FishingSafety", {
         equipChangedAt = GetTime()
         -- Right after the enemy alert, so a pole warning is the line left on screen.
         ns.Spotter.On("spotted", function(e) if e.hostile == true then Safety.CheckPole() end end)
+        -- The same player under a new key (the name turned readable): the
+        -- warning times follow, so one player is warned once.
+        ns.Spotter.On("rekeyed", function(_, oldKey, newKey)
+            for _, t in ipairs({ poleWarnAt, targetAt, targeting }) do
+                if t[oldKey] ~= nil and t[newKey] == nil then t[newKey] = t[oldKey] end
+                t[oldKey] = nil
+            end
+        end)
     end,
     onEvent = OnEvent,
     tick = Tick,

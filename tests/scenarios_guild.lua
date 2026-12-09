@@ -21,6 +21,7 @@ end
 local function readRoster()
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
 end
 
 local function data() return TALODDB.guild.guilds[KEY] end
@@ -1076,7 +1077,9 @@ scenarios.guild_replies = function()
     check(not MOCK.ChatHidden("CHAT_MSG_SYSTEM", "Stranger declines your guild invitation."), "other system lines untouched")
     check(not MOCK.ChatHidden("CHAT_MSG_SYSTEM", "Alpha has joined the guild."), "guild news untouched")
 
-    -- Their reply: unread, notice shown while the window is closed.
+    -- Their reply: unread, notice shown while the window is closed (a moment
+    -- later: a reply within a second of your whisper is an auto-reply).
+    wait(2)
     MOCK.FireEvent("CHAT_MSG_WHISPER", "sure, thanks!", "Newbie-Mockrealm")
     check(r.unread == 1 and r.replied and #r.chat == 2, "reply recorded as unread")
     check(MOCK.ChatHidden("CHAT_MSG_WHISPER", "sure, thanks!", "Newbie-Mockrealm"), "reply kept out of chat")
@@ -1258,9 +1261,11 @@ scenarios.guild_said_no = function()
     check(#G.Candidates() == 0, "never offered again")
     check(#G.Conversations() == 1, "conversation kept")
 
-    -- Undo: back to "not invited" (its wait is gone); a click invites without a second whisper.
+    -- Undo: back to the exact earlier status (its invite waits for its click
+    -- again); a click invites without a second whisper.
     v.no:Fire("OnClick", "LeftButton")
-    check(r.status == "uninvited" and r.saidNo == nil and v.act:IsShown() and v.act.label:GetText() == "Invite", "undone: " .. tostring(r.status))
+    check(r.status == "inviting" and r.saidNo == nil and G.InviteReady(full) and v.act:IsShown() and v.act.label:GetText() == "Invite",
+        "undone: " .. tostring(r.status) .. " " .. tostring(v.act.label:GetText()))
     v.act:Fire("OnClick", "LeftButton")
     check(#MOCK.guildInvites == 1 and #MOCK.whispers == 1, "invite only after undo")
 end
@@ -2251,11 +2256,16 @@ scenarios.guild_rank_menu = function()
 
     check(G.SetRank("Ini-Mockrealm", 3) == true and MOCK.promoted[1] == "Ini", "one step up: the game's promote")
     check(G.SetRank("Mem1-Mockrealm", 4) == true and MOCK.demoted[1] == "Mem1", "one step down: the game's demote")
+    -- Each change waits for the roster before the next one; the mock's roster never shows it.
+    local function settle() wait(31) end
+    check(G.SetRank("Ini-Mockrealm", 2) == false and #MOCK.rankSets == 0, "a second change before the roster: nothing")
+    settle()
     check(G.SetRank("Ini-Mockrealm", 2) == true and #MOCK.rankSets == 1
         and MOCK.rankSets[1][1] == 4 and MOCK.rankSets[1][2] == 3, "a jump: one SetGuildMemberRank, rank counted from 1")
     resetOutput()
     check(G.SetRank("Ini-Mockrealm", 1) == false and printed("not below your rank"), "refused with the reason")
     check(G.SetRank("Ini-Mockrealm", 4) == false and #MOCK.demoted == 1, "their own rank: nothing")
+    settle()
 
     local saved = SetGuildMemberRank
     SetGuildMemberRank = nil
@@ -2326,6 +2336,7 @@ scenarios.guild_rank_menu = function()
     -- The game forbids a rank call to addons (seen on Forever): no Lua error,
     -- nothing changes. Said in chat, never "done", and greyed out after.
     readRoster()
+    settle()
     MOCK.forbidden.SetGuildMemberRank = true
     local mem = choices("Ini-Mockrealm")
     check(mem[2].ok, "before: the jump is offered")

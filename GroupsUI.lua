@@ -127,7 +127,9 @@ local EVENT_TEXT = {
 local function ModeList(holder)
     local list = Style.List(holder, { labelWidth = 52, colWidths = { 60, 46, 56 }, search = true, hint = "Search...",
         columns = COLUMNS.members,
-        onClick = function(item) if item.key then OpenAudit(item.key) end end })
+        onClick = function(item) if item.key then OpenAudit(item.key) end end,
+        -- Loot rows: the Loot page's item menu (Where from?) when it is loaded.
+        menu = function(item, row) return item.link and ns.Utils.LootMenu(row, item.link) or nil end })
     local shown = "members"
     function list:Fill(name, s, mode)
         if shown ~= mode then
@@ -466,6 +468,14 @@ local function Build()
     views.now = BuildNow(body)
     views.history = BuildHistory(body)
     views.session = BuildSession(body)
+    frame.announce = frame.header:Add(Style.Button(frame, "Announce: off", 110, function()
+        ns.DB().groupsAnnounce = not ns.DB().groupsAnnounce
+        UI.Refresh()
+    end, function()
+        return "On: tells your group in chat when you run out of mana or sit down to eat or drink, so they wait before "
+            .. "the next pull. Which ones, the threshold and where: Settings > Groups > Announce to your group."
+    end, { small = true, title = "Announce to group chat" }))
+    if ns.Options and ns.Options.Bind then ns.Options.Bind("groupsAnnounce", "quick", "groups") end
     frame.footer = Style.Text(frame, "GameFontDisableSmall")
     frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     frame.footer:SetPoint("RIGHT", -PAD, 0)
@@ -482,6 +492,9 @@ function UI.Refresh()
     frame.footer:SetText(v:Footer() or "")
     local st = UI.PageStatus()
     frame:SetStatus(st and st.text or "Not in a group")
+    local on = ns.DB().groupsAnnounce and true or false
+    frame.announce:SetLabel("Announce: " .. (on and "on" or "off"))
+    frame.announce:SetOn(on)
 end
 
 -- Old and new names: now; history (all); parties / party, raids / raid
@@ -552,10 +565,59 @@ local function BuildSettings(parent, y)
     return y
 end
 
+-- Where the game hides your mana: what "Out of mana" does there (nil: mana
+-- can be read, or there is no mana bar).
+local function OomNote()
+    local state = Groups.OomState and Groups.OomState()
+    if state == "spell" then
+        return "The game hides your mana here, so the line goes out when you can no longer cast your cheapest spell."
+    elseif state == "nospell" then
+        return ns.Style.HEX.bad .. "Not now: " .. Groups.NO_SPELL_WHY .. ".|r"
+    elseif state == "hidden" then
+        return ns.Style.HEX.bad .. "Not now: " .. Groups.HIDDEN_WHY .. ".|r"
+    end
+end
+
+local function BuildAnnounce(parent, y)
+    local W = ns.Options.Widgets
+    y = W.Paragraph(parent, y, "Tells your group in chat when you run out of mana or sit down to eat or drink, so they "
+        .. "wait before the next pull. One line each time, with your mana or health and how long you need. Only your own "
+        .. "mana, spells and buffs are read. Where the game hides your mana, \"out of mana\" means you can no longer cast "
+        .. "your cheapest spell. Anything else the game hides is never said. Also " .. "|cffffffff"
+        .. ns.Cmd.Text("groups", "announce") .. "|r.", "GameFontHighlightSmall")
+    y = W.Checkbox(parent, y, "groupsAnnounce", "Announce to group chat",
+        "Sends a message to your party for you. Off: nothing is said. The Groups page title bar has the same switch.")
+    y = W.Checkbox(parent, y, "groupsAnnounceOom", "Out of mana",
+        "One line when your mana drops below the threshold; again only after it has come back up.", nil, nil,
+        { note = OomNote })
+    y = W.Slider(parent, y, "groupsAnnounceOomPct", "Out of mana below", 5, 30, 5, "%d%%", nil, { note = function()
+        local state = Groups.OomState and Groups.OomState()
+        if state == "spell" or state == "hidden" or state == "nospell" then
+            return ns.Style.HEX.muted .. "The game hides your mana here, so this percent isn't used: your cheapest "
+                .. "spell decides instead.|r"
+        end
+    end })
+    y = W.Checkbox(parent, y, "groupsAnnounceDrink", "Drinking", "One line when you sit down to drink.")
+    y = W.Checkbox(parent, y, "groupsAnnounceEat", "Eating", "One line when you sit down to eat.")
+    y = W.Checkbox(parent, y, "groupsAnnounceRaid", "Also in raids",
+        "On: raid chat in a raid. Off: nothing is said while you are in a raid.")
+    y = W.Checkbox(parent, y, "groupsAnnounceInstance", "Only in dungeons and raids",
+        "On: nothing in the open world or in battlegrounds. Off: also in a group out in the world.")
+    return y
+end
+
 ns.Options.AddSection("groups", {
     status = function()
         local n = #Groups.Sessions()
+        local d, on = ns.DB(), {}
+        if d.groupsAnnounce then
+            if d.groupsAnnounceOom then on[#on + 1] = "out of mana" end
+            if d.groupsAnnounceDrink then on[#on + 1] = "drinking" end
+            if d.groupsAnnounceEat then on[#on + 1] = "eating" end
+        end
         return n .. (n == 1 and " group kept" or " groups kept") .. (Groups.Current() and "  ·  in a group now" or "")
+            .. "  ·  " .. (#on > 0 and ("announcing: " .. table.concat(on, ", ")) or "announcements off")
     end,
-    groups = { { label = "What to keep", build = BuildSettings } },
+    groups = { { label = "What to keep", build = BuildSettings },
+        { label = "Announce to your group", build = BuildAnnounce } },
 })

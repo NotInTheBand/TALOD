@@ -227,6 +227,7 @@ scenarios.store_guild_checks = function()
     local ns = boot(11509)
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     local g = ns.Guild.Data()
     ns.Guild.ReadEventLog()
     g.eventsSince = now - 20 * DAY
@@ -263,6 +264,7 @@ scenarios.store_guild_member_sends_seals = function()
     local ns = boot(11509)
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     for _, c in ipairs(ns.GuildSync.CATEGORIES) do ns.GuildSync.SetConsent(c.key, true) end
     local mark = #MOCK.addonMessages
     MOCK.FireEvent("CHAT_MSG_ADDON", "TALODG", "Q1", "GUILD", "Offi-Mockrealm")
@@ -283,7 +285,7 @@ scenarios.store_audit_claim = function()
     local A = ns.Audit
     local G = 10000
     local function look(t, src, acquired, build)
-        return { t = t, src = src, build = build or "1.60.1.70124", v = { acquired = acquired, peak = 10 * G }, d = {}, miss = {}, n = 2 }
+        return { t = t, src = src, build = build or A.Build(), v = { acquired = acquired, peak = 10 * G }, d = {}, miss = {}, n = 2 }
     end
     local info = { full = "Pal-Mockrealm", classFile = "PALADIN", level = 45 }
     A.Save(info, look(MOCK.now - 3 * DAY, "shared", 900 * G))
@@ -298,7 +300,7 @@ scenarios.store_audit_claim = function()
     local d = A.Record("Pal-Mockrealm")
     d.snaps[2].build = "1.61.0.1"
     check(#A.Contradictions(d) == 0, "different builds are not compared")
-    d.snaps[2].build = "1.60.1.70124"
+    d.snaps[2].build = A.Build()
     d.snaps[2].v.acquired = 950 * G
     check(#A.Contradictions(d) == 0, "the server shows more later: fine")
 end

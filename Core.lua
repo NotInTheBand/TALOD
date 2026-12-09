@@ -22,6 +22,7 @@ C.NAMEPLATE_DISTANCE_CVAR = "nameplateMaxDistance"
 C.RECOMMENDED_NAMEPLATE_DISTANCE = 41
 C.SKULL_MIN_DELTA = 10           -- Classic shows "??" (UnitLevel -1) at 10+ levels above you
 C.MAX_RANGE_UNITS = 20           -- range-probe at most this many nameplates per tick
+C.UNKNOWN_RANGE = 10             -- an unknown distance ranks as this near (unknown is never safe)
 C.CLASSES = { "WARRIOR", "ROGUE", "MAGE", "PRIEST", "WARLOCK", "HUNTER", "DRUID", "SHAMAN", "PALADIN" }
 
 ns.COLORS = {
@@ -137,6 +138,12 @@ ns.defaults = {
     panelHideEmpty = false,
     panelDetails = true,             -- health, power, state tags and auras under each live row
     panelMaxAuras = 10,              -- aura icons per row (the row fits 10)
+    -- The Overview (the panel's filter tabs, 0.35.0)
+    overviewNPCs = false,            -- NPC rows on the Overview's tabs
+    overviewSuggest = false,         -- mark one row as the suggested target
+    overviewDropWindow = 3,          -- "losing health fastest" looks back this many seconds (2 / 3 / 5)
+    overviewTabs = {},               -- the tabs: edits to the built-in ones, your own (at most 3), hidden ones
+    overviewTab = {},                -- [character key] = the selected tab
 
     -- Nameplate badges
     badgesEnabled = true,
@@ -165,7 +172,26 @@ ns.defaults = {
 
     -- One-time hints
     welcomeShown = false,
+    -- First-visit hint strips on pages (the Loot page's tabs): off hides them
+    -- all; on again brings the dismissed ones back (Settings › General).
+    pageHints = true,
     distanceHintShown = false,
+
+    -- The accent colour (Style.lua): "" = the look's own, else "rrggbb".
+    -- Refused near the danger and unknown tones; the safety tones never change.
+    accentColor = "",
+
+    -- Loot (Loot.lua). Declared here, not in the module, so a /reload that
+    -- has not loaded the new files yet still knows these keys.
+    lootTipSource = true,
+    lootTipQuests = true,
+    lootTipWish = true,
+    lootWishAlert = true,
+    lootRecordDrops = true,
+    lootAutoOpen = true,
+    -- Tabs on the Loot page's bar (at least one stays on). Hiding removes a
+    -- tab from the bar only: a command or a link still opens it.
+    lootTabs = { foryou = true, journal = true, world = true, wishlist = true },
 }
 
 function ns.CopyDefaults(dst, src)
@@ -214,6 +240,63 @@ function ns.FormatAge(seconds)
     if seconds < 3600 then return math.floor(seconds / 60) .. "m" end
     if seconds < 86400 then return math.floor(seconds / 3600) .. "h" end
     return math.floor(seconds / 86400) .. "d"
+end
+
+-- Money: the one formatter for amounts. Text ("1g 20s", windows and lists)
+-- or the game's coin icons (chat lines, tooltips). From 1 gold the copper is
+-- left out, both ways. Not a number = unknown: "?", never 0.
+-- ns.Money(copper)            text, or coins inside ns.WithCoins (tooltips)
+-- ns.Money(copper, "coins")   coins;  ns.Money(copper, "text")  text
+-- ns.Coins(copper)            coins
+local COIN_FILES = { "Interface\\MoneyFrame\\UI-GoldIcon", "Interface\\MoneyFrame\\UI-SilverIcon", "Interface\\MoneyFrame\\UI-CopperIcon" }
+local COIN_LETTERS = { "g", "s", "c" }
+local coinScope = 0
+
+-- Size 0 = the line's own text height, so the icons fit any font size.
+local function CoinIcon(i) return "|T" .. COIN_FILES[i] .. ":0:0:2:0|t" end
+
+local function CoinString(copper)
+    -- The game's own coin string first (its icons, sizes and digit grouping).
+    local fn = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+    if type(fn) == "function" then
+        local ok, s = pcall(fn, copper)
+        if ok and type(s) == "string" and s ~= "" then return s end
+    end
+    return nil
+end
+
+function ns.Money(copper, style)
+    if type(copper) ~= "number" or copper ~= copper then return "?" end
+    local coins = style == "coins" or (style == nil and coinScope > 0)
+    copper = math.floor(copper + 0.5)
+    if copper <= 0 then return coins and ("0" .. CoinIcon(3)) or "0c" end
+    if copper >= 10000 then copper = copper - copper % 100 end
+    if coins then
+        local s = CoinString(copper)
+        if s then return s end
+    end
+    local amounts = { math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100 }
+    local parts = {}
+    for i = 1, 3 do
+        if amounts[i] > 0 then parts[#parts + 1] = amounts[i] .. (coins and CoinIcon(i) or COIN_LETTERS[i]) end
+    end
+    return table.concat(parts, " ")
+end
+
+function ns.Coins(copper) return ns.Money(copper, "coins") end
+
+-- True while a tooltip is being built (ns.WithCoins): formatters of their own
+-- (the Gold page's colored g / s / c) switch to the coins too.
+function ns.InCoins() return coinScope > 0 end
+
+-- Runs fn(...) with ns.Money in coins (a tooltip being built): every amount
+-- it formats without a style shows the coin icons. Errors still surface.
+function ns.WithCoins(fn, ...)
+    coinScope = coinScope + 1
+    local ok, a, b, c = pcall(fn, ...)
+    coinScope = coinScope - 1
+    if not ok then error(a, 0) end
+    return a, b, c
 end
 
 ---------------------------------------------------------------------------
@@ -270,6 +353,10 @@ local INTERACT_DUEL_RANGE = { Tauren = 6, Scourge = 7 }
 
 local checkers = {}
 ns.RANGE_CHECKERS = checkers
+-- The class spells alone, one per range: the ladder in a fight, when the
+-- item and interact checks are refused (ns.RangeChecksRefused).
+local fightCheckers = {}
+ns.FIGHT_RANGE_CHECKERS = fightCheckers
 local keySpells = {}
 ns.KEY_SPELLS = keySpells
 
@@ -318,6 +405,7 @@ end
 
 function ns.BuildRangeCheckers()
     for i = #checkers, 1, -1 do checkers[i] = nil end
+    for i = #fightCheckers, 1, -1 do fightCheckers[i] = nil end
     for i = #keySpells, 1, -1 do keySpells[i] = nil end
     for _, probe in ipairs(ns.ITEM_PROBES) do
         checkers[#checkers + 1] = { range = probe[1], kind = "item", id = probe[2], label = probe[3] }
@@ -334,12 +422,19 @@ function ns.BuildRangeCheckers()
     for _, spellID in ipairs(CLASS_RANGE_SPELLS[classFile or ""] or {}) do
         if KnowsSpell(spellID) then
             local minRange, maxRange, name = SpellInfo(spellID)
-            if minRange == 0 and maxRange and maxRange >= 3 and maxRange <= 45 and not HasRange(maxRange) then
-                checkers[#checkers + 1] = { range = maxRange, kind = "spell", id = spellID, label = name or ("spell " .. spellID) }
+            if minRange == 0 and maxRange and maxRange >= 3 and maxRange <= 45 then
+                local checker = { range = maxRange, kind = "spell", id = spellID, label = name or ("spell " .. spellID) }
+                if not HasRange(maxRange) then checkers[#checkers + 1] = checker end
+                local seen = false
+                for _, c in ipairs(fightCheckers) do
+                    if math.abs(c.range - maxRange) < 0.25 then seen = true end
+                end
+                if not seen then fightCheckers[#fightCheckers + 1] = checker end
             end
         end
     end
     table.sort(checkers, function(a, b) return a.range < b.range end)
+    table.sort(fightCheckers, function(a, b) return a.range < b.range end)
 
     for _, spellID in ipairs(CLASS_KEY_SPELLS[classFile or ""] or {}) do
         if KnowsSpell(spellID) then
@@ -349,15 +444,44 @@ function ns.BuildRangeCheckers()
     end
 end
 
-local function RunChecker(checker, unit)
+-- True while the game refuses the item and interact range checks (in combat
+-- it blocks them with ADDON_ACTION_BLOCKED, and pcall still says ok). The one
+-- place that decides it: a refusal found outside combat later widens this.
+function ns.RangeChecksRefused()
+    return InCombatLockdown and InCombatLockdown() and true or false
+end
+
+-- A bracket read before the fight came from the item checks: on the first
+-- tick or probe in combat every module drops its cached one (ns.OnRangeRefused), so
+-- none stays on screen as current.
+local rangeDrops, refusedSeen = {}, false
+function ns.OnRangeRefused(fn) rangeDrops[#rangeDrops + 1] = fn end
+function ns.SyncRangeRefusal()
+    local now = ns.RangeChecksRefused()
+    if now and not refusedSeen then
+        refusedSeen = true
+        for i = 1, #rangeDrops do rangeDrops[i]() end
+    elseif not now then
+        refusedSeen = false
+    end
+    return now
+end
+
+-- allowed: only an explicit true skips the ask, and only ns.ProbeUnitRange
+-- passes it, with the answer it got from ns.RangeChecksRefused() in this same
+-- call (nothing runs in between). Any other caller, or nil/false, is asked here.
+local function RunChecker(checker, unit, allowed)
     local ok, raw
-    if checker.kind == "item" then
+    local kind = checker.kind
+    if kind == "spell" then return SpellInRange(checker.id, checker.label, unit) end
+    if allowed ~= true and ns.RangeChecksRefused() then return nil end
+    if kind == "item" then
         if not ns.IsItemInRange then return nil end
         ok, raw = pcall(ns.IsItemInRange, checker.id, unit)
-    elseif checker.kind == "interact" then
+    elseif kind == "interact" then
         ok, raw = pcall(CheckInteractDistance, unit, checker.id)
     else
-        return SpellInRange(checker.id, checker.label, unit)
+        return nil
     end
     if not ok or S.IsSecret(raw) then return nil end
     if raw == true or raw == 1 then return true end
@@ -367,12 +491,16 @@ end
 ns.RunChecker = RunChecker
 
 -- Returns lo, hi (either may be nil) and ok. Non-monotonic answers (OUT after
--- IN) mean the checks cannot be trusted right now: no bracket at all.
+-- IN) mean the checks cannot be trusted right now: no bracket at all. In a
+-- fight only the class spells are asked; with none answering: nil, nil, false.
 function ns.ProbeUnitRange(unit)
     if #checkers == 0 then ns.BuildRangeCheckers() end
+    local refused = ns.SyncRangeRefusal()
+    local allowed = not refused
+    local list = refused and fightCheckers or checkers
     local lastOut, firstIn, sawIn, usable = nil, nil, false, 0
-    for _, checker in ipairs(checkers) do
-        local inRange = RunChecker(checker, unit)
+    for _, checker in ipairs(list) do
+        local inRange = RunChecker(checker, unit, allowed)
         if inRange == false then
             usable = usable + 1
             if sawIn then return nil, nil, false end
@@ -472,7 +600,7 @@ local FIXED_FACTS_SECONDS = 5
 -- the last facts for this unit (a Spotter entry, with fullAt); while its GUID
 -- still matches, only what changes (level, PvP flag, dead) is read again.
 -- facts.fullAt is when the fixed facts were read.
-local function ReadFacts(unit, known)
+local function ReadFacts(unit, known, into)
     local exists, existsSecret = S.Call(UnitExists, unit)
     if existsSecret then return nil, "restricted" end
     if not exists then return nil, "missing" end
@@ -481,7 +609,8 @@ local function ReadFacts(unit, known)
     if not isPlayer then return nil, "not a player" end
     if S.Call(UnitIsUnit, unit, "player") then return nil, "self" end
 
-    local f = { unit = unit }
+    local f = into and wipe(into) or {}
+    f.unit = unit
     f.guid = S.Call(UnitGUID, unit)
     if known and f.guid and known.guid == f.guid and known.fullAt and GetTime() - known.fullAt < FIXED_FACTS_SECONDS then
         f.name, f.realm, f.className, f.classFile = known.name, known.realm, known.className, known.classFile
@@ -518,12 +647,19 @@ local function ReadFacts(unit, known)
     return f
 end
 
+-- Tick reads refill one table per unit token: a fresh one per plate per tick
+-- was most of the tick's garbage with 25 plates. So facts read in a tick are
+-- good until the next tick: callers copy what they keep (Spotter, Census).
+-- Reads outside a tick (events, commands) get a table of their own.
+local tickFacts = {}
 function ns.ReadPlayerFacts(unit, known)
     if not ns.TickReads() then return ReadFacts(unit, known) end
     local f = factsCache[unit]
     if f == nil then
         local why
-        f, why = ReadFacts(unit, known)
+        local into = tickFacts[unit]
+        if not into then into = {} tickFacts[unit] = into end
+        f, why = ReadFacts(unit, known, into)
         factsCache[unit], factsWhy[unit] = f or false, why
     end
     return f or nil, factsWhy[unit]
@@ -571,24 +707,41 @@ local POWER_COLORS = {
 }
 local POWER_TOKENS = { [0] = "MANA", [1] = "RAGE", [2] = "FOCUS", [3] = "ENERGY" }
 
+-- One table per power type, made once (rows ask for it every draw).
+local powerColors = {}
 function ns.PowerColor(token)
     local c = token and PowerBarColor and PowerBarColor[token]
-    if type(c) == "table" and c.r then return { c.r, c.g, c.b } end
+    if type(c) == "table" and c.r then
+        local t = powerColors[token]
+        if not t or t.src ~= c or t[1] ~= c.r or t[2] ~= c.g or t[3] ~= c.b then
+            t = { c.r, c.g, c.b, src = c }
+            powerColors[token] = t
+        end
+        return t
+    end
     return POWER_COLORS[token or ""] or POWER_COLORS.MANA
 end
 
 -- Fills v (reused) with: hp, hpMax, power, powerMax, powerToken (readable)
 -- and hpRaw, hpMaxRaw, powerRaw, powerMaxRaw (secret); inCombat and
 -- targetingYou are true / false / nil (nil = hidden); targetName; casting is
--- the spell name, "?" when a cast is hidden, nil when none.
-function ns.ReadVitals(unit, v)
+-- the spell name, "?" when a cast is hidden (castingRaw: the hidden name), nil
+-- when none; powerType is UnitPowerType's plain number.
+-- known (optional): this frame's health of the unit, read already
+-- (hp, hpRaw, hpMax, hpMaxRaw, as S.CallRaw gave them).
+function ns.ReadVitals(unit, v, known)
     v = v or {}
-    v.hp, v.hpRaw = S.CallRaw(UnitHealth, unit)
-    v.hpMax, v.hpMaxRaw = S.CallRaw(UnitHealthMax, unit)
+    if known then
+        v.hp, v.hpRaw, v.hpMax, v.hpMaxRaw = known.hp, known.hpRaw, known.hpMax, known.hpMaxRaw
+    else
+        v.hp, v.hpRaw = S.CallRaw(UnitHealth, unit)
+        v.hpMax, v.hpMaxRaw = S.CallRaw(UnitHealthMax, unit)
+    end
     if v.hpMax and v.hpMax <= 0 then v.hpMax = nil end
     local powerType, token = S.CallMulti(2, UnitPowerType, unit)
     if type(token) ~= "string" then token = POWER_TOKENS[powerType or -1] end
     v.powerToken = token
+    v.powerType = powerType
     v.power, v.powerRaw = S.CallRaw(UnitPower, unit)
     v.powerMax, v.powerMaxRaw = S.CallRaw(UnitPowerMax, unit)
     if v.powerMax and v.powerMax <= 0 then v.powerMax = nil end
@@ -599,6 +752,8 @@ function ns.ReadVitals(unit, v)
     local targetUnit = unit .. "target"
     local hasTarget, targetSecret = S.Call(UnitExists, targetUnit)
     v.targetName = nil
+    -- hasTarget: true / false / nil (hidden), for the Overview's Target column.
+    if targetSecret then v.hasTarget = nil else v.hasTarget = hasTarget and true or false end
     if targetSecret then
         v.targetingYou = nil
     elseif not hasTarget then
@@ -609,9 +764,16 @@ function ns.ReadVitals(unit, v)
         v.targetName = S.CallMulti(1, UnitName, targetUnit)
     end
 
-    local cast, castSecret = S.Call(UnitCastingInfo, unit)
-    if not cast and not castSecret then cast, castSecret = S.Call(UnitChannelInfo, unit) end
-    v.casting = (type(cast) == "string" and cast) or (castSecret and "?") or nil
+    -- castingRaw: the hidden name (a widget may show it); channeling: the name came
+    -- from UnitChannelInfo (only meaningful with casting set).
+    local cast, castRaw = S.CallRaw(UnitCastingInfo, unit)
+    v.channeling = false
+    if cast == nil and type(castRaw) == "nil" then
+        v.channeling = true
+        cast, castRaw = S.CallRaw(UnitChannelInfo, unit)
+    end
+    if cast == nil and type(castRaw) ~= "nil" then cast = "?" end
+    v.casting, v.castingRaw = cast, castRaw
     return v
 end
 
@@ -680,7 +842,7 @@ function ns.ReadAuras(unit, filter, max, out)
         else
             local icon, iconRaw = S.Value(a.icon), nil
             if icon == nil and type(a.icon) ~= "nil" then iconRaw = a.icon end
-            if icon == nil and iconRaw == nil then
+            if icon == nil and type(iconRaw) == "nil" then   -- type() only: iconRaw may be hidden
                 hidden = hidden + 1
             else
                 n = n + 1
@@ -738,7 +900,8 @@ function ns.ThreatScore(f, lo, hi)
     if list == "kos" then score = score + 60 elseif list == "avoid" then score = score + 30 end
     if f.classFile and ns.DB().alertLoudClasses[f.classFile] then score = score + 20 end
     if f.hostile == nil then score = score + 5 end
-    if hi then score = score + math.max(0, (45 - hi) / 3) elseif lo then score = score + math.max(0, (40 - lo) / 4) end
+    if hi then score = score + math.max(0, (45 - hi) / 3) elseif lo then score = score + math.max(0, (40 - lo) / 4)
+    else score = score + (45 - C.UNKNOWN_RANGE) / 3 end   -- unknown: could be in melee
     return score
 end
 

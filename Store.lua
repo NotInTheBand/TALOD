@@ -40,7 +40,11 @@
 -- since = { [name] = time of the first seal }, quarantine = { { t, key, path,
 -- reason, value, ver } }, cleaned = { { t, id, n, auto, c } } (Cleanup.lua's
 -- runs, newest last), legacy = { { t, key, what, from, to } } (newest last),
--- parked = { [key] = { v, data, t, ver } } (stores a newer version saved) }.
+-- parked = { [key] = { v, data, t, ver } } (stores a newer version saved),
+-- plus kept copies [key .. "#older" / "#failed" .. n] (what an older version
+-- gathered meanwhile, a store whose update failed): at most MAX_KEPT per
+-- store; only past that is the oldest copy dropped (noted in /talod data).
+-- The parked store itself ([key]) is never dropped. }.
 
 local ADDON_NAME, ns = ...
 local S = ns.Secret
@@ -75,7 +79,7 @@ end
 
 local floor, format = math.floor, string.format
 local putYield, putCount = false, 0     -- a background digest pauses every PUT_STEP values
-local PUT_STEP = 3000
+local PUT_STEP = 1000      -- the text is the same whatever the pause points
 
 local function NumberText(v)
     if v ~= v then return "nan" end
@@ -98,10 +102,18 @@ local function Put(buf, v, depth)
             keys[n] = k
             local tk = type(k)
             if kind == nil then kind = tk elseif tk ~= kind then mixed = true end
+            -- A background digest walks its own copy: it may pause mid-walk.
+            if putYield and n % PUT_STEP == 0 then coroutine.yield() end
         end
         -- All strings or all numbers (nearly always): the built-in order is
-        -- KeyLess's, without a Lua call per comparison.
-        if mixed or (kind ~= "string" and kind ~= "number") then table.sort(keys, KeyLess) else table.sort(keys) end
+        -- KeyLess's, without a Lua call per comparison. A big table's keys in a
+        -- background digest are sorted in pieces (the same order: keys are unique).
+        local less = (mixed or (kind ~= "string" and kind ~= "number")) and KeyLess or nil
+        if putYield and n > PUT_STEP and ns.Utils and ns.Utils.SortPieces then
+            keys = ns.Utils.SortPieces(keys, coroutine.yield, less)
+        else
+            table.sort(keys, less)
+        end
         buf[#buf + 1] = "{"
         for _, k in ipairs(keys) do
             Put(buf, k, depth + 1)
@@ -125,6 +137,53 @@ function Store.Serialize(v)
     local buf = {}
     Put(buf, v, 0)
     return table.concat(buf)
+end
+
+-- The value a Store.Serialize text holds (a kept copy set aside whole).
+-- Numbers come back as written (not whole ones to 4 decimals); a cut-off
+-- table ("{..}"), a NaN or an unknown type is an error.
+function Store.Deserialize(s)
+    if type(s) ~= "string" then error("not a text", 0) end
+    local pos, sub, n = 1, string.sub, #s
+    local Value
+    Value = function()
+        local c = sub(s, pos, pos)
+        if c == "{" then
+            if sub(s, pos, pos + 3) == "{..}" then error("a table cut off", 0) end
+            pos = pos + 1
+            local t = {}
+            while sub(s, pos, pos) ~= "}" do
+                if pos > n then error("a table that does not end", 0) end
+                local k = Value()
+                if sub(s, pos, pos) ~= "=" then error("no = at " .. pos, 0) end
+                pos = pos + 1
+                local v = Value()
+                if sub(s, pos, pos) ~= ";" then error("no ; at " .. pos, 0) end
+                pos = pos + 1
+                if k == nil then error("a key that is nil", 0) end
+                t[k] = v
+            end
+            pos = pos + 1
+            return t
+        elseif c == "T" then pos = pos + 1 return true
+        elseif c == "F" then pos = pos + 1 return false
+        end
+        local len = s:match("^(%d+):", pos)
+        if len then
+            local from = pos + #len + 1
+            pos = from + tonumber(len)
+            if pos - 1 > n then error("a text cut off", 0) end
+            return sub(s, from, pos - 1)
+        end
+        local num = s:match("^%-?[%d%.]+[eE]?[%+%-]?%d*", pos)
+        local v = num and tonumber(num)
+        if not v then error("an unknown value at " .. pos, 0) end
+        pos = pos + #num
+        return v
+    end
+    local v = Value()
+    if pos ~= n + 1 then error("text after the value", 0) end
+    return v
 end
 
 -- Two polynomial checksums over the bytes, each below 2^32 (every product
@@ -172,8 +231,11 @@ end
 -- memory while you play. Records that are read far more than they are
 -- written are kept as one string instead. Each value is tagged: "" nil,
 -- "T" / "F" a boolean, "n<number>", "s<text>" with the separators escaped
--- (%XX), so any value comes back exactly.
-local SEPARATORS = "[%%|;~,:#]"
+-- (%XX), so any value comes back exactly. "@" is escaped too (since 0.33.1):
+-- it marks an ordered map, and an unescaped "@d2" in a text (a mail subject)
+-- looked like a dictionary place to the clean-up. Older texts with a plain
+-- "@" still read back (Unesc only undoes %XX).
+local SEPARATORS = "[%%|;~,:#@]"
 local function Esc(s) return (s:gsub(SEPARATORS, function(c) return string.format("%%%02X", c:byte()) end)) end
 -- Packed logs are read by the thousand in one window build: most values hold
 -- no escape at all (plain find, no new string), and the rest look the code
@@ -233,16 +295,334 @@ function Store.SplitList(s, sep)
 end
 
 ---------------------------------------------------------------------------
--- Characters
+-- Packed records (economy log, gear snapshots / ledger / sources)
 ---------------------------------------------------------------------------
--- "Name-Realm": the key every per-character store uses.
-function Store.CharKey()
-    local name = S.Call(UnitName, "player")
-    local realm = S.Call(GetRealmName)
-    if type(name) ~= "string" or name == "" then return nil end
-    return type(realm) == "string" and realm ~= "" and (name .. "-" .. realm) or name
+-- One record = its kind's fixed fields in order, then every other field as
+-- one tree (empty when there is none), joined by "|". A field is a packed
+-- value (above), "d<i>" (the i-th text of the owner's dictionary: one item
+-- link is written thousands of times), a table "#" items "~" (items joined
+-- by ",": a list's values in order, then "key:value" for the rest, keys
+-- sorted) or, for a map with known keys, "@" + values in a fixed key order
+-- joined by ";". Escaped texts hold none of these marks, so every split is
+-- a plain find. A new field goes before the tree, at the end of its kind's
+-- list. Numbers are written as tostring writes them when that reads back
+-- exactly, else with 17 digits: tostring keeps 14, the saved file keeps 17,
+-- and packing must not change a value.
+local MAX_DEPTH = 8
+local function IsLink(s) return s:byte(1) == 124 and s:byte(2) == 99 and s:find("|H", 3, true) ~= nil end
+
+local function NumText(v)
+    local s = tostring(v)
+    if tonumber(s) ~= v then s = format("%.17g", v) end
+    return s
 end
 
+local Tree
+local function Token(v, intern, depth)
+    local t = type(v)
+    if v == nil then return "" end
+    if t == "boolean" then return v and "T" or "F" end
+    if t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return nil end
+        return "n" .. NumText(v)
+    end
+    if t == "string" then
+        if intern and IsLink(v) then
+            local i = intern(v)
+            if i then return "d" .. i end
+        end
+        return "s" .. Esc(v)
+    end
+    if t == "table" then return Tree(v, intern, depth + 1) end
+    return nil
+end
+
+local function KeyToken(k)
+    local t = type(k)
+    if t == "string" then return "s" .. Esc(k) end
+    if t == "number" then return (k == k and k ~= math.huge and k ~= -math.huge) and ("n" .. NumText(k)) or nil end
+    if t == "boolean" then return k and "T" or "F" end
+    return nil
+end
+
+Tree = function(v, intern, depth)
+    if depth > MAX_DEPTH then return nil end
+    local parts, n = {}, 0
+    while v[n + 1] ~= nil do
+        n = n + 1
+        local tok = Token(v[n], intern, depth)
+        if not tok then return nil end
+        parts[n] = tok
+    end
+    local keys = {}
+    for k in pairs(v) do
+        if not (type(k) == "number" and k >= 1 and k <= n and k == floor(k)) then keys[#keys + 1] = k end
+    end
+    if #keys > 1 then table.sort(keys, KeyLess) end
+    for _, k in ipairs(keys) do
+        local kt, vt = KeyToken(k), Token(v[k], intern, depth)
+        if not kt or not vt then return nil end
+        parts[#parts + 1] = kt .. ":" .. vt
+    end
+    return "#" .. table.concat(parts, ",") .. "~"
+end
+
+local B_D, B_HASH, B_AT, B_TILDE, B_COLON, B_COMMA = ("d"):byte(), ("#"):byte(), ("@"):byte(), ("~"):byte(), (":"):byte(), (",")
+    :byte()
+
+local function Untoken(tok, dict)
+    if tok == "" then return nil end
+    if tok:byte(1) == B_D then
+        local text = dict and dict[tonumber(tok:sub(2))]
+        if type(text) ~= "string" then error("no dictionary text " .. tok, 0) end
+        return text
+    end
+    return Store.UnpackValue(tok)
+end
+
+-- A value starting at i: the value and the position after it.
+local function Parse(s, i, dict)
+    if s:byte(i) == B_HASH then
+        local t, n = {}, 0
+        i = i + 1
+        if s:byte(i) == B_TILDE then return t, i + 1 end
+        while true do
+            local v
+            v, i = Parse(s, i, dict)
+            if s:byte(i) == B_COLON then
+                local k = v
+                v, i = Parse(s, i + 1, dict)
+                if k == nil then error("a key that is nil", 0) end
+                t[k] = v
+            else
+                n = n + 1
+                t[n] = v
+            end
+            local c = s:byte(i)
+            if c == B_COMMA then i = i + 1
+            elseif c == B_TILDE then return t, i + 1
+            else error("a table that does not end", 0) end
+        end
+    end
+    local j = s:find("[~,:|;]", i) or (#s + 1)
+    return Untoken(s:sub(i, j - 1), dict), j
+end
+
+local function Field(f, order, dict)
+    local c = f:byte(1)
+    if c == B_HASH then
+        local v, j = Parse(f, 1, dict)
+        if j ~= #f + 1 then error("text after a table", 0) end
+        return v
+    end
+    if c == B_AT and order then
+        local out, i = {}, 0
+        for tok in (f:sub(2) .. ";"):gmatch("([^;]*);") do
+            i = i + 1
+            local key = order[i]
+            if key == nil then error("more values than keys", 0) end
+            out[key] = Untoken(tok, dict)
+        end
+        return out
+    end
+    return Untoken(f, dict)
+end
+
+-- A map with keys from `order` only and plain values, as "@v1;v2;..." (nil
+-- when it does not fit: it then goes as a tree).
+local function Ordered(map, order, set, intern)
+    if type(map) ~= "table" then return nil end
+    for k, v in pairs(map) do
+        if not set[k] or type(v) == "table" then return nil end
+    end
+    local parts, last = {}, 0
+    for i, k in ipairs(order) do
+        local tok = Token(map[k], intern, 0)
+        if not tok then return nil end
+        parts[i] = tok
+        if tok ~= "" then last = i end
+    end
+    return "@" .. table.concat(parts, ";", 1, last)
+end
+
+-- spec = { fields = { key, ... }, maps = { [key] = { key order } } } (sets
+-- are added here once). Returns the string, or nil when the record cannot be
+-- written exactly (a NaN, a function, a key that is a table): it then stays
+-- a table.
+local function Spec(spec)
+    if spec.sets then return spec end
+    spec.sets, spec.known = {}, {}
+    for _, k in ipairs(spec.fields) do spec.known[k] = true end
+    for key, order in pairs(spec.maps or {}) do
+        local set = {}
+        for _, k in ipairs(order) do set[k] = true end
+        spec.sets[key] = set
+    end
+    return spec
+end
+
+function Store.PackRecord(rec, spec, intern)
+    if type(rec) ~= "table" then return nil end
+    spec = Spec(spec)
+    local parts, fields = {}, spec.fields
+    for i, k in ipairs(fields) do
+        local v, tok = rec[k], nil
+        if spec.sets[k] then tok = Ordered(v, spec.maps[k], spec.sets[k], intern) end
+        tok = tok or Token(v, intern, 0)
+        if not tok then return nil end
+        parts[i] = tok
+    end
+    local rest
+    for k, v in pairs(rec) do
+        if not spec.known[k] then rest = rest or {} rest[k] = v end
+    end
+    local tok = ""
+    if rest then
+        tok = Tree(rest, intern, 1)
+        if not tok then return nil end
+    end
+    parts[#fields + 1] = tok
+    return table.concat(parts, "|")
+end
+
+-- The record a packed string holds, or nil and why when it cannot be read.
+function Store.UnpackRecord(s, spec, dict)
+    if type(s) ~= "string" then return nil, "not a text" end
+    spec = Spec(spec)
+    local ok, out = pcall(function()
+        local f = Store.SplitList(s, "|")
+        local fields = spec.fields
+        if #f < #fields + 1 then error("too few fields", 0) end
+        local rec = {}
+        for i, k in ipairs(fields) do rec[k] = Field(f[i], spec.maps and spec.maps[k], dict) end
+        local rest = f[#f]
+        if rest ~= "" then
+            local more = Field(rest, nil, dict)
+            if type(more) ~= "table" then error("the last field is not a table", 0) end
+            for k, v in pairs(more) do rec[k] = v end
+        end
+        return rec
+    end)
+    if ok then return out end
+    return nil, out
+end
+
+-- Some fields of a packed record without the rest (a list showing a few
+-- fields of many records). plan = Store.FieldPlan(spec, names, raw): `names`
+-- decoded, `raw` kept as their packed text. UnpackFields returns a table
+-- with those fields, or nil when the record has fewer fields than its kind.
+function Store.FieldPlan(spec, names, raw)
+    spec = Spec(spec)
+    local plan = { n = #spec.fields }
+    for i, k in ipairs(spec.fields) do
+        for _, x in ipairs(names or {}) do if x == k then plan[i] = { k, false, spec.maps and spec.maps[k] } end end
+        for _, x in ipairs(raw or {}) do if x == k then plan[i] = { k, true } end end
+    end
+    return plan
+end
+
+function Store.UnpackFields(s, plan, dict)
+    if type(s) ~= "string" then return nil end
+    local ok, rec = pcall(function()
+        local rec, pos = {}, 1
+        for i = 1, plan.n do
+            local bar = s:find("|", pos, true)
+            if not bar then error("too few fields", 0) end
+            local p = plan[i]
+            if p then
+                local text = s:sub(pos, bar - 1)
+                if p[2] then rec[p[1]] = text else rec[p[1]] = Field(text, p[3], dict) end
+            end
+            pos = bar + 1
+        end
+        return rec
+    end)
+    if ok then return rec end
+    return nil
+end
+
+-- The first field of a packed record (its time) without a decode.
+function Store.RecordTime(s)
+    if type(s) ~= "string" then return nil end
+    return tonumber(s:match("^n([^|]*)"))
+end
+
+-- A per-owner dictionary of texts (item links): `list` is saved, append
+-- only (a packed record points at a place in it); the index is rebuilt from
+-- it per session. Returns intern(text) -> place.
+local dictIndex = setmetatable({}, { __mode = "k" })
+local function DictIndex(list)
+    local index = dictIndex[list]
+    if not index then
+        index = {}
+        for i, text in ipairs(list) do if type(text) == "string" and index[text] == nil then index[text] = i end end
+        dictIndex[list] = index
+    end
+    return index
+end
+
+-- The field a value is written as (a lookup: nothing is added to the
+-- dictionary), to find records by one field without a decode.
+function Store.FieldToken(v, list)
+    if type(v) == "string" and list and IsLink(v) then
+        local i = DictIndex(list)[v]
+        if i then return "d" .. i end
+    end
+    return Token(v, nil, 0)
+end
+
+function Store.Interner(list)
+    local index = DictIndex(list)
+    return function(text)
+        local i = index[text]
+        if not i then
+            i = #list + 1
+            list[i] = text
+            index[text] = i
+        end
+        return i
+    end
+end
+
+-- Rewrites the dictionary to the texts the packed records still use (older
+-- records were trimmed): every string of `lists` is renumbered in place and
+-- the new dictionary is returned. A "d<n>" right after a mark is always a
+-- dictionary place (an escaped text holds no mark); "@" counts only at the
+-- start of a field (an ordered map), since texts packed before 0.33.1 may
+-- hold a plain "@" ("meet @d2"), never right after "|" (a text starts "s").
+-- `share`: leave it all alone (nil) while more than this share of the
+-- dictionary is still used.
+function Store.CompactDict(lists, old, share)
+    local used, order = {}, {}
+    for _, list in ipairs(lists) do
+        for _, s in ipairs(list) do
+            if type(s) == "string" then
+                for i in ("|" .. s):gmatch("[|#,:;]@?d(%d+)") do
+                    i = tonumber(i)
+                    if not used[i] then used[i] = true order[#order + 1] = i end
+                end
+            end
+        end
+    end
+    if share and #order > #old * share then return nil end
+    table.sort(order)
+    local new, map = {}, {}
+    for n, i in ipairs(order) do new[n] = old[i] map[tostring(i)] = tostring(n) end
+    for _, list in ipairs(lists) do
+        for j, s in ipairs(list) do
+            if type(s) == "string" then
+                local out = ("|" .. s):gsub("([|#,:;]@?)d(%d+)", function(mark, i) return mark .. "d" .. (map[i] or i) end)
+                list[j] = out:sub(2)
+            end
+        end
+    end
+    dictIndex[old] = nil
+    return new
+end
+
+---------------------------------------------------------------------------
+-- Characters
+---------------------------------------------------------------------------
 local function Chars()
     local c = db().chars
     if not Tab(c) then c = {} db().chars = c end
@@ -251,6 +631,153 @@ local function Chars()
     c.info = Tab(c.info) and c.info or {}
     c.n = Num(c.n) and c.n or 0
     return c
+end
+
+-- Forever keys. UnitName("player") there gives the first name and the
+-- surname; before 0.32.0 the key was "First-Realm", so two characters of
+-- the account with one first name on one realm shared one key (and every
+-- per-character store). Now each character gets "First Surname-Realm",
+-- except a character that already has data under its old key: it keeps
+-- that key (nothing moves, and an older version, which still builds
+-- "First-Realm", finds the same data). Who owns an old key is decided once
+-- and kept in chars.own[old key] = "First Surname-Realm". When the saved
+-- data shows two different characters wrote under one old key (two full
+-- names for it in the registry, guild play time, your own Audit looks or
+-- an owner already recorded), nothing is guessed: the key is listed in
+-- chars.shared and left as it was (still shown as its own character, never
+-- merged or deleted), and both characters keep their own new keys.
+local function NoSpace(x) return (tostring(x or ""):gsub("[%s']", ""):lower()) end
+
+-- The same character: "First Surname-Realm" in any realm spelling.
+local function SameChar(a, b)
+    if not Str(a) or not Str(b) then return false end
+    local na, ra = a:match("^(.+)%-([^%-]+)$")
+    local nb, rb = b:match("^(.+)%-([^%-]+)$")
+    if not na or not nb then return a == b end
+    return na == nb and NoSpace(ra) == NoSpace(rb)
+end
+
+-- Full names ("First Surname-Realm") the saved data links to the old key
+-- `short` ("First-Realm"): characters that may have written under it.
+local function Claimants(short)
+    local first, realm = short:match("^([^%-]+)%-(.+)$")
+    local out = {}
+    if not first then return out end
+    local function Add(full)
+        if not Str(full) then return end
+        local name, r = full:match("^(.+)%-([^%-]+)$")
+        if not name or not name:find(" ", 1, true) or name:match("^(%S+)") ~= first or NoSpace(r) ~= NoSpace(realm) then return end
+        for _, f in ipairs(out) do if SameChar(f, full) then return end end
+        out[#out + 1] = full
+    end
+    local c = Chars()
+    local id = c.ids[short]
+    Add(id and Tab(c.info[id]) and c.info[id].full or nil)
+    local mine = db().guildMyNames
+    Add(Tab(mine) and mine[short] or nil)
+    for full in pairs(Tab(db().guildActivity) and db().guildActivity or {}) do Add(full) end
+    local audit = db().audit
+    for full, rec in pairs(Tab(audit) and Tab(audit.chars) and audit.chars or {}) do
+        if Tab(rec) and rec.own then Add(full) end
+    end
+    return out
+end
+Store.Claimants = Claimants
+
+local function MarkShared(c, short, names)
+    c.shared = Tab(c.shared) and c.shared or {}
+    local rec = Tab(c.shared[short]) and c.shared[short] or { t = time(), names = {} }
+    rec.names = Tab(rec.names) and rec.names or {}
+    for _, full in ipairs(names) do
+        local known = false
+        for _, f in ipairs(rec.names) do if SameChar(f, full) then known = true end end
+        if not known then rec.names[#rec.names + 1] = full end
+    end
+    local fresh = c.shared[short] == nil
+    c.shared[short] = rec
+    if fresh then
+        ns.Print("two characters named " .. tostring(short:match("^[^%-]+")) .. " shared one saved record before this version. "
+            .. "It is kept as it was, not merged; each character now keeps its own (" .. ns.Cmd.Text("data") .. ").")
+    end
+end
+
+-- The key for this character (first, surname, realm as the game gives them).
+local function KeyFor(first, surname, realm)
+    local short = realm and (first .. "-" .. realm) or first
+    if not (ns.IS_FOREVER and Str(surname) and surname ~= "" and realm and NoSpace(surname) ~= NoSpace(realm)) then return short end
+    local unique = first .. " " .. surname .. "-" .. realm
+    local c = Chars()
+    if c.ids[unique] then return unique end
+    if not c.ids[short] then return unique end              -- a character new to this file
+    if Tab(c.shared) and c.shared[short] then return unique end
+    c.own = Tab(c.own) and c.own or {}
+    local owner = c.own[short]
+    local claim = Claimants(short)
+    local mine, others = false, {}
+    for _, full in ipairs(claim) do
+        local own = c.ids[(full:match("^(.+)%-[^%-]+$") or full) .. "-" .. realm]
+        if SameChar(full, unique) then mine = true
+        -- A character that already has its own key was judged at its own
+        -- login (new then, or flagged): what it gathered since (play time,
+        -- looks) is no sign it wrote under the old key.
+        elseif not own and not (Str(owner) and SameChar(full, owner)) then others[#others + 1] = full end
+    end
+    if Str(owner) then
+        if SameChar(owner, unique) and #others == 0 then return short end
+        if SameChar(owner, unique) or mine or #others > 0 then
+            -- The owner and another character both wrote under it.
+            others[#others + 1] = owner
+            if not SameChar(owner, unique) then others[#others + 1] = unique end
+            MarkShared(c, short, others)
+            return unique
+        end
+        return unique                                        -- a new character with the same first name
+    end
+    if #others == 0 then
+        c.own[short] = unique
+        return short
+    end
+    if mine or #others > 1 then
+        if mine then others[#others + 1] = unique end
+        MarkShared(c, short, others)
+        return unique
+    end
+    c.own[short] = others[1]                                 -- the one character it belongs to; this one is new
+    return unique
+end
+
+local keyCache
+-- The game's first name and realm, and the surname (nil while unreadable).
+local function PlayerNames()
+    local name, surname = S.CallMulti(2, UnitName, "player")
+    local realm = S.Call(GetRealmName)
+    if type(name) ~= "string" or name == "" then return nil end
+    realm = type(realm) == "string" and realm ~= "" and realm or nil
+    surname = S.Value(surname)
+    return name, Str(surname) and surname ~= "" and surname or nil, realm
+end
+
+-- "Name-Realm" (Forever: see KeyFor): the key every per-character store uses.
+-- Forever, surname still unreadable: the short key only while no other
+-- character with this first name is on record (Store.Me() explains), else
+-- nil. Handing out the short key there put the gold, gear and skills of a
+-- second character with the same first name onto the first one's records
+-- (and its login balance into his daily total); every caller skips a nil
+-- key, so nothing is written until the surname shows.
+function Store.CharKey()
+    if keyCache then return keyCache end
+    local name, surname, realm = PlayerNames()
+    if not name then return nil end
+    if not db() then return realm and (name .. "-" .. realm) or name end
+    local key = KeyFor(name, surname, realm)
+    if not ns.IS_FOREVER or surname then
+        keyCache = key      -- decided once a session
+        return key
+    end
+    local mine, how = Store.SurnamelessKey(key)
+    if how == "self" then keyCache = mine end       -- known by its GUID: decided
+    if how == "self" or how == "free" then return mine end
+    return nil
 end
 
 -- A character's number, created on first use with `create`.
@@ -272,33 +799,209 @@ function Store.CharName(id)
 end
 
 local meId, meName
--- This character's number (nil until the game gives the name).
+local inWorld          -- GetTime() of PLAYER_ENTERING_WORLD this session
+local guessed          -- placed without the surname (none on record with this first name)
+local waitSaid         -- the "waiting for the surname" line was printed this session
+-- Another character is playing (tests): everything about "me" is read again.
+function Store.ForgetMe() meId, meName, keyCache, inWorld, guessed, waitSaid = nil, nil, nil, nil, nil, nil end
+
+-- Forever: is the surname readable yet? The first Store.Me() runs at
+-- ADDON_LOADED, and the surname may come later [VERIFY: when Forever's
+-- UnitName gives it; /talod probe "Surname at load"]. Until it does, the
+-- first name alone cannot tell two characters apart, so which key this
+-- character may use is decided by Store.SurnamelessKey: its GUID on a
+-- registry entry ("self"), no other character with this first name on record
+-- ("free": the short key at world entry), records from before GUIDs were kept
+-- that name one character only ("single": that key after SURNAME_WAIT in the
+-- world, as 0.34.0 did), else nothing until the surname shows, however long
+-- (two different full names, or a name only another source knows: guessing put
+-- a namesake's records on the other character's key for good). After
+-- SURNAME_WAIT in the world, held back, it says so once in chat.
+local SURNAME_WAIT = 60
+Store.SURNAME_WAIT = SURNAME_WAIT
+local function NameKnown() return not ns.IS_FOREVER or keyCache ~= nil end
+local function MyGuid()
+    local g = S.Call(UnitGUID, "player")
+    return Str(g) and g ~= "" and g or nil
+end
+
+-- short: "First-Realm" of this character (surname unreadable). Returns the
+-- key and how it was decided: "self" | "free" | "single", or nil (held).
+function Store.SurnamelessKey(short)
+    local c = db() and db().chars
+    if not Tab(c) or not Str(short) then return short, "free" end
+    local first, realm = short:match("^([^%-]+)%-(.+)$")
+    if not first then return short, "free" end
+    local head, tail = first .. " ", "-" .. realm
+    local ids, info = Tab(c.ids) and c.ids or {}, Tab(c.info) and c.info or {}
+    -- Registry entries for this first name here: the short key and any
+    -- "First Surname-Realm" key.
+    local entries = {}
+    for key, id in pairs(ids) do
+        if Str(key) and (key == short or (key:sub(1, #head) == head and key:sub(-#tail) == tail)) then
+            entries[#entries + 1] = { key = key, info = Tab(info[id]) and info[id] or {} }
+        end
+    end
+    local guid = MyGuid()
+    local otherGuid = false
+    for _, e in ipairs(entries) do
+        if Str(e.info.guid) then
+            if guid and e.info.guid == guid then return e.key, "self" end
+            otherGuid = true
+        end
+    end
+    -- The different characters the saved data names for this first name.
+    local names = {}
+    local function Add(full)
+        if not Str(full) then return end
+        for _, f in ipairs(names) do if SameChar(f, full) then return end end
+        names[#names + 1] = full
+    end
+    local shortFull
+    for _, e in ipairs(entries) do
+        if e.key == short then
+            if Str(e.info.full) and e.info.full:find(" ", 1, true) then shortFull = e.info.full end
+            Add(shortFull)
+        else
+            Add(Str(e.info.full) and e.info.full or e.key)
+        end
+    end
+    if Tab(c.own) then Add(c.own[short]) end
+    for _, full in ipairs(Claimants(short)) do Add(full) end
+    if #names == 0 and not otherGuid then return short, "free" end
+    -- Old data: one character known, on the short key itself, no GUID kept.
+    -- The first name alone cannot tell that owner from a new namesake whose
+    -- surname is not readable yet; class and race can tell most of them
+    -- apart (both readable at load). Recorded on the owner's entry, they must
+    -- match; not recorded yet (NoteMe records them once placed), they are not
+    -- asked. A namesake of the same class and race still lands here: the
+    -- known limit until the owner's GUID is on record.
+    if #names == 1 and not otherGuid and shortFull and SameChar(names[1], shortFull) then
+        local id = ids[short]
+        if not Store.SameKind(Tab(info[id]) and info[id] or {}) then return nil end
+        return short, "single", shortFull
+    end
+    return nil
+end
+
+-- Class and race of this character against a registry entry: false when the
+-- entry has one recorded and this character's differs or cannot be read
+-- (unknown is never a match).
+function Store.SameKind(entry)
+    if Str(entry.class) then
+        local class = S.Value(select(2, S.CallMulti(2, UnitClass, "player")))
+        if not Str(class) or class ~= entry.class then return false end
+    end
+    if Str(entry.race) then
+        local race = S.Value(select(2, S.CallMulti(2, UnitRace, "player")))
+        if not Str(race) or race ~= entry.race then return false end
+    end
+    return true
+end
+
+-- Forever, surname unreadable: the key this character may be placed on now
+-- (in the world; "single" only after the wait), else nil.
+local function ShortKeyNow()
+    if not inWorld then return nil end
+    local name, surname, realm = PlayerNames()
+    if not name or surname then return nil end
+    local key, how, owner = Store.SurnamelessKey(realm and (name .. "-" .. realm) or name)
+    if how == "single" and GetTime() - inWorld < SURNAME_WAIT then return nil end
+    if how == "single" and owner then
+        -- Saves from before owners were recorded (0.32.0 and earlier): the
+        -- entry's full name is the owner. Recorded now, so a surname that shows
+        -- later moves a namesake to its own key (Reattach) and never writes
+        -- its name onto the owner's entry (NoteMe).
+        local c = Chars()
+        c.own = Tab(c.own) and c.own or {}
+        if not Str(c.own[key]) then c.own[key] = owner end
+    end
+    return key
+end
+Store.surnameAtLoad = nil   -- true / false once the first Store.Me() ran (probe)
+
+-- This character's number (nil until the game gives the name; on Forever,
+-- until the surname is readable: nothing is tagged meanwhile).
 function Store.Me()
     if meId then return meId end
     if not db() then return nil end
     local name = Store.CharKey()
-    if not name then return nil end
+    -- The probe's question: was the surname itself readable (not: was a key
+    -- found, which the GUID gives without it).
+    if Store.surnameAtLoad == nil and PlayerNames() then
+        Store.surnameAtLoad = not ns.IS_FOREVER or select(2, PlayerNames()) ~= nil
+    end
+    if not name or not NameKnown() then
+        name = ShortKeyNow()
+        if not name then return nil end
+        -- Placed without the surname: this key stays all session (no split
+        -- between Me() and the per-character stores once the surname shows).
+        keyCache, guessed = name, true
+    end
     meName = name
     meId = Store.CharId(name, true)
     Store.NoteMe()
     return meId
 end
 
+-- Still waiting for the surname SURNAME_WAIT seconds into the world: said
+-- once a session, so a character whose records do not grow knows why.
+local function SayWaiting()
+    if waitSaid or meId or not ns.IS_FOREVER or not inWorld or GetTime() - inWorld < SURNAME_WAIT then return end
+    local name, surname, realm = PlayerNames()
+    if not name or surname then return end
+    -- Only when held back by another character's records.
+    if select(2, Store.SurnamelessKey(realm and (name .. "-" .. realm) or name)) then return end
+    waitSaid = true
+    ns.Print("the game has not given this character's surname yet, and another character named " .. name
+        .. " has records here: nothing is recorded for this one until the surname shows (" .. ns.Cmd.Text("data") .. ").")
+end
+
 function Store.IsMe(id) return id ~= nil and id == Store.Me() end
+
+-- Placed on the short key without the surname, and the surname shows now:
+-- when that key's recorded owner is another character, this one moves to
+-- its own key and number together (what was tagged meanwhile stays where
+-- it went; nothing else is touched). The owner himself stays.
+local function Reattach()
+    if not (guessed and meId and ns.IS_FOREVER) then return end
+    local _, surname = S.CallMulti(2, UnitName, "player")
+    surname = S.Value(surname)
+    if not Str(surname) or surname == "" then return end
+    guessed = nil
+    local first, realm = tostring(meName):match("^([^%-]+)%-(.+)$")
+    local c = Chars()
+    local owner = first and Tab(c.own) and c.own[meName]
+    if not Str(owner) or SameChar(owner, first .. " " .. surname .. "-" .. realm) then return end
+    keyCache, meId, meName = nil, nil, nil
+    Store.Me()
+end
+Store.Reattach = Reattach
 
 -- What the registry knows of this character, refreshed at login and logout.
 function Store.NoteMe()
     if not meId then return end
-    local info = Chars().info[meId] or { first = time() }
-    Chars().info[meId] = info
+    local c = Chars()
+    local ok, full = pcall(function() return ns.Guild and ns.Guild.Me and ns.Guild.Me() end)
+    -- A key whose recorded owner is another character (this one was placed
+    -- there without its surname): nothing of this one is written onto it.
+    local owner = Tab(c.own) and meName and c.own[meName]
+    if ok and Str(owner) and Str(full) and full:find(" ", 1, true) and not SameChar(owner, full) then return end
+    local info = c.info[meId] or { first = time() }
+    c.info[meId] = info
     info.class = S.Value(select(2, S.CallMulti(2, UnitClass, "player"))) or info.class
     info.race = S.Value(select(2, S.CallMulti(2, UnitRace, "player"))) or info.race
     info.faction = S.Call(UnitFactionGroup, "player") or info.faction
     info.realm = S.Call(GetRealmName) or info.realm
     local level = S.Call(UnitLevel, "player")
     if Num(level) then info.level = level end
-    local ok, full = pcall(function() return ns.Guild and ns.Guild.Me and ns.Guild.Me() end)
-    if ok and Str(full) then info.full = full end
+    -- Never a full name without a surname (Forever: "First Surname-Realm").
+    if ok and Str(full) and (not ns.IS_FOREVER or full:find(" ", 1, true)) then
+        info.full = full
+        -- Forever: the GUID tells this character from a namesake while a
+        -- later login cannot read the surname yet (Store.SurnamelessKey).
+        if ns.IS_FOREVER then info.guid = MyGuid() or info.guid end
+    end
     info.last = time()
 end
 
@@ -369,14 +1072,42 @@ local function Keep(value)
     return value
 end
 
-function Store.Quarantine(key, path, reason, value)
+-- whole: a whole store or setting set aside (Aside). Past the cap the
+-- oldest single entry goes first (the one just added included), so a login
+-- with hundreds of unreadable entries never pushes out the one record of a
+-- store that was cleared. keepAll: the value is kept as given, whatever its
+-- size (a kept copy of a store moved here past its cap); such an entry is
+-- marked `copy`: it is the only copy of what it holds, so the set-aside
+-- cleanup rule never removes it (Store.IsKeptCopy).
+function Store.Quarantine(key, path, reason, value, whole, keepAll)
     local list = Meta().quarantine
-    list[#list + 1] = { t = time(), key = key, path = path, reason = reason, value = Keep(value), ver = ns.VERSION }
-    while #list > MAX_QUARANTINE do table.remove(list, 1) end
+    list[#list + 1] = { t = time(), key = key, path = path, reason = reason, value = keepAll and value or Keep(value), ver = ns.VERSION,
+        whole = whole or nil, copy = keepAll and true or nil }
+    -- Past the cap: the oldest single entry, else the oldest whole one that
+    -- is not a kept copy (the only copy of what it holds: never dropped).
+    while #list > MAX_QUARANTINE do
+        local drop
+        for i = 1, #list do
+            if not (Tab(list[i]) and list[i].whole) then drop = i break end
+        end
+        if not drop then
+            for i = 1, #list do
+                if not Store.IsKeptCopy(list[i]) then drop = i break end
+            end
+        end
+        if not drop then break end
+        table.remove(list, drop)
+    end
     if report then report.dropped = report.dropped + 1 end
 end
 
 -- Keeps the entries of an array that pass ok(e), in order; the rest go to the quarantine.
+-- A set-aside entry that is a whole kept copy of a store (moved here past
+-- the cap of kept copies): never removed by a cleanup rule.
+function Store.IsKeptCopy(e)
+    return Tab(e) and e.whole and (e.copy or (Str(e.reason) and e.reason:find("^kept copy past the cap") ~= nil)) and true or false
+end
+
 local function List(key, path, list, ok, why)
     if list == nil then return nil end
     if not Tab(list) then
@@ -418,6 +1149,31 @@ end
 Store.Map = Map
 
 local function IsLogEntry(e) return Tab(e) and Num(e.t) end
+
+-- A packed record starts with its time; one that could not be packed stays a table.
+local function IsPacked(e) return (Str(e) and e:match("^n%-?%d") ~= nil) or IsLogEntry(e) end
+
+-- A text dictionary keeps its places (a packed record points at one): a bad
+-- entry is blanked, never removed.
+local function Dict(key, path, list)
+    if list == nil then return nil end
+    if not Tab(list) then
+        Store.Quarantine(key, path, "not a list", list)
+        return {}
+    end
+    for i = 1, #list do
+        if not Str(list[i]) then
+            Store.Quarantine(key, path .. "[" .. i .. "]", "not a text", list[i])
+            list[i] = ""
+        end
+    end
+    return list
+end
+
+local function PackedCount(c, live, packed)
+    if not Tab(c) then return 0 end
+    return #(Tab(c[live]) and c[live] or {}) + #(Tab(c[packed]) and c[packed] or {})
+end
 
 ---------------------------------------------------------------------------
 -- The stores
@@ -513,27 +1269,56 @@ Store.DEFS = {
         end,
         count = function(d) return #(d.points or {}) end,
         byChar = function(d, add) for _, p in ipairs(d.points or {}) do add(tonumber(p:match(",#(%d+)$")), 1) end end },
-    { key = "gear", scope = "char", label = "Gear ledger",
+    -- v3: settled snapshots, ledger entries and item sources packed into
+    -- strings (Gear.PackSome, a background job after login) with the item links
+    -- in a dictionary per character; read through Gear.Snapshots / Ledger /
+    -- Acquired. v2 data is valid v3 data (nothing packed yet), so the step
+    -- itself changes nothing: older versions park a v3 store instead of
+    -- reading half of it.
+    { key = "gear", scope = "char", label = "Gear ledger", version = 3,
         migrate = { [2] = Adopt },
-        check = function(d) return Map("gear", "gear", d, Tab, "not a character's gear") end,
-        count = function(d) local n = 0 for _, c in pairs(d) do n = n + #(Tab(c.ledger) and c.ledger or {}) end return n end,
-        byChar = function(d, add) ByName(d, add, function(c) return #(Tab(c.ledger) and c.ledger or {}) end) end },
+        needs = { "Gear", "GearUI" },
+        merge = function(d, older) ns.Gear.MergeOlder(d, older) end,
+        check = function(d)
+            d = Map("gear", "gear", d, Tab, "not a character's gear")
+            for name, c in pairs(d or {}) do
+                local p = "gear." .. name
+                for _, list in ipairs({ "snapshots", "ledger", "acquired" }) do
+                    c[list] = List("gear", p .. "." .. list, c[list], IsLogEntry, "not a gear record")
+                end
+                for _, list in ipairs({ "snapPack", "ledgerPack", "acquiredPack" }) do
+                    c[list] = List("gear", p .. "." .. list, c[list], IsPacked, "not a packed gear record")
+                end
+                c.links = Dict("gear", p .. ".links", c.links)
+            end
+            return d
+        end,
+        count = function(d) local n = 0 for _, c in pairs(d) do n = n + PackedCount(c, "ledger", "ledgerPack") end return n end,
+        byChar = function(d, add) ByName(d, add, function(c) return PackedCount(c, "ledger", "ledgerPack") end) end },
     { key = "skills", scope = "char", label = "Skills and crafting",
         migrate = { [2] = Adopt },
         check = function(d) return Map("skills", "skills", d, Tab, "not a character's skills") end,
         count = CountMap,
         byChar = function(d, add) ByName(d, add, function(c) return #(Tab(c.log) and c.log or {}) end) end },
-    { key = "economy", scope = "char", label = "Economy log",
+    -- v3: settled log entries packed into strings in `packed` (oldest first,
+    -- before `log`) with the item links in `links` (Economy.PackSome, a
+    -- background job after login); read through Economy.Count / Entry. v2 data
+    -- is valid v3 data, so the step changes nothing.
+    { key = "economy", scope = "char", label = "Economy log", version = 3,
         migrate = { [2] = Adopt },
+        needs = { "Economy", "EconomyUI" },
+        merge = function(d, older) ns.Economy.MergeOlder(d, older) end,
         check = function(d)
             d = Map("economy", "economy", d, Tab, "not a character's economy")
             for name, c in pairs(d or {}) do
                 c.log = List("economy", "economy." .. name .. ".log", c.log, IsLogEntry, "not a log entry")
+                c.packed = List("economy", "economy." .. name .. ".packed", c.packed, IsPacked, "not a packed log entry")
+                c.links = Dict("economy", "economy." .. name .. ".links", c.links)
             end
             return d
         end,
-        count = function(d) local n = 0 for _, c in pairs(d) do n = n + #(c.log or {}) end return n end,
-        byChar = function(d, add) ByName(d, add, function(c) return #(c.log or {}) end) end },
+        count = function(d) local n = 0 for _, c in pairs(d) do n = n + PackedCount(c, "log", "packed") end return n end,
+        byChar = function(d, add) ByName(d, add, function(c) return PackedCount(c, "log", "packed") end) end },
     -- v3: each item's earlier looks packed into one string (Prices.Looks).
     -- v4: daily summaries re-keyed from the UTC day to the local day (Prices.RekeyDays).
     { key = "prices", scope = "realm", label = "Auction prices", version = 4,
@@ -670,6 +1455,12 @@ Store.DEFS = {
             for _, s in ipairs(d.list or {}) do add(s.c, 1) end
             if d.cur then add(d.cur.c, 1) end
         end },
+    -- When each item went on Sell junk's Always sell / Never sell list ({ [itemID] = time });
+    -- the marks themselves stay in the setting sellJunkMarks, which every 0.34 version reads.
+    { key = "sellJunkMarkedAt", scope = "account", label = "Sell junk lists: when each item was added",
+        check = function(d) return Map("sellJunkMarkedAt", "sellJunkMarkedAt", d,
+            function(v, k) return Num(v) and Num(k) end, "not an item and a time") end,
+        count = CountMap },
     { key = "guildShare", scope = "account", label = "Guild sharing consent",
         check = function(d) return Map("guildShare", "guildShare", d, function(v) return type(v) == "boolean" end, "not a yes / no") end,
         count = CountMap },
@@ -693,6 +1484,57 @@ Store.DEFS = {
         end,
         count = function(a) local n = 0 for _, c in pairs(a.chars or {}) do n = n + #(c.snaps or {}) end return n end,
         byChar = function(a, add) for _, c in pairs(a.chars or {}) do for _, s in ipairs(c.snaps or {}) do add(s.by, 1) end end end },
+    -- Loot (Loot.lua): defined here so the checks run whether or not the Loot
+    -- files are loaded yet (they need a game restart the first time).
+    -- Per character: { wish = { [itemID] = { at, note } }, sets = { [n] = { [slot] = itemID } },
+    -- bisPick = { [band] = { [slot] = itemID } }, hide = { [itemID] = true }, opts = { ... } }.
+    { key = "loot", scope = "char", label = "Loot (wishlist, sets, page options)", version = 1,
+        check = function(d)
+            d = Map("loot", "loot", d, Tab, "not a character's loot")
+            local function ItemMap(path, t, ok, why)
+                return Map("loot", path, t, function(v, k) return Num(k) and k > 0 and ok(v) end, why)
+            end
+            local function SlotSet(s) return Tab(s) and true end
+            for name, c in pairs(d or {}) do
+                local p = "loot." .. tostring(name)
+                c.wish = ItemMap(p .. ".wish", c.wish, function(w)
+                    return Tab(w) and Num(w.at) and (w.note == nil or Str(w.note))
+                end, "not a wishlist entry")
+                c.hide = ItemMap(p .. ".hide", c.hide, function(v) return v == true end, "not a hidden item")
+                c.sets = Map("loot", p .. ".sets", c.sets, SlotSet, "not a set")
+                for n, set in pairs(c.sets or {}) do
+                    Map("loot", p .. ".sets." .. tostring(n), set, function(id) return Num(id) and id > 0 end, "not an item id")
+                end
+                c.bisPick = Map("loot", p .. ".bisPick", c.bisPick, SlotSet, "not a pick list")
+                for band, set in pairs(c.bisPick or {}) do
+                    Map("loot", p .. ".bisPick." .. tostring(band), set, function(id) return Num(id) and id > 0 end, "not an item id")
+                end
+                if c.opts ~= nil and not Tab(c.opts) then
+                    Store.Quarantine("loot", p .. ".opts", "not a table", c.opts)
+                    c.opts = nil
+                end
+            end
+            return d
+        end,
+        count = function(d) local n = 0 for _, c in pairs(d) do n = n + CountMap(c.wish) end return n end,
+        byChar = function(d, add) ByName(d, add, function(c) return CountMap(c.wish) end) end },
+    -- Drops seen in your loot windows, for the account (never shared), packed:
+    -- kills = { [creatureID] = PackList{ n, first, last, c } "|" },
+    -- items = { [itemID] = PackList{ "creatureID:n,...", c } "|" }. c: the character that last added to it.
+    { key = "lootSeen", scope = "account", label = "Drops you saw", version = 1,
+        check = function(d)
+            if not Tab(d) then Store.Quarantine("lootSeen", "lootSeen", "not a table", d) return nil end
+            local function Packed(s, k) return Num(k) and k > 0 and Str(s) and s:find("|", 1, true) ~= nil end
+            d.kills = Map("lootSeen", "lootSeen.kills", d.kills, Packed, "not a kill record")
+            d.items = Map("lootSeen", "lootSeen.items", d.items, Packed, "not a drop record")
+            return d
+        end,
+        count = function(d) return CountMap(d.kills) + CountMap(d.items) end,
+        byChar = function(d, add)
+            for _, list in ipairs({ d.kills or {}, d.items or {} }) do
+                for _, s in pairs(list) do add(tonumber((s:match("|n(%d+)$"))), 1) end
+            end
+        end },
 }
 
 local BY_KEY = {}
@@ -816,10 +1658,15 @@ local function SnapshotText(snap, pause)
     for _, key in ipairs(snap.keys) do
         local part = snap.by[key]
         local names, body = {}, {}
-        for full, text in pairs(part.live) do names[#names + 1] = full body[full] = text end
+        for full, text in pairs(part.live) do
+            n = n + 1
+            if pause and n % 200 == 0 then coroutine.yield() end
+            names[#names + 1] = full
+            body[full] = text
+        end
         for full, c in pairs(part.cold) do
             n = n + 1
-            if pause and n % 500 == 0 then coroutine.yield() end
+            if pause and n % 100 == 0 then coroutine.yield() end
             local t, inv, status, replied, by
             if sealFields then t, inv, status, replied, by = sealFields(c, part.dict) end
             if t and t >= from then
@@ -840,7 +1687,12 @@ local function SnapshotText(snap, pause)
                 end
             end
         end
-        table.sort(names)
+        -- Names are unique: sorted in pieces in the login digest, the same order.
+        if pause and #names > 256 and ns.Utils and ns.Utils.SortPieces then
+            names = ns.Utils.SortPieces(names, coroutine.yield)
+        else
+            table.sort(names)
+        end
         out[#out + 1] = #key .. ":" .. key .. "={"
         for _, full in ipairs(names) do out[#out + 1] = #full .. ":" .. full .. "={" .. body[full] .. "};" end
         out[#out + 1] = "};"
@@ -865,6 +1717,7 @@ local SEAL = {}
 for _, s in ipairs(Store.SEALS) do SEAL[s.name] = s end
 
 local digests = {}      -- [name] = digest of the data as loaded
+local digestFailed = {} -- [name] = true: reading the data at login raised an error (not checked)
 local states = {}       -- [name] = "ok" | "edited" | "new" | "unknown" | nil (not checked yet)
 local verifyWait        -- GetTime() the check started waiting for the BattleTag
 
@@ -894,8 +1747,8 @@ end
 -- serialized and hashed over the next frames (BUDGET_MS each); the others
 -- are read at once. Anything that needs the result sooner (a seal state
 -- asked for, logout) finishes it then.
-local HASH_CHUNK = 65536        -- bytes hashed between pauses
-local BUDGET_MS = 3             -- per frame
+local HASH_CHUNK = 16384        -- bytes hashed between pauses (a multiple of 8: the digest is the same)
+local BUDGET_MS = 2             -- per frame (as Data's background work)
 local hashing = {}              -- coroutines still digesting, in order
 local hashFrame
 
@@ -927,6 +1780,8 @@ local function Digester(name, value)
         if type(value) == "string" then text = value
         elseif type(value) == "table" and value.toText then text = value.toText(value.snapshot, true)
         else text = Store.Serialize(value) end
+        -- The text built, a pause before the hashing starts.
+        coroutine.yield()
         local h1, h2
         for i = 1, #text, HASH_CHUNK do
             h1, h2 = Hash(text:sub(i, i + HASH_CHUNK - 1), h1, h2)
@@ -948,7 +1803,7 @@ local function DigestAll()
     local m = Meta()
     for _, s in ipairs(Store.SEALS) do
         local value
-        ns.SafeCall(function()
+        digestFailed[s.name] = not ns.SafeCall(function()
             local from = WindowFrom(m, s)
             local snap = s.snapshot and s.snapshot(from)
             if snap then value = { snapshot = snap, toText = s.snapshotText }
@@ -997,6 +1852,9 @@ function Store.Verify(force)
         if not Tab(rec) or rec.v ~= s.v or not Str(rec.h) then
             if expired then m.edited[s.name], mark = nil, nil end
             states[s.name] = mark and "edited" or "new"
+        elseif digestFailed[s.name] or (s.copy and digests[s.name] == nil) then
+            -- Our own error reading it, not an edit.
+            states[s.name] = mark and "edited" or "unknown"
         elseif rec.bt and not tag then
             if force then states[s.name] = mark and "edited" or "unknown" else waiting = true end
         else
@@ -1034,8 +1892,15 @@ function Store.SealAll()
         end)
         local mark = m.edited[s.name]
         local markT = Tab(mark) and mark.t or nil
-        m.seals[s.name] = { h = SealOf(s.name, digest or Store.Digest(nil), m.salt, tag, markT), t = time(), bt = tag and true or nil, v = s.v, from = from }
-        m.since[s.name] = m.since[s.name] or time()
+        if digest then
+            m.seals[s.name] = { h = SealOf(s.name, digest, m.salt, tag, markT), t = time(), bt = tag and true or nil, v = s.v, from = from }
+            m.since[s.name] = m.since[s.name] or time()
+        else
+            -- Our own error, not an edit: no seal (the next login reads "not
+            -- sealed yet"; an edit mark already there stays), never a seal of
+            -- nothing that the real data would then fail.
+            m.seals[s.name] = nil
+        end
     end
 end
 
@@ -1071,6 +1936,9 @@ Store.EXTRA_KEYS = {
     fishAutoLootLast = true, fishSoundLast = true, fishSoundRestore = true, guildAckSeen = true,
     guildMessageIndex = true, guildMessages = true, guildMyNames = true, outboxBurst = true, profPlanProf = true,
     fishAutoLootRestore = true, craftTrackPos = true,
+    sellJunkGrayDefault = true,   -- Sell junk's one-time switch to Gray only (0.34.4)
+    overviewWidth = true,         -- the Overview's dragged width; nil = each tab's natural width (0.35.1)
+    refusals = true,              -- this session's calls the game refused (Probe.lua: 3 kept, the rest counted) (0.35.2)
 }
 
 local MAX_LEGACY = 100
@@ -1085,7 +1953,7 @@ local function Aside(key, reason, v)
     end
     -- Counted once as legacy, not again as an unreadable entry.
     local before = report and report.dropped
-    Store.Quarantine(key, key, reason, v)
+    Store.Quarantine(key, key, reason, v, true)
     if before then report.dropped = before end
 end
 
@@ -1176,6 +2044,41 @@ local function SweepKeys(older)
     end
 end
 
+-- A kept copy of a store beside the parked ones ("older" / "failed").
+-- Each trip back to an older version or failed update adds one; past
+-- MAX_KEPT copies of one kind of one store (each kind has its own cap, so
+-- trips to an older version never push out a failed update's copy) the
+-- oldest of that kind moves to the set-aside list, whole (serialized), so
+-- the parked copies cannot pile up and nothing is deleted here (the
+-- set-aside list has its own cap and cleanup rule). Returns the slot.
+local MAX_KEPT = 3
+Store.MAX_KEPT = MAX_KEPT
+local function KeepCopy(m, key, kind, entry)
+    local prefix, slots = key .. "#" .. kind, {}
+    for slot, p in pairs(m.parked) do
+        if type(slot) == "string" and slot:sub(1, #prefix) == prefix and Tab(p) then slots[#slots + 1] = slot end
+    end
+    table.sort(slots, function(a, b)
+        local ta, tb = m.parked[a].t, m.parked[b].t
+        ta, tb = Num(ta) and ta or 0, Num(tb) and tb or 0
+        if ta ~= tb then return ta < tb end
+        return a < b
+    end)
+    while #slots >= MAX_KEPT do
+        local old = table.remove(slots, 1)
+        local copy = m.parked[old]
+        m.parked[old] = nil
+        local before = report and report.dropped
+        Store.Quarantine(key, old, "kept copy past the cap of " .. MAX_KEPT, Store.Serialize(copy), true, true)
+        if before then report.dropped = before end
+        Note(key, "moved the oldest kept copy (" .. old .. ") to the set-aside entries: " .. MAX_KEPT .. " are kept")
+    end
+    local n, slot = 1, key .. "#" .. kind
+    while m.parked[slot] ~= nil do n = n + 1 slot = key .. "#" .. kind .. n end
+    m.parked[slot] = entry
+    return slot
+end
+
 -- One store before it is migrated. Returns the data and the version to
 -- migrate from, or nil when it was cleared, parked or is new.
 local function Bring(def, m)
@@ -1184,7 +2087,14 @@ local function Bring(def, m)
     local parked = m.parked[key]
     -- A store a newer version saved, and this one can read it again.
     if Tab(parked) and Num(parked.v) and parked.v <= def.version then
-        if data ~= nil then Aside(key, "gathered while an older version ran", data) end
+        -- What the older version gathered meanwhile is kept whole beside the
+        -- parked stores (a quarantine entry would keep only a size note of
+        -- it). An older version's Bring looks only at parked[key], so it
+        -- leaves this copy alone.
+        if data ~= nil and not (Tab(data) and next(data) == nil) then
+            local slot = KeepCopy(m, key, "older", { v = m.v[key] or 1, data = data, t = time(), ver = m.addon, older = true })
+            Note(key, "kept whole what an older version gathered meanwhile (" .. slot .. ")")
+        end
         data, d[key] = parked.data, parked.data
         m.v[key] = parked.v
         m.parked[key] = nil
@@ -1216,7 +2126,11 @@ local function Migrate(def, data, from)
     for n = from + 1, def.version do
         local fn = def.migrate and def.migrate[n]
         if fn and not ns.SafeCall(fn, data) then
-            Aside(def.key, "update to v" .. n .. " failed", data)
+            -- Kept whole beside the parked stores (a quarantine entry keeps
+            -- only a size note of a big table), as the failed step left it:
+            -- steps before n were done, step n may be partly done.
+            local slot = KeepCopy(Meta(), def.key, "failed", { v = n - 1, failed = n, data = data, t = time(), ver = ns.VERSION })
+            Aside(def.key, "update to v" .. n .. " failed", "kept whole in store.parked." .. slot)
             db()[def.key] = DefaultCopy(def.key)
             Note(def.key, "cleared: the update to this version failed", from, def.version)
             return false
@@ -1227,6 +2141,121 @@ local function Migrate(def, data, from)
         Note(def.key, "updated", from, def.version)
     end
     return true
+end
+
+-- A legacy note that is no loss (no "cleared" chat line for it).
+local function Quiet(key, what, from, to)
+    Note(key, what, from, to)
+    if report then report.cleared = report.cleared - 1 end
+end
+
+-- A store's readers this load (def.needs: modules, each with `READS[key]`
+-- at least the store's version). A /reload during an update's copy can load
+-- the new Store.lua beside an old reader: the store then stays at its saved
+-- version (no migration, no merge), the old reader reads what it knows, and
+-- the next full load updates it.
+local function Ready(def)
+    for _, name in ipairs(def.needs or {}) do
+        local mod = ns[name]
+        local reads = Tab(mod) and Tab(mod.READS) and mod.READS[def.key]
+        if not (Num(reads) and reads >= def.version) then return false end
+    end
+    return true
+end
+Store.Ready = Ready
+
+-- A copy of saved data (no functions or cycles in a saved file; a table
+-- reached twice stays one table).
+local function DeepCopy(v, seen)
+    if not Tab(v) then return v end
+    seen = seen or {}
+    if seen[v] then return seen[v] end
+    local out = {}
+    seen[v] = out
+    for k, x in pairs(v) do out[DeepCopy(k, seen)] = DeepCopy(x, seen) end
+    return out
+end
+
+-- What an older version gathered while this store was parked (kept whole in
+-- store.parked["<key>#older..."] by Bring), merged back oldest copy first:
+-- the copy is brought up to this version, then def.merge(data, copy). Both
+-- the parked copy and the store are worked on as copies and the store is
+-- swapped in only when every step succeeded: a merge that fails part-way
+-- would otherwise leave half its records in the store and the whole copy
+-- parked, and the next load would add them again. A merged copy leaves the
+-- parked list (its records are in the store now); one that fails stays
+-- where it is, untouched, and so does the store (what the failed try set
+-- aside is taken back: the copy still holds it).
+-- A copy moved to the set-aside list past the cap (Store.IsKeptCopy) is
+-- merged back the same way, then leaves that list; one that cannot be read
+-- or merged stays there as it is.
+local function MergeBack(def, m)
+    if not def.merge or not Tab(db()[def.key]) then return end
+    local prefix, slots, copies = def.key .. "#older", {}, {}
+    local function Fits(p) return Tab(p) and p.older and Num(p.v) and p.v <= def.version end
+    for slot, p in pairs(m.parked) do
+        if Str(slot) and slot:sub(1, #prefix) == prefix and Fits(p) then
+            slots[#slots + 1] = slot
+            copies[slot] = p
+        end
+    end
+    local q = Meta().quarantine
+    for _, e in ipairs(q) do
+        if Store.IsKeptCopy(e) and e.key == def.key and Str(e.path) and e.path:sub(1, #prefix) == prefix
+            and e.mergeFailed ~= ns.VERSION then
+            local ok, p = pcall(Store.Deserialize, e.value)
+            if ok and Fits(p) then
+                slots[#slots + 1] = e
+                copies[e] = p
+            end
+        end
+    end
+    local function Name(x) return Str(x) and x or tostring(x.path) end
+    table.sort(slots, function(a, b)
+        local ta, tb = copies[a].t, copies[b].t
+        ta, tb = Num(ta) and ta or 0, Num(tb) and tb or 0
+        if ta ~= tb then return ta < tb end
+        if Str(a) ~= Str(b) then return not Str(a) end      -- set aside first: older
+        return Name(a) < Name(b)
+    end)
+    for _, slot in ipairs(slots) do
+        local p = copies[slot]
+        local qBefore, dropped = {}, report and report.dropped
+        for i = 1, #q do qBefore[i] = q[i] end
+        local copy, data = nil, nil
+        local ok = ns.SafeCall(function() copy, data = DeepCopy(p.data), DeepCopy(db()[def.key]) end) and Tab(copy) and Tab(data)
+        for n = p.v + 1, def.version do
+            local fn = ok and def.migrate and def.migrate[n]
+            if fn then ok = ns.SafeCall(fn, copy) end
+        end
+        if ok and def.check then
+            ok = ns.SafeCall(function() copy = def.check(copy) end) and Tab(copy)
+        end
+        if ok then ok = ns.SafeCall(def.merge, data, copy) end
+        if ok then
+            db()[def.key] = data
+            if Str(slot) then
+                m.parked[slot] = nil
+            else
+                for i = #q, 1, -1 do if q[i] == slot then table.remove(q, i) break end end
+            end
+            Quiet(def.key, "merged back what an older version gathered meanwhile (" .. Name(slot) .. ")")
+        else
+            for i = 1, math.max(#q, #qBefore) do q[i] = qBefore[i] end
+            if report then report.dropped = dropped end
+            local mark = Str(slot) and p or slot
+            if mark.mergeFailed ~= ns.VERSION then
+                mark.mergeFailed = ns.VERSION
+                Quiet(def.key, "could not merge back what an older version gathered (" .. Name(slot) .. "): kept as it was")
+            end
+        end
+    end
+end
+
+-- The version a store's data has this session (nil before Load).
+function Store.SavedVersion(key)
+    local m = db() and db().store
+    return Tab(m) and Tab(m.v) and m.v[key] or nil
 end
 
 -- What the last logins changed, newest last.
@@ -1255,12 +2284,26 @@ function Store.Load(fresh)
     ns.SafeCall(SweepKeys, older)
     for _, def in ipairs(Store.DEFS) do
         local data, from = Bring(def, m)
-        if data ~= nil and Migrate(def, data, from) and def.check then
-            local checked, ran = nil, false
-            ns.SafeCall(function() checked, ran = def.check(data), true end)
-            if ran then db()[def.key] = checked end
+        local ready = Ready(def)
+        if data ~= nil and not ready and from < def.version then
+            -- An old reader is loaded: left at its version for it (the
+            -- check takes both shapes), updated by the next full load.
+            if def.check then
+                local checked, ran = nil, false
+                ns.SafeCall(function() checked, ran = def.check(data), true end)
+                if ran then db()[def.key] = checked end
+            end
+            m.v[def.key] = from
+            Quiet(def.key, "left at v" .. from .. " for this load: a file that reads it is from an older version", from, def.version)
+        else
+            if data ~= nil and Migrate(def, data, from) and def.check then
+                local checked, ran = nil, false
+                ns.SafeCall(function() checked, ran = def.check(data), true end)
+                if ran then db()[def.key] = checked end
+            end
+            m.v[def.key] = def.version
+            if ready then MergeBack(def, m) end
         end
-        m.v[def.key] = def.version
     end
     -- A newer file stays marked newer, so its keys are never swept.
     if cmp ~= 1 then m.addon = ns.VERSION end
@@ -1281,6 +2324,33 @@ end
 
 -- For Cleanup.lua: the set-aside list and the log of cleanup runs.
 function Store.Quarantined() return Meta().quarantine end
+
+-- Deletes the set-aside entries but the kept copies of whole saved data
+-- (Store.IsKeptCopy: the only copy of older gold / gear history, merged back
+-- when their store can take them). Returns how many went and how many stay.
+function Store.ClearSetAside()
+    local q = Meta().quarantine
+    local j, n = 0, 0
+    for i = 1, #q do
+        local e = q[i]
+        if Store.IsKeptCopy(e) then
+            j = j + 1
+            q[j] = e
+        else
+            n = n + 1
+        end
+    end
+    for i = #q, j + 1, -1 do q[i] = nil end
+    return n, j
+end
+
+-- Set-aside entries a delete would remove (all but kept copies), and kept copies.
+function Store.SetAsideCounts()
+    local q = Meta().quarantine
+    local kept = 0
+    for _, e in ipairs(q) do if Store.IsKeptCopy(e) then kept = kept + 1 end end
+    return #q - kept, kept
+end
 function Store.CleanLog() return Meta().cleaned end
 
 ---------------------------------------------------------------------------
@@ -1318,6 +2388,15 @@ function Store.ReportText()
         lines[#lines + 1] = string.format("  #%d %s%s  level %s %s%s", c.id, c.name, Store.IsMe(c.id) and " (you)" or "",
             tostring(i.level or "?"), tostring(i.class or "?"), i.last and ("  last " .. date("%Y-%m-%d", i.last)) or "")
     end
+    local shared = Chars().shared
+    if Tab(shared) and next(shared) then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "Records two characters shared before 0.32.0 (one first name on one realm; kept as they were, not merged):"
+        for short, rec in pairs(shared) do
+            local names = Tab(rec) and Tab(rec.names) and table.concat(rec.names, ", ") or "?"
+            lines[#lines + 1] = string.format("  %s: %s; each now keeps its own record", tostring(short), names)
+        end
+    end
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Stores (entries: account / by character):"
     for _, row in ipairs(Store.Report()) do
@@ -1346,7 +2425,15 @@ function Store.ReportText()
         end
     end
     for key, p in pairs(Meta().parked) do
-        lines[#lines + 1] = string.format("  kept for a newer version: %s (v%s, from %s)", tostring(key), tostring(p.v), tostring(p.ver or "?"))
+        if Tab(p) and p.failed then
+            lines[#lines + 1] = string.format("  update failed, kept whole as it stopped: %s (v%s, step to v%s, %s)", tostring(key),
+                tostring(p.v), tostring(p.failed), date("%Y-%m-%d", Num(p.t) and p.t or 0))
+        elseif Tab(p) and p.older then
+            lines[#lines + 1] = string.format("  gathered while an older version ran, kept whole: %s (v%s, %s)", tostring(key),
+                tostring(p.v), date("%Y-%m-%d", Num(p.t) and p.t or 0))
+        else
+            lines[#lines + 1] = string.format("  kept for a newer version: %s (v%s, from %s)", tostring(key), tostring(Tab(p) and p.v), tostring(Tab(p) and p.ver or "?"))
+        end
     end
     local q = Meta().quarantine
     lines[#lines + 1] = ""
@@ -1363,8 +2450,9 @@ local function Slash(command, rest)
     if command ~= "data" then return false end
     local arg = ((rest or ""):match("^(%S*)") or ""):lower()
     if arg == "clear" then
-        Meta().quarantine = {}
-        ns.Print("set-aside entries deleted.")
+        local n, kept = Store.ClearSetAside()
+        ns.Print(n .. " set-aside entries deleted." .. (kept > 0 and (" " .. kept .. " kept copies of whole saved data stay "
+            .. "(merged back when that data can take them).") or ""))
     elseif ns.Probe and ns.Probe.ShowText then
         ns.Probe.ShowText(Store.ReportText())
     else
@@ -1375,9 +2463,18 @@ end
 
 ns.RegisterModule("Store", {
     tick = function()
+        if not meId then Store.Me() end     -- Forever: placed once the surname is readable
+        if not meId then SayWaiting() end
+        if guessed then Reattach() end
         if verifyWait and (BattleTag() or GetTime() - verifyWait >= BT_WAIT) then Store.Verify(true) end
     end,
-    events = { "PLAYER_LEVEL_UP" },
-    onEvent = function() Store.NoteMe() end,
+    events = { "PLAYER_LEVEL_UP", "PLAYER_ENTERING_WORLD" },
+    onEvent = function(event)
+        if event == "PLAYER_ENTERING_WORLD" then
+            inWorld = inWorld or GetTime()
+            if not meId then Store.Me() return end
+        end
+        Store.NoteMe()
+    end,
     slash = Slash,
 })

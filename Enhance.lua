@@ -257,20 +257,7 @@ local function CurrentItems()
     return items
 end
 
-local function ItemLevelOf(link)
-    if type(link) ~= "string" then return nil end
-    local fn = (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
-    if type(fn) == "function" then
-        local ok, ilvl = pcall(fn, link)
-        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
-    end
-    local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-    if type(info) == "function" then
-        local ok, _, _, _, ilvl = pcall(info, link)
-        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
-    end
-    return nil
-end
+local ItemLevelOf = ns.Utils.ItemLevel
 
 local function ShowSpellOrItem(owner, e)
     local t = ns.Tooltip.Open(owner)

@@ -11,6 +11,8 @@ fishing/
 *SIGNING_KEY*
 *signing_key*
 *release_key*
+*KEY_FINGERPRINT*
+*key_fingerprint*
 *.pem
 *.key
 *.p12

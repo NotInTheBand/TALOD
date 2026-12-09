@@ -167,6 +167,7 @@ end
 -- gold before silver before copper, silver and copper under 100. Anything
 -- else (an unknown icon, stray text, a wrong order) is not a sum: nil.
 function Audit.ParseMoney(raw)
+    if S.IsSecret(raw) then return nil end   -- hidden text is never parsed
     local plain = Number(raw)
     if plain then return plain % 1 == 0 and plain or nil end
     if type(raw) ~= "string" or #raw > 400 then return nil end
@@ -353,7 +354,20 @@ function Audit.Save(info, snap)
     end
     table.insert(c.snaps, snap)
     table.sort(c.snaps, function(a, b) return a.t < b.t end)
-    while #c.snaps > MAX_SNAPS do table.remove(c.snaps, 1) end
+    -- Shared looks (the member's word) and your own (inspects, self) have
+    -- caps of their own: many shared looks never push an inspect out.
+    local shared = snap.src == "shared"
+    local count = 0
+    for _, s in ipairs(c.snaps) do if (s.src == "shared") == shared then count = count + 1 end end
+    local i = 1
+    while count > MAX_SNAPS and i <= #c.snaps do
+        if (c.snaps[i].src == "shared") == shared then
+            table.remove(c.snaps, i)
+            count = count - 1
+        else
+            i = i + 1
+        end
+    end
     c.guid = info.guid or c.guid
     c.classFile = info.classFile or c.classFile
     c.own = info.own or c.own
@@ -474,11 +488,28 @@ end
 
 -- Jumps between two looks within JUMP_DAYS: income from other sources (or
 -- peak gold beyond all new income) that rose by at least the threshold.
-local function Jumps(c, threshold)
+-- Only looks you took count (inspects, your own): a member's shared looks
+-- are their word, and a few of them in between would split a jump into
+-- steps under the threshold.
+-- shared: the pairs of shared looks next to each other (no other look
+-- between, a build known here) instead: their own figures, their word.
+local function Jumps(c, threshold, shared)
     local out = {}
-    local snaps = c.snaps or {}
-    for i = 2, #snaps do
-        local a, b = snaps[i - 1], snaps[i]
+    local snaps, pairs_ = {}, {}
+    for _, s in ipairs(c.snaps or {}) do if s.src ~= "shared" then snaps[#snaps + 1] = s end end
+    if shared then
+        local all = c.snaps or {}
+        for i = 2, #all do
+            local a, b = all[i - 1], all[i]
+            if a.src == "shared" and b.src == "shared" and Audit.KnownBuild(c, a) and Audit.KnownBuild(c, b) then
+                pairs_[#pairs_ + 1] = { a, b }
+            end
+        end
+    else
+        for i = 2, #snaps do pairs_[#pairs_ + 1] = { snaps[i - 1], snaps[i] } end
+    end
+    for _, ab in ipairs(pairs_) do
+        local a, b = ab[1], ab[2]
         local days = (b.t - a.t) / 86400
         local da = (Audit.V(b, "acquired") or -1) - (Audit.V(a, "acquired") or 0)
         -- A drop in total acquired is a reset or another build: no comparison.
@@ -503,22 +534,46 @@ local RISING = {}
 for _, k in ipairs(Audit.GOLD_KEYS) do RISING[k] = true end
 for _, k in ipairs(Audit.ACTIVITY_KEYS) do RISING[k] = true end
 RISING.daily = nil            -- an average, not a counter
-local CLOCK_SKEW = 600        -- a shared look's time is the sender's clock: pairs this close are not ordered
+-- A shared look's time is the sender's clock. Decision (0.32.0): 10 minutes
+-- is the window within which a shared look and an inspect are not ordered.
+-- Inside it they are never compared (no "claim"), and the inspect is the look
+-- the flags read (Audit.Current): the server's figures win over the member's
+-- word when the two cannot be told apart in time.
+local CLOCK_SKEW = 600
+Audit.CLOCK_SKEW = CLOCK_SKEW
 
--- Shared looks the server contradicts: { shared, inspect, key, sv, iv }, one per pair of looks.
+-- A shared look's build is the member's word: it counts as a build only when
+-- it is this client's or an inspected look's.
+function Audit.KnownBuild(c, s)
+    if s.build == Audit.Build() then return true end
+    for _, i in ipairs(c and c.snaps or {}) do
+        if i.src == "inspect" and i.build == s.build then return true end
+    end
+    return false
+end
+
+-- Shared looks the server contradicts: { shared, inspect, key, sv, iv,
+-- otherBuild }, one per pair of looks. Looks of different builds are not
+-- compared (a reset comes with a build), unless the shared build is one
+-- nothing here knows: then every inspect is compared, but a pair across two
+-- builds is `otherBuild`: an honest look from an older game version after a
+-- counter reset reads the same, so it is never a "claim", only "could not be
+-- checked" (the look is not used by the flags either way).
 function Audit.Contradictions(c)
     local out = {}
     local snaps = c and c.snaps or {}
     for _, s in ipairs(snaps) do
         if s.src == "shared" then
+            local known = Audit.KnownBuild(c, s)
             for _, i in ipairs(snaps) do
-                local gap = i.src == "inspect" and i.build == s.build and math.abs(i.t - s.t) or nil
+                local gap = i.src == "inspect" and (i.build == s.build or not known) and math.abs(i.t - s.t) or nil
                 if gap and gap > CLOCK_SKEW and gap <= JUMP_DAYS * 86400 then
                     for _, f in ipairs(Audit.FIELDS) do
                         local key = f[1]
                         local sv, iv = Audit.V(s, key), Audit.V(i, key)
                         if RISING[key] and sv and iv and ((i.t > s.t and iv < sv) or (i.t < s.t and sv < iv)) then
-                            out[#out + 1] = { shared = s, inspect = i, key = key, sv = sv, iv = iv }
+                            out[#out + 1] = { shared = s, inspect = i, key = key, sv = sv, iv = iv,
+                                otherBuild = i.build ~= s.build or nil }
                             break
                         end
                     end
@@ -529,78 +584,131 @@ function Audit.Contradictions(c)
     return out
 end
 
+-- The look the flags and lists read: the newest one, but never a shared look
+-- the server contradicts or one of a build nothing here knows (both stay in
+-- History as their word), and a shared look within CLOCK_SKEW of an inspect
+-- gives way to that inspect. nil when there is none.
+function Audit.Current(c, contradictions)
+    local snaps = c and c.snaps or {}
+    local bad = {}
+    for _, x in ipairs(contradictions or Audit.Contradictions(c)) do bad[x.shared] = true end
+    for i = #snaps, 1, -1 do
+        local s = snaps[i]
+        if s.src ~= "shared" then return s end
+        if not (bad[s] or not Audit.KnownBuild(c, s)) then
+            local near, gap
+            for _, o in ipairs(snaps) do
+                local d = o.src == "inspect" and math.abs(o.t - s.t) or nil
+                if d and d <= CLOCK_SKEW and (not gap or d < gap) then near, gap = o, d end
+            end
+            return near or s
+        end
+    end
+    return nil
+end
+
 -- { level = "look" / "watch" / "none" / "unknown", score, list = { { key,
 -- weight, title, text } }, keys = "a,b", checked (rules that had data) }.
 -- "none" only when every rule could be checked; otherwise "unknown".
 function Audit.Flags(c)
-    local snap = Audit.Latest(c)
+    local contradictions = Audit.Contradictions(c)
+    local snap = Audit.Current(c, contradictions)
     local out = { list = {}, score = 0, checked = 0, rules = 5 }
-    if not snap then out.level = "unknown" return out end
     local function add(key, weight, title, text)
         out.list[#out.list + 1] = { key = key, weight = weight, title = title, text = text }
         out.score = out.score + weight
     end
     local G = Audit.Gold
-
-    local gap = Audit.Gap(snap)
-    if gap ~= nil then
-        out.checked = out.checked + 1
-        if gap >= Setting("auditGapGold", 25) * GOLD then
-            add("gap", 2, "Peak above recorded income", "Most gold ever owned (" .. G(Audit.V(snap, "peak")) .. ") is " .. G(gap)
-                .. " more than all gold the counters saw come in (" .. G(Audit.V(snap, "acquired")) .. "). Gold the counters "
-                .. "leave out reached them (trades or mail, if the game does not count those).")
+    if snap then
+        local gap = Audit.Gap(snap)
+        if gap ~= nil then
+            out.checked = out.checked + 1
+            if gap >= Setting("auditGapGold", 25) * GOLD then
+                add("gap", 2, "Peak above recorded income", "Most gold ever owned (" .. G(Audit.V(snap, "peak")) .. ") is " .. G(gap)
+                    .. " more than all gold the counters saw come in (" .. G(Audit.V(snap, "acquired")) .. "). Gold the counters "
+                    .. "leave out reached them (trades or mail, if the game does not count those).")
+            end
         end
-    end
 
-    local other, acq = Audit.Other(snap), Audit.V(snap, "acquired")
-    if other ~= nil then
-        out.checked = out.checked + 1
-        local share = acq > 0 and other / acq or 0
-        if other >= Setting("auditOtherGold", 250) * GOLD and share * 100 >= Setting("auditOtherShare", 50) then
-            add("other", 2, "Income from other sources", G(other) .. " of " .. G(acq) .. " acquired (" .. math.floor(share * 100 + 0.5)
-                .. "%) came from neither loot, quests, vendors nor auctions: trades, mail and the like.")
+        local other, acq = Audit.Other(snap), Audit.V(snap, "acquired")
+        if other ~= nil then
+            out.checked = out.checked + 1
+            local share = acq > 0 and other / acq or 0
+            if other >= Setting("auditOtherGold", 250) * GOLD and share * 100 >= Setting("auditOtherShare", 50) then
+                add("other", 2, "Income from other sources", G(other) .. " of " .. G(acq) .. " acquired (" .. math.floor(share * 100 + 0.5)
+                    .. "%) came from neither loot, quests, vendors nor auctions: trades, mail and the like.")
+            end
         end
-    end
 
-    if #(c.snaps or {}) >= 2 then
-        out.checked = out.checked + 1
-        local jumps = Jumps(c, Setting("auditJumpGold", 100) * GOLD)
-        for _, j in ipairs(jumps) do
-            add("jump:" .. j.to.t, 3, "Sudden gold", G(j.amount) .. " that loot, quests, vendors and auctions do not explain, between "
-                .. date("%b %d", j.from.t) .. " and " .. date("%b %d", j.to.t) .. string.format(" (%.1f days)", j.days) .. ".")
+        -- Compares only looks you took: with fewer than two of those it is
+        -- unchecked (never a clean "No flags" from their own figures), unless
+        -- there is only one look at all.
+        local own = 0
+        for _, s in ipairs(c.snaps or {}) do if s.src ~= "shared" then own = own + 1 end end
+        if own >= 2 then
+            out.checked = out.checked + 1
+            local jumps = Jumps(c, Setting("auditJumpGold", 100) * GOLD)
+            for _, j in ipairs(jumps) do
+                add("jump:" .. j.to.t, 3, "Sudden gold", G(j.amount) .. " that loot, quests, vendors and auctions do not explain, between "
+                    .. date("%b %d", j.from.t) .. " and " .. date("%b %d", j.to.t) .. string.format(" (%.1f days)", j.days) .. ".")
+            end
+        elseif #(c.snaps or {}) < 2 then
+            out.rules = out.rules - 1   -- needs two looks: not counted as unchecked
         end
-    else
-        out.rules = out.rules - 1   -- needs two looks: not counted as unchecked
-    end
-
-    local level = snap.level or c.level
-    local peak = Audit.V(snap, "peak")
-    if peak ~= nil and level then
-        out.checked = out.checked + 1
-        local ceiling = Audit.LevelCeiling(level)
-        if ceiling and peak >= ceiling and db().auditLevelRule ~= false then
-            add("level", 1, "Rich for the level", "Most gold ever owned " .. G(peak) .. " at level " .. level
-                .. " (the guide for this level is " .. G(ceiling) .. "). Auction players and alts fed by a main get here too.")
+        for _, j in ipairs(Jumps(c, Setting("auditJumpGold", 100) * GOLD, true)) do
+            add("sharedjump:" .. j.to.t, 0, "Sudden gold in their shared figures", "Their shared figures show " .. G(j.amount)
+                .. " that loot, quests, vendors and auctions do not explain, between " .. date("%b %d", j.from.t) .. " and "
+                .. date("%b %d", j.to.t) .. string.format(" (%.1f days)", j.days) .. ". Not checked: their word, until two inspects.")
         end
-    end
 
-    local a = Audit.Assess(snap)
-    if peak ~= nil and a.key ~= "unknown" then
-        out.checked = out.checked + 1
-        -- Activity in one area at most: a level-20 with quests and kills is just playing.
-        if peak >= 100 * GOLD and (a.key == "limited" or (a.key == "some" and a.positive <= 1)) then
-            add("thin", 1, "Gold without much play", "Most gold ever owned " .. G(peak) .. " with " .. a.title:lower()
-                .. " (" .. a.coverage .. "). Bank alts look like this too.")
+        local level = snap.level or c.level
+        local peak = Audit.V(snap, "peak")
+        if peak ~= nil and level then
+            out.checked = out.checked + 1
+            local ceiling = Audit.LevelCeiling(level)
+            if ceiling and peak >= ceiling and db().auditLevelRule ~= false then
+                add("level", 1, "Rich for the level", "Most gold ever owned " .. G(peak) .. " at level " .. level
+                    .. " (the guide for this level is " .. G(ceiling) .. "). Auction players and alts fed by a main get here too.")
+            end
+        end
+
+        local a = Audit.Assess(snap)
+        if peak ~= nil and a.key ~= "unknown" then
+            out.checked = out.checked + 1
+            -- Activity in one area at most: a level-20 with quests and kills is just playing.
+            if peak >= 100 * GOLD and (a.key == "limited" or (a.key == "some" and a.positive <= 1)) then
+                add("thin", 1, "Gold without much play", "Most gold ever owned " .. G(peak) .. " with " .. a.title:lower()
+                    .. " (" .. a.coverage .. "). Bank alts look like this too.")
+            end
         end
     end
 
     -- Checked only where both kinds of look exist: not counted among the rules.
-    for _, x in ipairs(Audit.Contradictions(c)) do
-        local f = Audit.BY_KEY[x.key]
-        local fmt = function(n) return f[4] and G(n) or Audit.Count(n) end
-        add("claim:" .. x.shared.t, 3, "Shared figures the server contradicts", f[3] .. ": their addon shared " .. fmt(x.sv)
-            .. " on " .. date("%b %d", x.shared.t) .. ", the server showed " .. fmt(x.iv) .. " on " .. date("%b %d", x.inspect.t)
-            .. ". This counter only goes up, so the shared figure was not the game's.")
+    local otherBuild = {}
+    for _, x in ipairs(contradictions) do
+        if x.otherBuild then otherBuild[x.shared] = otherBuild[x.shared] or x end
+    end
+    for _, x in ipairs(contradictions) do
+        -- Across two game versions: said with the unchecked note below, never a flag.
+        if not x.otherBuild then
+            local f = Audit.BY_KEY[x.key]
+            local fmt = function(n) return f[4] and G(n) or Audit.Count(n) end
+            add("claim:" .. x.shared.t, 3, "Shared figures the server contradicts", f[3] .. ": their addon shared " .. fmt(x.sv)
+                .. " on " .. date("%b %d", x.shared.t) .. ", the server showed " .. fmt(x.iv) .. " on " .. date("%b %d", x.inspect.t)
+                .. ". This counter only goes up, so the shared figure was not the game's.")
+        end
+    end
+    -- A shared look of a build nothing here knows: said, never silently used.
+    for _, s in ipairs(c and c.snaps or {}) do
+        if s.src == "shared" and not Audit.KnownBuild(c, s) then
+            local x = otherBuild[s]
+            local f = x and Audit.BY_KEY[x.key]
+            local also = f and (" " .. f[3] .. " differs from what the server showed on " .. date("%b %d", x.inspect.t)
+                .. "; a counter reset may sit between two game versions.") or ""
+            add("unchecked:" .. s.t, 0, "Shared figures not checked", "Their addon shared figures on " .. date("%b %d", s.t)
+                .. " that could not be checked (different game version), so the flags do not use them." .. also
+                .. " They stay their word, in History.")
+        end
     end
 
     table.sort(out.list, function(x, y) return x.weight > y.weight end)
@@ -674,7 +782,7 @@ end
 function Audit.Rows()
     local out = {}
     for full, c in pairs(Store().chars) do
-        local snap = Audit.Latest(c)
+        local snap = Audit.Current(c) or Audit.Latest(c)
         if snap then
             local member, m = Audit.IsMember(full)
             out[#out + 1] = { full = full, c = c, snap = snap, flags = Audit.FlagsOf(full), member = member, m = m }
@@ -854,6 +962,9 @@ Audit.OnReady = OnReady
 local inspectHooked = false
 local function HookInspect()
     if inspectHooked or not InspectFrame or S.Call(InCombatLockdown) then return end
+    -- No statistics on this client (Classic Era): no button that does nothing,
+    -- no request on Inspect.
+    if not Audit.Supported() then return end
     inspectHooked = true
     InspectFrame:HookScript("OnShow", function(self)
         if db().auditOnInspect and self.unit then ns.SafeCall(Audit.Request, self.unit, "inspect") end
@@ -898,7 +1009,7 @@ function Audit.ParseShared(payload)
     local t = tonumber(parts[1])
     if not t or t > now + 300 or t < now - 30 * 86400 then t = now end
     local level = tonumber(parts[3])
-    local snap = { t = math.floor(t), build = (parts[2] or "?"):sub(1, 40), src = "shared", v = {}, d = {}, miss = {}, n = 0,
+    local snap = { t = math.floor(t), build = ns.GuildSync and ns.GuildSync.Plain(parts[2] or "?", 40) or "?", src = "shared", v = {}, d = {}, miss = {}, n = 0,
         level = level and level >= 1 and level <= 100 and math.floor(level) or nil }
     for i = 4, #parts do
         local key, value = parts[i]:match("^(%a+)=(%d+)$")

@@ -40,6 +40,10 @@ local function everyPlace(ns, label)
     local Nav = ns.Nav
     check(Nav.Go("home"), label .. ": Home")
     for _, page in ipairs(Nav.PAGES) do
+      -- A new page module (Loot) is missing on a /reload: it opens nothing.
+      if page.optional and not ns[page.module] then
+        check(not Nav.Go(page.key), label .. ": optional page " .. page.key .. " opens nothing")
+      else
         check(Nav.Go(page.key), label .. ": page " .. page.key)
         for _, tab in ipairs(page.tabs) do
             check(Nav.Go(page.key, tab.key), label .. ": " .. page.key .. "/" .. tab.key)
@@ -48,6 +52,7 @@ local function everyPlace(ns, label)
             end
         end
         for _, v in ipairs(page.views or {}) do check(Nav.Go(page.key, nil, v), label .. ": " .. page.key .. "#" .. v) end
+      end
     end
     for _, s in ipairs(ns.Cmd.SECTIONS) do ns.Options.OpenSection(s.key) end
     Nav.OpenGoTo("fish")

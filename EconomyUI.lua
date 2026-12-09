@@ -12,6 +12,8 @@ local FormatMoney = Economy.FormatMoney
 
 local UI = {}
 ns.EconomyUI = UI
+-- Reads the log only through Economy.Count / Entry (packed entries: store v3).
+UI.READS = { economy = 3 }
 
 local PAD = 12
 local RANGES = { { 1, "Today" }, { 7, "7 days" }, { 30, "30 days" }, { 0, "All" } }
@@ -41,16 +43,62 @@ end
 local function Today(t) return date("%Y-%m-%d", t) end
 
 -- Every log entry in scope and range, newest first, with its character.
+-- Each character's log is already in time order (appended as it happens), so
+-- the logs are merged from their newest ends: no sort over thousands of
+-- entries. A log stops at its first entry older than the range (a merged
+-- loot entry's t2 is before the next entry's time).
 local function Entries(filter)
     local out = {}
     local since = RangeStart()
+    local logs = {}
     for key, c in pairs(Economy.Scope(state.scope)) do
-        for _, e in ipairs(c.log or {}) do
-            if (not since or (e.t2 or e.t) >= since) and (not filter or filter(e)) then out[#out + 1] = { e = e, char = key } end
+        local n = Economy.Count(c)
+        if n > 0 then logs[#logs + 1] = { c = c, i = n, char = key } end
+    end
+    -- Few characters: a fixed order for entries of the same second.
+    table.sort(logs, function(a, b) return tostring(a.char) < tostring(b.char) end)
+    -- A log's newest entry not yet taken, in range (nil when none is left).
+    -- Packed entries are decoded here: each once (the head is kept until taken).
+    local function Head(l)
+        if l.at == l.i then return l.head end
+        while l.i >= 1 do
+            local e = Economy.Entry(l.c, l.i)
+            ns.Data.Step()
+            if type(e) == "table" and type(e.t) == "number" then
+                if since and (e.t2 or e.t) < since then l.i = 0 return nil end
+                l.at, l.head = l.i, e
+                return e
+            end
+            l.i = l.i - 1
+        end
+        return nil
+    end
+    while true do
+        local best, bestE
+        for _, l in ipairs(logs) do
+            local e = Head(l)
+            if e and (not bestE or e.t > bestE.t) then best, bestE = l, e end
+        end
+        if not best then break end
+        best.i = best.i - 1
+        if not filter or filter(bestE) then out[#out + 1] = { e = bestE, char = best.char } end
+    end
+    return out
+end
+
+-- True when a log in scope is at its cap and the range reaches past its
+-- oldest kept entry: older entries of the range were dropped from the log
+-- (the day totals keep them).
+local function Capped()
+    local since = RangeStart()
+    for _, c in pairs(Economy.Scope(state.scope)) do
+        local n = Economy.Count(c)
+        local first = n > 0 and Economy.Entry(c, 1) or nil
+        if n >= (Economy.MAX_LOG or math.huge) and type(first) == "table" and (not since or (first.t or 0) > since) then
+            return true
         end
     end
-    table.sort(out, function(a, b) return a.e.t > b.e.t end)
-    return out
+    return false
 end
 
 -- A tab's own filters, for Data.List (the data itself is the "economy" source).
@@ -75,12 +123,7 @@ local function ItemsText(list, max)
     return table.concat(parts, ", ")
 end
 
-local function Paint(b, on)
-    b.borderColor = on and COLORS.accent or nil
-    local col = on and COLORS.accent or COLORS.border
-    b:SetBorderColor(col[1], col[2], col[3], 1)
-    b.label:SetTextColor(on and 1 or 0.45, on and 1 or 0.45, on and 1 or 0.45)
-end
+local Paint = Style.PaintToggle
 
 local function CharShort(key)
     return state.scope == "all" and (HEX.muted .. tostring(key):match("^([^-]+)") .. "|r  ") or ""
@@ -162,7 +205,8 @@ local function BuildOverview(parent)
         t.sub:SetPoint("BOTTOMLEFT", 10, 6)
         t.sub:SetPoint("RIGHT", -8, 0)
         t:EnableMouse(true)
-        t:SetScript("OnEnter", function(self) if self.tip then ns.Tooltip.Text(self, self.tip) end end)
+        -- Built when shown, inside ns.WithCoins: the amounts show the coin icons.
+        t:SetScript("OnEnter", function(self) if self.tip then ns.WithCoins(self.tip, self) end end)
         t:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
         v.tiles[i] = t
     end
@@ -277,12 +321,16 @@ local function BuildOverview(parent)
         self.cross:SetPoint("BOTTOM", self, "BOTTOMLEFT", self.X(best), 0)
         self.cross:Show()
         local p, prev = series[best], series[best - 1]
-        local lines = { p[1], "Gold: " .. FormatMoney(p[2]) }
-        if prev then lines[#lines + 1] = "Change: " .. FormatMoney(p[2] - prev[2], true) end
-        if p[3] then
-            lines[#lines + 1] = "in " .. FormatMoney(p[3].inc) .. "   out " .. FormatMoney(p[3].exp)
-            for k, val in pairs(p[3].by) do lines[#lines + 1] = (KIND_LABEL[k] or k) .. "  " .. FormatMoney(val, true) end
-        end
+        -- The hover readout in coins, as every price tooltip.
+        local lines = ns.WithCoins(function()
+            local l = { p[1], "Gold: " .. FormatMoney(p[2]) }
+            if prev then l[#l + 1] = "Change: " .. FormatMoney(p[2] - prev[2], true) end
+            if p[3] then
+                l[#l + 1] = "in " .. FormatMoney(p[3].inc) .. "   out " .. FormatMoney(p[3].exp)
+                for k, val in pairs(p[3].by) do l[#l + 1] = (KIND_LABEL[k] or k) .. "  " .. FormatMoney(val, true) end
+            end
+            return l
+        end)
         ns.Tooltip.Text(self, lines)
     end)
     plot:SetScript("OnSizeChanged", function() if v:IsShown() then v:Refresh() end end)
@@ -319,10 +367,16 @@ local function BuildOverview(parent)
             local _
             sNet, sHour, _, sMoved = Economy.Session()
         end
-        local sessionTip = { "This session", "Gold gained or spent since you logged in, without gold moved between your own characters." }
-        if sMoved and sMoved ~= 0 then sessionTip[#sessionTip + 1] = "Moved to / from your characters: " .. FormatMoney(sMoved, true) end
-        local charTip = { "Gold by character" }
-        for _, row in ipairs(chars) do charTip[#charTip + 1] = row[1] .. "  " .. FormatMoney(row[2]) end
+        local function sessionTip(owner)
+            local l = { "This session", "Gold gained or spent since you logged in, without gold moved between your own characters." }
+            if sMoved and sMoved ~= 0 then l[#l + 1] = "Moved to / from your characters: " .. FormatMoney(sMoved, true) end
+            ns.Tooltip.Text(owner, l)
+        end
+        local function charTip(owner)
+            local l = { "Gold by character" }
+            for _, row in ipairs(chars) do l[#l + 1] = row[1] .. "  " .. FormatMoney(row[2]) end
+            ns.Tooltip.Text(owner, l)
+        end
         local data = {
             { "Gold now", FormatMoney(money), state.scope == "all" and (#chars .. " characters") or state.scope, charTip },
             { "Today", FormatMoney(tInc - tExp, true), "in " .. FormatMoney(tInc) .. "  out " .. FormatMoney(tExp) },
@@ -435,17 +489,24 @@ local function BuildTransactions(parent)
         local data = ns.Data.List(self.list, {
             name = "economy:transactions", sources = { "economy" }, key = ViewKey(HiddenKey()),
             row = EntryRow, empty = "No transactions in this range (or all kinds are hidden).",
+            -- Decoding every packed entry in the click was a 60-80 ms frame on a full log.
+            soon = true,
             build = function(add)
                 local net = 0
                 for _, item in ipairs(Entries(function(e) return not state.hidden[e.kind] end)) do
                     add(item)
                     if item.e.kind ~= "transfer" or state.scope ~= "all" then net = net + item.e.amount end
                 end
-                return { net = net }
+                return { net = net, capped = Capped() }
             end,
         })
+        if data.net == nil then
+            self.card.title:SetText("Transactions  " .. HEX.muted .. "…  ·  " .. ScopeLabel() .. "  ·  " .. RangeLabel() .. "|r")
+            return
+        end
         self.card.title:SetText("Transactions  " .. HEX.muted .. #data.rows .. "  ·  " .. ScopeLabel() .. "  ·  " .. RangeLabel() .. "|r  "
-            .. FormatMoney(data.net, true))
+            .. FormatMoney(data.net, true)
+            .. (data.capped and (HEX.muted .. "  ·  newest " .. Economy.MAX_LOG .. " per character (Overview has the full totals)|r") or ""))
     end
     return v
 end
@@ -479,7 +540,7 @@ local function BuildTrades(parent)
     function v:Refresh()
         local data = ns.Data.List(self.list, {
             name = "economy:trades", sources = { "economy" }, key = ViewKey(),
-            row = TradeRow, empty = "No trades in this range.",
+            row = TradeRow, empty = "No trades in this range.", soon = true,
             build = function(add)
                 local partners, n = {}, 0
                 for _, item in ipairs(Entries(function(e) return e.kind == "trade" or e.kind == "transfer" end)) do
@@ -490,6 +551,10 @@ local function BuildTrades(parent)
                 return { partners = n }
             end,
         })
+        if data.partners == nil then
+            self.card.title:SetText("Trades  " .. HEX.muted .. "…  ·  " .. ScopeLabel() .. "  ·  " .. RangeLabel() .. "|r")
+            return
+        end
         self.card.title:SetText("Trades  " .. HEX.muted .. #data.rows .. " with " .. data.partners .. " players  ·  " .. ScopeLabel() .. "  ·  " .. RangeLabel() .. "|r")
     end
     return v
@@ -548,7 +613,12 @@ local function Build()
     local body = CreateFrame("Frame", nil, frame)
     body:SetPoint("TOPLEFT", PAD, -80)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
-    for _, def in ipairs(VIEWS) do views[def.key] = def.build(body) end
+    -- Built after login a view at a time (Data.Step pauses only between views in
+    -- the prebuild job; the window's Show runs the rest first if it opens meanwhile).
+    for _, def in ipairs(VIEWS) do
+        ns.Data.Step(ns.Data.VIEW_MS)
+        views[def.key] = def.build(body)
+    end
     frame.footer = Style.Text(frame, "GameFontDisableSmall")
     frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     frame.footer:SetPoint("RIGHT", -PAD, 0)

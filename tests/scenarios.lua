@@ -12,7 +12,16 @@ local function boot(iface, opts)
     if opts.db then TALODDB = opts.db end
     MOCK.units.player = { exists = true, guid = "Player-1-0001", name = "Tester", level = opts.playerLevel or 20,
         faction = "Alliance" }
-    local ns = MOCK.LoadAddon(ADDON_DIR, ADDON_FILES, ADDON_NAME)
+    -- opts.without = { "File.lua", ... }: a /reload before the restart that
+    -- loads new files (the game does not see them yet).
+    local files = ADDON_FILES
+    if opts.without then
+        local skip = {}
+        for _, f in ipairs(opts.without) do skip[f] = true end
+        files = {}
+        for _, f in ipairs(ADDON_FILES) do if not skip[f] then files[#files + 1] = f end end
+    end
+    local ns = MOCK.LoadAddon(ADDON_DIR, files, ADDON_NAME)
     MOCK.FireEvent("ADDON_LOADED", ADDON_NAME)
     MOCK.Tick(0.3)
     return ns
@@ -66,7 +75,7 @@ scenarios.era_boot = function()
     for k, v in pairs(_G) do
         if type(k) == "string" and k:find("^SLASH_") then check(v ~= "/pvp", "never registers /pvp (" .. k .. ")") end
     end
-    check(printed("Enemies nearby"), "welcome printed")
+    check(printed("show in the |cffffffffOverview"), "welcome printed")
     check(printed("distance max"), "nameplate distance hint printed (cvar 20)")
     check(TALODPanel:IsShown(), "panel shown")
     check(TALODPanel.empty:IsShown(), "empty text shown")
@@ -186,7 +195,7 @@ scenarios.target_readout_and_flag_safety = function()
     local compact = ns.Plates.TargetText(true)
     check(compact:find("Charge") and not compact:find("Hamstring"), "compact readout lists only spells in range: " .. compact)
     check(TALODTargetReadout and TALODTargetReadout:IsShown(), "readout above the target plate")
-    check(TALODPanel.footer:GetText():find("Target:"), "panel footer")
+    check(TALODPanel.footer:GetText():find("Target|r ", 1, true) and TALODPanel.footer:GetText():find("10–15 yd", 1, true), "panel footer")
 
     -- Unflagged, an attackable enemy target: attacking would flag you.
     check(printed("Attacking Shadowfang will flag you"), "attack-flag warning")
@@ -942,6 +951,9 @@ end
 -- kept; Auctionator as a fallback; the planner prefers them to Wowhead's
 -- average (vendor prices still win).
 scenarios.auction_prices = function()
+    -- Midday of a fixed day: "30 min ago" and Auctionator's "today" must
+    -- fall on the same day whatever the real clock says.
+    MOCK.now = os.time({ year = 2026, month = 6, day = 15, hour = 12, min = 0, sec = 0 })
     local ns = boot(11509)
     local Pr, P = ns.Prices, ns.Professions
     -- Legacy page: Light Hide 3 x 30c each and 1 x 35c, Light Leather 5 for 100c.
@@ -1287,7 +1299,7 @@ scenarios.ah_helper = function()
     local lines = {}
     local tip = { AddDoubleLine = function(_, l, r) lines[#lines + 1] = l .. " " .. r end, AddLine = function() end, Show = function() end }
     ns.Tooltip.ItemLines(tip, 4289)
-    check(lines[1] and lines[1]:find("80c each"), "tooltip: " .. tostring(lines[1]))
+    check(lines[1] and lines[1]:find("80|T[^|]*CopperIcon[^|]*|t each"), "tooltip (coin icons): " .. tostring(lines[1]))
     -- One auction of 5 at 80c each (400c): 1c under the stack, 399c for 5.
     check(math.abs(ns.Market.PostPrice(4289) - 79.8) < 1e-9, "post 1c under the stack: " .. ns.Market.PostPrice(4289))
 
@@ -1854,7 +1866,7 @@ scenarios.panel_details = function()
     -- Dead.
     MOCK.units.nameplate1.dead = true
     MOCK.Tick(0.3)
-    check(det.hpText:GetText():find("dead"), "dead text")
+    check(det.hpText:GetText():find("Dead", 1, true), "dead text: Dead, got " .. tostring(det.hpText:GetText()))
     MOCK.units.nameplate1.dead = false
 
     -- Setting off: one line.
@@ -2648,14 +2660,187 @@ scenarios.data_integrity = function()
             if ranks[i].max <= ranks[i - 1].max then Bad(name .. " ranks out of order") end
         end
     end
+    -- LootData.lua (tools/gen_loot.py): every boss has an instance, every drop is an item, chances
+    -- in 0..100 (or unknown), quest rewards exist, display ids are numbers.
+    local L = ns.LOOT_DATA
+    check(type(L) == "table" and L.v and L.inst and L.cre and L.item and L.quest, "LootData loaded")
+    local function line(tbl, id)
+        local b = tbl[math.floor(id / 256)]
+        return b and b:match("\n" .. id .. "\t([^\n]*)")
+    end
+    for iid, list in pairs(L.boss) do
+        if not L.inst[iid] then Bad("bosses of unknown instance " .. iid) end
+        for entry in list:gmatch("[^,]+") do
+            local cid = tonumber(entry:match("^r?(%d+)$"))
+            if cid then
+                local row = line(L.cre, cid)
+                if not row then Bad("boss " .. cid .. " has no creature row")
+                elseif not row:find("\ti" .. iid .. "\t", 1, true) then Bad("boss " .. cid .. " not in instance " .. iid) end
+            elseif not entry:match("^e%d+=.+$") then
+                Bad("boss entry " .. entry)
+            end
+        end
+    end
+    for _, bucket in pairs(L.cre) do
+        for cid, rest in bucket:gmatch("\n(%d+)\t([^\n]*)") do
+            local name, lvl, display, rank, where, drops = rest:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)")
+            if not name or name == "" then Bad("creature " .. cid .. " row") end
+            if display and display ~= "" and not tonumber(display) then Bad("creature " .. cid .. " display " .. display) end
+            if not tonumber(rank) then Bad("creature " .. cid .. " rank") end
+            local wk, wid = (where or ""):match("^(%a)(%d+)$")
+            if wk == "i" and not L.inst[tonumber(wid)] then Bad("creature " .. cid .. " in unknown instance " .. wid) end
+            if wk == "z" and not L.zone[tonumber(wid)] then Bad("creature " .. cid .. " in unknown zone " .. wid) end
+            if not wk and where ~= "" then Bad("creature " .. cid .. " place " .. tostring(where)) end
+            -- "item:chance" or "item:chance:A|H" (one faction's loot); an item twice only once per side.
+            local sides = {}
+            for entry in (drops or ""):gmatch("[^,]+") do
+                local item, chance, side = entry:match("^(%d+):([%d%.]+)(.*)$")
+                local c = tonumber(chance)
+                if not item then Bad("creature " .. cid .. " drop " .. entry)
+                else
+                    if not (c and c > 0 and c <= 100) then Bad("creature " .. cid .. " item " .. item .. " chance " .. chance) end
+                    if side ~= "" and side ~= ":A" and side ~= ":H" then Bad("creature " .. cid .. " item " .. item .. " side " .. side) end
+                    local key = item .. side
+                    if sides[key] or (side == "" and (sides[item .. ":A"] or sides[item .. ":H"]))
+                        or (side ~= "" and sides[item]) then Bad("creature " .. cid .. " item " .. item .. " listed twice") end
+                    sides[key] = true
+                    if not line(L.item, tonumber(item)) then Bad("drop " .. item .. " of " .. cid .. " is no item") end
+                end
+            end
+        end
+    end
+    -- Random world drops: ",item:lo-hi[:A|H]," with a sane band.
+    check(type(L.world) == "string" and L.world:sub(1, 1) == ",", "world drops listed")
+    for item, lo, hi, side in (L.world or ""):gmatch("(%d+):(%d+)%-(%d+)(:?%a?),") do
+        lo, hi = tonumber(lo), tonumber(hi)
+        if not (lo >= 1 and hi <= 63 and lo <= hi) then Bad("world drop " .. item .. " band " .. lo .. "-" .. hi) end
+        if side ~= "" and side ~= ":A" and side ~= ":H" then Bad("world drop " .. item .. " side " .. side) end
+    end
+    -- Sources: every "v<cid>" vendor has a creature row standing in a zone.
+    for _, bucket in pairs(L.item) do
+        for iid, rest in bucket:gmatch("\n(%d+)\t([^\n]*)") do
+            for cid in (rest:match("\t([^\t]*)$") or ""):gmatch("v(%d+)") do
+                local row = line(L.cre, tonumber(cid))
+                if not (row and row:find("\tz%d+\t")) then Bad("item " .. iid .. " vendor " .. cid .. " has no place") end
+            end
+        end
+    end
+    for _, bucket in pairs(L.quest) do
+        for qid, rest in bucket:gmatch("\n(%d+)\t([^\n]*)") do
+            local f = {}
+            for part in (rest .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = part end
+            if #f ~= 10 then Bad("quest " .. qid .. " has " .. #f .. " fields") end
+            for item in ((f[7] or "") .. "," .. (f[8] or "")):gmatch("%d+") do
+                if not line(L.item, tonumber(item)) then Bad("quest " .. qid .. " reward " .. item .. " is no item") end
+            end
+            for k, n in (f[6] or ""):gmatch("(%a)(%d+)") do
+                if k == "i" and not L.inst[tonumber(n)] then Bad("quest " .. qid .. " in unknown instance " .. n) end
+            end
+        end
+    end
+    for word, iid in pairs(L.short) do
+        if not L.inst[iid] then Bad("short name " .. word .. " -> " .. iid) end
+    end
+    for zid in pairs(L.zone) do
+        if L.inst[zid] then Bad("zone id " .. zid .. " is also an instance id") end
+    end
     check(#bad == 0, "data problems: " .. table.concat(bad, "; "))
+end
+
+-- Frame tests that repeat a measurement: runs[k] = the frame costs (ms) of
+-- run k, in frame order; run 1 is the first on a fresh load (nothing warmed:
+-- first-time costs land there). Three ways to hold the frame rule, all asserted:
+--  * the first run's worst frame (a cost paid once is never hidden);
+--  * the median of the runs' worst frames (a slow frame that lands on a
+--    different frame each run still counts);
+--  * each frame at its cheapest over the runs (steady under load: a busy
+--    machine slows a run here and there, never the same frame in each).
+-- Returns { first, median, held }. frameHeld(runs): the last of these, for
+-- "run again while it is over".
+local FRAME_LIMIT = 4.07
+-- A background slice (Data.lua's driver, one OnUpdate) is held to its budget
+-- (2 ms) and a little past it (the step it ends on; a step announces a long
+-- stretch, such as a window's view, with Data.Step's expect): a slice that also
+-- pays for something else every frame shows here before the frame rule does. A
+-- test whose jobs keep a smaller share of a frame holds them to that instead.
+local SLICE_LIMIT = 3
+local watched = setmetatable({}, { __mode = "k" })
+-- The worst background slice from now on: w.worst (reset it with w.worst = 0).
+local function sliceWatch(ns)
+    local function up(fn, name)
+        local i = 1
+        while type(fn) == "function" do
+            local n, v = debug.getupvalue(fn, i)
+            if not n then return nil end
+            if n == name then return v end
+            i = i + 1
+        end
+    end
+    local driver = up(up(ns.Data.Background, "Queue"), "driver")
+    if not driver then error("frame tests: Data's driver not found") end
+    if watched[driver] then return watched[driver] end
+    local w = { worst = 0 }
+    watched[driver] = w
+    local run = driver:GetScript("OnUpdate")
+    local clock = TALOD_CPU_MS or function() return os.clock() * 1000 end
+    -- w.gap (optional): a function giving the string-table rehash time measured
+    -- so far (the login test); what it measured inside a slice is not the slice's own work.
+    driver:SetScript("OnUpdate", function(...)
+        local g0 = w.gap and w.gap() or 0
+        local t = clock()
+        run(...)
+        local d = clock() - t - ((w.gap and w.gap() or 0) - g0)
+        if d > w.worst then w.worst = d end
+    end)
+    return w
+end
+local function frameHeld(runs)
+    local floor, held = {}, 0
+    for _, costs in ipairs(runs) do
+        for i, c in ipairs(costs) do floor[i] = math.min(floor[i] or math.huge, c) end
+    end
+    for _, c in ipairs(floor) do held = math.max(held, c) end
+    return held, floor
+end
+local function frameRule(label, runs, limit, slices, sliceLimit)
+    limit, sliceLimit = limit or FRAME_LIMIT, sliceLimit or SLICE_LIMIT
+    local worsts = {}
+    for k, costs in ipairs(runs) do
+        local w = 0
+        for _, c in ipairs(costs) do w = math.max(w, c) end
+        worsts[k] = w
+    end
+    local first = worsts[1] or 0
+    local sorted = {}
+    for k, w in ipairs(worsts) do sorted[k] = w end
+    table.sort(sorted)
+    local median = sorted[math.floor((#sorted + 1) / 2)] or 0
+    local held = frameHeld(runs)
+    print(string.format("%s: %d runs, first run (fresh load) worst %.2f ms, worst frame median %.2f ms, each frame at its cheapest %.2f ms",
+        label, #runs, first, median, held))
+    check(first <= limit, string.format("%s: the first run's worst frame %.2f ms (limit %.2f)", label, first, limit))
+    check(median <= limit, string.format("%s: the median of the runs' worst frames %.2f ms (limit %.2f)", label, median, limit))
+    check(held <= limit, string.format("%s: each frame at its cheapest %.2f ms (limit %.2f)", label, held, limit))
+    -- slices (optional): each run's worst background slice; their median is held to SLICE_LIMIT.
+    local sliceMedian
+    if slices and #slices > 0 then
+        local s = {}
+        for k, v in ipairs(slices) do s[k] = v end
+        table.sort(s)
+        sliceMedian = s[math.floor((#s + 1) / 2)]
+        print(string.format("%s: worst background slice median %.2f ms", label, sliceMedian))
+        check(sliceMedian <= sliceLimit, string.format("%s: the median of the runs' worst background slices %.2f ms (limit %.2f)",
+            label, sliceMedian, sliceLimit))
+    end
+    return { first = first, median = median, held = held, slice = sliceMedian }
 end
 
 -- More scenarios live in tests/scenarios_<area>.lua (run.py finds them):
 -- each file is a chunk called with (scenarios, T), T holding the helpers.
 local T = { check = check, boot = boot, slash = slash, printed = printed, plateAdd = plateAdd,
     plateRemove = plateRemove, setTarget = setTarget, alertText = alertText, resetOutput = resetOutput,
-    fishingSetup = fishingSetup, castStart = castStart, castStop = castStop, catch = catch }
+    fishingSetup = fishingSetup, castStart = castStart, castStop = castStop, catch = catch,
+    frameRule = frameRule, frameHeld = frameHeld, sliceWatch = sliceWatch, FRAME_LIMIT = FRAME_LIMIT }
 for _, path in ipairs(EXTRA_SCENARIO_FILES or {}) do
     local chunk = assert(loadfile(path))
     chunk(scenarios, T)

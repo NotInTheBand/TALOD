@@ -83,6 +83,9 @@ scenarios.perf_seal_in_background = function()
             by = "Tester-Mockrealm", level = 10 + i % 50, classFile = "MAGE" }
     end
     local ns = boot(11509, { db = { guild = { guilds = { ["Brave Souls-Mockrealm"] = { recruits = recruits, members = {}, log = {}, events = {} } } } } })
+    -- The roster read the load asked for (a background job) ends before you join the
+    -- guild below: it would pack the settled recruits at once, as a first read of the guild does.
+    MOCK.RosterSettle()
     MOCK.SetGuild()
     local St = ns.Store
     local sealGet

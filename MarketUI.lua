@@ -1,6 +1,6 @@
 -- TALOD - the Auction House page (Trade > Auction House), ordered the way a
 -- visit goes: Today (what needs you), Buy (Deals | Bids), Sell (your bags),
--- My auctions (Auctions | By item) and Prices (every item you have seen, with
+-- Sell junk (Sold | Always sell | Never sell), My auctions (Auctions | By item) and Prices (every item you have seen, with
 -- the price graph, and for an item with a full look its ladder, own-it-all
 -- and reset plans). Numbers come from Market.lua and AuctionDesk.lua; Today,
 -- My auctions and the control plan are built in AuctionDeskUI.lua, which
@@ -18,21 +18,23 @@ ns.MarketUI = UI
 local PAD = 12
 -- view: the shown view (today, deals, bids, sell, mine, sellthrough, prices);
 -- the tab follows from it. buyView / mineView: each tab's last view.
-local state = { view = "today", search = "", selected = nil, buyView = "deals", mineView = "mine",
+local state = { view = "today", search = "", selected = nil, buyView = "deals", mineView = "mine", junkView = "junksold",
     mineFilter = "all", priceFilter = "all" }
 local frame
 local views = {}
 
 local TABS = {
     { key = "today", label = "Today" }, { key = "buy", label = "Buy" }, { key = "sell", label = "Sell" },
-    { key = "mine", label = "My auctions" }, { key = "prices", label = "Prices" },
+    { key = "junk", label = "Sell junk" }, { key = "mine", label = "My auctions" }, { key = "prices", label = "Prices" },
 }
 local TAB_VIEWS = {
     buy = { { key = "deals", label = "Deals" }, { key = "bids", label = "Bids" } },
     mine = { { key = "mine", label = "Auctions" }, { key = "sellthrough", label = "By item" } },
+    junk = { { key = "junksold", label = "Sold" }, { key = "junkalways", label = "Always sell" },
+        { key = "junknever", label = "Never sell" } },
 }
 local VIEW_TAB = { today = "today", deals = "buy", bids = "buy", sell = "sell", mine = "mine", sellthrough = "mine",
-    prices = "prices" }
+    prices = "prices", junksold = "junk", junkalways = "junk", junknever = "junk" }
 UI.TABS, UI.TAB_VIEWS, UI.VIEW_TAB = TABS, TAB_VIEWS, VIEW_TAB
 
 local function db() return ns.DB() end
@@ -42,38 +44,11 @@ local function Money(c)
     return ns.Professions.Money(c)
 end
 
-local function Pct(x)
-    if not x then return HEX.dim .. "-|r" end
-    -- Half away from zero on both sides: floor(x - 0.5) put every drop a point too low.
-    local v = x >= 0 and math.floor(x * 100 + 0.5) or -math.floor(-x * 100 + 0.5)
-    if v == 0 then return HEX.muted .. "0%|r" end
-    return (v < 0 and HEX.good or HEX.bad) .. (v > 0 and "+" or "") .. v .. "%|r"
-end
-UI.Pct = Pct
-
--- Freshness color: today green, this week gold, older grey.
-local function AgeText(t)
-    if not t then return HEX.dim .. "?|r" end
-    local age = time() - t
-    local color = age < 86400 and HEX.good or (age < 7 * 86400 and HEX.gold or HEX.muted)
-    return color .. Prices.Age(t) .. "|r"
-end
-
--- A click on an item while the Auction House is open also searches it there
--- (one search per click, AHHelper.Lookup); quiet when the AH is closed.
-local function ShowOnAH(id)
-    if not ns.AHHelper or type(id) ~= "number" then return end
-    local ok, msg = ns.AHHelper.Lookup(id)
-    if not ok and msg then ns.Print(msg) end
-end
-UI.ShowOnAH = ShowOnAH
-
-local function Supply(n, a)
-    local parts = {}
-    if a and a > 0 then parts[#parts + 1] = a .. (a == 1 and " auction" or " auctions") end
-    if n and n > 0 then parts[#parts + 1] = n .. " units" end
-    return #parts > 0 and table.concat(parts, ", ") or "supply ?"
-end
+-- Percent with its tone, an age by freshness, supply text, and a click that
+-- also searches an open Auction House: one copy, in ProfessionsUI.lua.
+local Shared = ns.ProfessionsUI
+local Pct, AgeText, ShowOnAH, Supply = Shared.Pct, Shared.AgeText, Shared.ShowOnAH, Shared.Supply
+UI.Pct, UI.ShowOnAH = Pct, ShowOnAH
 
 local function Signed(c)
     if not c then return HEX.dim .. "-|r" end
@@ -143,13 +118,17 @@ local function DetailRows(id, extra)
             .. "  left out (up to " .. Money(s.highAll) .. ")|r" }
     end
     out[#out + 1] = { header = true, text = "Selling it" }
-    local post, _, atUsual, onlyMine, stack = Market.PostPrice(id)
+    local post, _, atUsual, onlyMine, stack, vendorPays = Market.PostPrice(id)
     out[#out + 1] = { label = "Post at", text = HEX.white .. Money(post) .. "|r"
         .. ((stack and stack > 1 and post) and (HEX.white .. " (" .. Money(post * stack) .. " for " .. stack .. ")|r") or "") .. HEX.muted
         .. (atUsual and "  each: the usual price (the lowest now is odd)"
             or onlyMine and "  each: your own price (only your auctions were listed at your last look)"
             or "  each: 1c under the cheapest auction (its whole stack) at your last look")
         .. ((s.t and time() - s.t > 3600) and ", look again first" or "") .. "|r" }
+    if vendorPays then
+        out[#out + 1] = { label = "", text = HEX.bad .. "Sell to a vendor: it pays " .. Money(vendorPays)
+            .. " each, the AH nets " .. Money(Market.Net(post)) .. " at that price.|r" }
+    end
     local fair = Market.FairPrice(id)
     out[#out + 1] = { label = "AH nets", text = Money(Market.Net(fair)) .. HEX.muted .. "  each after the " .. math.floor(Market.CUT * 100) .. "% cut"
         .. (atUsual and ", at the usual price" or "") .. "|r" }
@@ -240,28 +219,79 @@ end
 -- A full scan leaves thousands of items: the sorted list is kept until a
 -- price or the search changes (a minute at most, for the ages),
 -- and only the rows on screen are formatted. Also built ahead (warm-up).
-local function PriceItems()
+-- Each item is its own lazy list row (Data.Row, PriceRow when drawn): a
+-- price change used to make the list wrap all 5,000+ again in the redraw.
+-- The number of items with a full look, kept per prices version: a walk
+-- over thousands of ladders on every redraw. LadderCountKept: the last count
+-- while the background job counts again (nil before any).
+local function LadderKey() return ns.Data.Key("prices") .. "|" .. tostring(Prices.RealmKey()) end
+local function LadderCount()
+    return ns.Data.Memo("market:laddercount", LadderKey(), function()
+        local n = 0
+        for _ in pairs(Prices.AllLadders()) do n = n + 1 end
+        return { n = n }
+    end).n
+end
+local function LadderCountKept()
+    local D = ns.Data
+    if not (D.Clock and D.Clock()) or D.Has("market:laddercount", LadderKey()) then return LadderCount() end
+    local v = D.Peek("market:laddercount")
+    return v and v.n
+end
+
+local PRICE_JOB, PRICE_AGE = "job:market:prices", 300
+local function PriceKey()
+    return ns.Data.Key("prices") .. "|" .. tostring(Prices.RealmKey()) .. "|" .. state.search
+end
+local function PriceItemsNow()
     local search = state.search
     -- Newest look first; the column titles sort it otherwise.
-    return ns.Data.Memo("market:prices", ns.Data.Key("prices") .. "|" .. tostring(Prices.RealmKey())
-        .. "|" .. search, function()
+    return ns.Data.Memo("market:prices", PriceKey(), function()
         local out = {}
         for id, e in pairs(Prices.All()) do
             local name = Market.ItemInfo(id)
             if search == "" or name:lower():find(search, 1, true) then
-                out[#out + 1] = { id = id, e = e, name = name, s = Market.Stats(id) }
+                local it = { id = id, e = e, name = name, s = Market.Stats(id), time = e.t }
+                -- Each row's age, late name and tags are formatted again
+                -- when drawn a minute later (the list itself is kept).
+                out[#out + 1] = ns.Data.Row(PriceRow, it, it, 60)
             end
+            ns.Data.Step()
         end
-        return ns.Utils.SortBy(out, function(x) return ns.Utils.NumKey(x.e.t, true) end)
+        return ns.Utils.SortBy(out, function(x) return ns.Utils.NumKey(x.e.t, true) end, true)
     -- Nothing here moves with the clock; the age picks up item names the
     -- game's item cache sends later.
-    end, 300)
+    end, PRICE_AGE)
 end
 
-local function LadderCount()
-    local n = 0
-    for _ in pairs(Prices.AllLadders()) do n = n + 1 end
-    return n
+-- The items for the list: built in a background job (thousands of items'
+-- statistics were 70-190 ms in the frame that opened the tab), the last list
+-- (or none, loading = true) meanwhile; the tab redraws when it lands.
+local EMPTY = {}
+local function PriceItems()
+    local D = ns.Data
+    if not (D.Clock and D.Clock()) or (D.InJob and D.InJob()) or D.Has("market:prices", PriceKey(), PRICE_AGE) then
+        return PriceItemsNow(), false
+    end
+    if not D.JobState(PRICE_JOB) then
+        D.Background(PRICE_JOB, function()
+            local items = PriceItemsNow()
+            -- The first screenful formatted here: thirty rows' names, supply
+            -- and recipe tags were 3-5 ms in the frame that showed them.
+            for i = 1, math.min(40, #items) do
+                Style.ReadyRow(items[i])
+                D.Step()
+            end
+            -- What the redraw that shows them reads too: kept, not walked in its frame.
+            Prices.Count()
+            LadderCount()
+            if Market.WarmUsedIn then Market.WarmUsedIn() end
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0, function() if UI.IsShown and UI.IsShown() and state.view == "prices" then UI.Refresh() end end)
+            end
+        end, nil, { budget = D.UI_BUDGET })
+    end
+    return D.Peek("market:prices") or EMPTY, true
 end
 
 local PRICE_COLUMNS = { name = "Item", "Seen", "Trend", "Price" }
@@ -303,8 +333,10 @@ local function BuildPrices(parent)
     local holder = CreateFrame("Frame", nil, v.left.content)
     holder:SetPoint("TOPLEFT", 0, -56)
     holder:SetPoint("BOTTOMRIGHT")
-    v.list = Style.List(holder, { colWidths = PRICE_WIDTHS, columns = PRICE_COLUMNS, time = true,
+    v.list = Style.List(holder, { colWidths = PRICE_WIDTHS, columns = PRICE_COLUMNS, time = true, keepOrder = true,
         selected = function(item) return item.id ~= nil and item.id == state.selected end,
+        -- Right-click: the Loot page's item menu (Where from?) when it is loaded; never a search.
+        menu = function(item, row) return item.id and ns.Utils.LootMenu(row, item.id) or nil end,
         onClick = function(item)
             if item.id then state.selected = item.id UI.Refresh() ShowOnAH(item.id) end
         end })
@@ -348,9 +380,9 @@ local function BuildPrices(parent)
         local Desk, DeskUI = ns.AuctionDesk, ns.AuctionDeskUI
         if full and not (Desk and DeskUI) then full, state.priceFilter = false, "all" end
         self.chips:Select(full and "full" or "all")
-        local n, newest = Prices.Count()
+        local n, newest = Prices.CountKept()
         self.chips:SetCount("all", n)
-        self.chips:SetCount("full", LadderCount())
+        self.chips:SetCount("full", LadderCountKept())
         if self.mode ~= (full and "full" or "all") then
             self.mode = full and "full" or "all"
             self.list.colWidths = full and CONTROL_WIDTHS or PRICE_WIDTHS
@@ -370,7 +402,7 @@ local function BuildPrices(parent)
             })
             self.left.sub:SetText(string.format("%d with a full look  ·  %s", #markets, Prices.RealmKey() or "?"))
         else
-            local items = PriceItems()
+            local items, loading = PriceItems()
             if state.selected and not Prices.Entry(state.selected) then state.selected = nil end
             -- A search that hides the chosen item: the first match is chosen.
             if state.selected and state.search ~= "" then
@@ -380,13 +412,14 @@ local function BuildPrices(parent)
             end
             if not state.selected and items[1] then state.selected = items[1].id end
             ns.Data.List(self.list, {
-                name = "market:pricerows", key = { tostring(items) }, maxAge = 60, row = PriceRow,
-                empty = state.search ~= "" and "Nothing matches." or "Nothing yet: browse or search the Auction House and prices appear here.",
-                build = function(add)
-                    for _, it in ipairs(items) do add(it, { id = it.id, time = it.e.t }) end
+                name = "market:pricerows", key = { tostring(items) }, maxAge = 60,
+                empty = loading and "Reading prices…" or state.search ~= "" and "Nothing matches."
+                    or "Nothing yet: browse or search the Auction House and prices appear here.",
+                build = function(_, raw)
+                    for _, it in ipairs(items) do raw(it) end
                 end,
             })
-            self.left.sub:SetText(string.format("%d items  ·  %s  ·  newest look %s", n,
+            self.left.sub:SetText(string.format("%s items  ·  %s  ·  newest look %s", n and tostring(n) or "?",
                 Prices.RealmKey() or "?", newest and Prices.Age(newest) or "-"))
         end
         -- Rows are kept; the selection is drawn from state (opts.selected).
@@ -447,7 +480,7 @@ local function BuildSell(parent)
     v.list = Style.List(v.card.content, { colWidths = { 110, 90, 90 }, search = true, hint = "Search your bags...", onClick = function(item)
         ShowOnAH(item.id)
         if item.id and Prices.Entry(item.id) then OpenPrices(item.id) end
-    end })
+    end, menu = function(item) return Market.Junk and Market.Junk.ItemMenu(item.id) end })
 
     function v:Footer()
         return "AH = the lowest price at your last look, after the " .. math.floor(Market.CUT * 100)
@@ -490,12 +523,15 @@ local function BuildSell(parent)
                             e.src == "auctionator" and "Auctionator, " or "", Prices.Age(e.t, e.src), Money(e.net))
                         -- Under a whole stack the price to type is the stack's, floored so it
                         -- stays under (a per-unit 4.9c shown as "5c" x 20 is over 99c).
-                        local post, _, _, _, stack = Market.PostPrice(e.id)
+                        local post, _, _, _, stack, vendorPays = Market.PostPrice(e.id)
                         if post and stack and stack > 1 then
                             lines[#lines + 1] = string.format("Post at %s for each %d (%s for all %d)", Money(math.floor(post * stack + 1e-6)),
                                 stack, Money(math.floor(post * e.n + 1e-6)), e.n)
                         elseif post then
                             lines[#lines + 1] = string.format("Post at %s each (%s for all %d)", Money(post), Money(post * e.n), e.n)
+                        end
+                        if vendorPays then
+                            lines[#lines + 1] = "A vendor pays more than that post nets: sell to a vendor."
                         end
                     else
                         lines[#lines + 1] = "Not seen on the Auction House yet."
@@ -521,6 +557,446 @@ local function BuildSell(parent)
             Money(totalAH), old > 0 and string.format(" (%d from old prices)", old) or "", Money(totalVendor), unseen))
     end
     return v
+end
+
+---------------------------------------------------------------------------
+-- Sell junk: Sold (what it sold this session) | Always sell | Never sell.
+-- Sales live until logout (Market.Junk.session); the lists are the
+-- account's per-item marks. Rows are built when drawn (Data.List), so the
+-- lists stay cheap at their full size (1000 sales, any number of marks).
+---------------------------------------------------------------------------
+local Junk = Market.Junk
+local S = ns.Secret
+
+local function IdOfLink(link) return tonumber(tostring(link or ""):match("item:(%d+)")) end
+-- "[Name]" of an item link as plain coloured text (the row's own colour code kept).
+local function LinkText(link)
+    if type(link) ~= "string" then return nil end
+    return (link:gsub("|H.-|h%[(.-)%]|h", "%1"))
+end
+
+local SOLD_COLUMNS = { name = "Item", "Coins", "Count", "Sold at" }
+
+-- The item menu (Always sell / Never sell / Clear) with the page redrawn
+-- right after a pick (a data change alone redraws within a second).
+local function JunkMenu(id)
+    local m = id and Junk.ItemMenu(id)
+    if not m then return nil end
+    for _, it in ipairs(m.items) do
+        local pick = it.pick
+        if pick then it.pick = function() pick() UI.Refresh() end end
+    end
+    return m
+end
+
+-- An item's icon in one game call (a row of a 1000-row list is built when
+-- drawn, searched or sorted: it must stay cheap).
+local function ItemIcon(id)
+    local fn = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+    local icon = type(fn) == "function" and S.Call(fn, id) or nil
+    return icon or 134400
+end
+UI.ItemIcon = ItemIcon
+
+-- Newest first by e.at (unknown last), without a Lua comparator: whole-number
+-- keys (time x 2^20 + place) sort as numbers.
+local function NewestFirst(list)
+    local keys, byKey, SPAN = {}, {}, 1048576
+    for i, e in ipairs(list) do
+        local k = (4e9 - (e.at or 0)) * SPAN + i
+        keys[i], byKey[k] = k, e
+    end
+    table.sort(keys)
+    for i, k in ipairs(keys) do list[i] = byKey[k] end
+    return list
+end
+UI.NewestFirst = NewestFirst
+
+-- The rows themselves, kept between rebuilds: per sale (weak keys) and per
+-- item on each list.
+local soldRows = setmetatable({}, { __mode = "k" })
+local markRows = { always = {}, never = {} }
+
+-- A sale never changes once made, so its row is formatted once and kept
+-- with it (weak keys: gone with the session list): sorting, searching or a
+-- new sale then rebuilds 1000 rows from what was formatted, and new sales
+-- are formatted in the background (FormatSoon below) before anyone looks.
+local soldFormatted = setmetatable({}, { __mode = "k" })
+
+-- One sale: amounts in coins (ns.WithCoins), the item's own tooltip on hover.
+local function SoldRow(e)
+    local f = soldFormatted[e]
+    if f then return f end
+    f = ns.WithCoins(function()
+        local id = Junk.SaleId and Junk.SaleId(e) or IdOfLink(e.link)
+        local coins, when = ns.Money(e.copper), date("%H:%M", e.at)
+        local text = LinkText(e.link) or (id and Market.ItemText(id)) or ns.UnknownText("?")
+        return {
+            icon = id and ItemIcon(id) or nil, link = e.link, text = text,
+            cols = { coins, tostring(e.n), HEX.muted .. when .. "|r" },
+            sort = { e.copper, e.n, e.at },
+            -- What a search reads, without colour codes (one string per sale).
+            search = (text .. " " .. when):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""),
+            tooltip = function(owner)
+                local extra = { { string.format("Sell junk sold %d for %s at %s.", e.n, ns.Money(e.copper), when), "gold" },
+                    { Junk.BUYBACK_SHORT .. ".", "muted" },
+                    { "Right-click: Always sell, Never sell or Clear.", "muted" } }
+                if type(e.link) == "string" then ns.Tooltip.Item(owner, e.link, extra)
+                else ns.Tooltip.Text(owner, { "?", extra[1][1] }) end
+            end,
+        }
+    end)
+    soldFormatted[e] = f
+    return f
+end
+UI.SoldRow = SoldRow
+
+local function BuildJunkSold(parent)
+    local v = CreateFrame("Frame", nil, parent)
+    v:SetAllPoints()
+    v.card = Style.Card(v, "Sold by Sell junk")
+    v.card:SetAllPoints()
+    v.list = Style.List(v.card.content, { colWidths = { 96, 46, 60 }, columns = SOLD_COLUMNS, search = true,
+        hint = "Search what sold...", menu = function(item) return JunkMenu(item.id) end })
+
+    function v:Footer()
+        return "Sell junk: " .. Junk.StatusText() .. "  ·  Right-click a row: Always sell, Never sell or Clear. "
+            .. "The list is gone after logout or /reload."
+    end
+
+    function v:Refresh()
+        local data = ns.Data.List(self.list, {
+            name = "market:junksold", sources = { "junk" }, row = SoldRow,
+            empty = "Nothing sold by Sell junk this session.",
+            build = function(_, raw)
+                local s, units, copper = Junk.session, 0, 0
+                for i = #s, 1, -1 do
+                    local e = s[i]
+                    units, copper = units + (e.n or 0), copper + (e.copper or 0)
+                    -- One row per sale for the session: a new sale adds one, the
+                    -- rest come back as they were (built, searched, sorted).
+                    local r = soldRows[e]
+                    if not r then
+                        r = ns.Data.Row(SoldRow, e, { key = e, id = Junk.SaleId and Junk.SaleId(e) or IdOfLink(e.link) })
+                        soldRows[e] = r
+                    end
+                    raw(r)
+                end
+                return { sales = #s, units = units, copper = copper }
+            end,
+        })
+        self.card.sub:SetText((data.sales > 0 and ns.WithCoins(function()
+                return string.format("%d item%s for %s  ·  ", data.units, data.units == 1 and "" or "s", ns.Money(data.copper))
+            end) or "") .. Junk.BUYBACK_SHORT)
+    end
+    return v
+end
+
+-- The item on the cursor (picked up from the bags), or nil.
+local function CursorItem()
+    if type(GetCursorInfo) ~= "function" then return nil end
+    local kind, id, link = S.CallMulti(3, GetCursorInfo)
+    if kind ~= "item" then return nil end
+    return tonumber(id) or IdOfLink(link)
+end
+
+-- Where the item on the cursor was picked up: "bag" (its bag slot is locked
+-- while it is held), "equipped" (its equipment slot is), else nil (the game
+-- does not say: the bank, mail, a merchant...).
+local function CursorSource(id)
+    if not id then return nil end
+    for slot = 0, 19 do
+        local locked = type(IsInventoryItemLocked) == "function" and S.Call(IsInventoryItemLocked, slot)
+        if locked == true and type(GetInventoryItemID) == "function" and S.Call(GetInventoryItemID, "player", slot) == id then
+            return "equipped"
+        end
+    end
+    local info = C_Container and C_Container.GetContainerItemInfo
+    local found
+    ns.Utils.EachBagSlot(function(bag, slot, link)
+        if found or IdOfLink(link) ~= id then return end
+        local locked
+        if type(info) == "function" then
+            local t = S.Value(S.Call(info, bag, slot))
+            locked = type(t) == "table" and S.Value(t.isLocked) or nil
+        elseif type(GetContainerItemInfo) == "function" then
+            locked = S.Value(select(3, S.CallMulti(3, GetContainerItemInfo, bag, slot)))
+        end
+        if locked == true then found = "bag" end
+    end)
+    return found
+end
+
+local MARK_FOOT = {
+    always = "Sell junk sells these at a vendor even when the prices say keep. " .. Junk.HAND_WHY
+        .. " Never worn, set, refundable, quest, bound or unknown-quality items.",
+    never = "Sell junk never sells these, whatever they are worth.",
+}
+
+-- An item on a list: its link, icon and name, formatted once per item (a
+-- name the game has not loaded yet is asked for and formatted again later).
+local markFormatted = {}
+
+local function MarkItem(id)
+    local f = markFormatted[id]
+    if f then return f end
+    -- One game call: the link carries the name in its quality colour.
+    local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local link
+    if type(info) == "function" then link = select(2, S.CallMulti(2, info, id)) end
+    if type(link) ~= "string" then
+        if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+        return { icon = ItemIcon(id), text = HEX.muted .. "item " .. id .. " (not loaded yet)|r", search = "item " .. id }
+    end
+    local text = LinkText(link)
+    f = { link = link, icon = ItemIcon(id), text = text,
+        search = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. " " .. id }
+    markFormatted[id] = f
+    return f
+end
+
+local function MarkRow(e)
+    local id, which = e.id, e.which
+    local f = MarkItem(id)
+    return {
+        icon = f.icon, link = f.link, search = f.search, loaded = f.link ~= nil,
+        text = which == "always" and (f.text .. HEX.muted .. " · " .. Junk.HAND_ROW .. "|r") or f.text,
+        cols = { e.at and date("%Y-%m-%d", e.at) or ns.UNKNOWN },
+        sort = { e.at },
+        tooltip = function(owner)
+            local extra = { { Junk.MARK_LABEL[which] .. (e.at and (" since " .. date("%Y-%m-%d %H:%M", e.at)) or
+                " (added before dates were kept)"), "gold" } }
+            if which == "always" then extra[#extra + 1] = { Junk.HAND_WHY, "bad" } end
+            extra[#extra + 1] = { "Click: take it off this list. Right-click: move it or clear it.", "muted" }
+            ns.Tooltip.Item(owner, f.link or ("item:" .. id), extra)
+        end,
+    }
+end
+
+-- Sales and marked items formatted in the background, a few ms a frame,
+-- after each change (and in the warm-up after login).
+local function FormatAll()
+    local n = 0
+    for _, e in ipairs(Junk.session) do
+        if not soldFormatted[e] then
+            SoldRow(e)
+            n = n + 1
+            if n % 32 == 0 then ns.Data.Step() end
+        end
+    end
+    for id in pairs(type(ns.DB().sellJunkMarks) == "table" and ns.DB().sellJunkMarks or {}) do
+        if type(id) == "number" and not markFormatted[id] then
+            MarkItem(id)
+            n = n + 1
+            if n % 32 == 0 then ns.Data.Step() end
+        end
+    end
+    if Junk.WarmNames then Junk.WarmNames() end
+end
+UI.FormatJunkRows = FormatAll
+ns.Data.Watch("junk", function() ns.Data.Background("junk:rows", FormatAll) end)
+UI.MarkRow = MarkRow
+
+local function BuildJunkMarks(parent, which)
+    local v = CreateFrame("Frame", nil, parent)
+    v:SetAllPoints()
+    v.which = which
+    v.card = Style.Card(v, Junk.MARK_LABEL[which])
+    v.card:SetAllPoints()
+    local content = v.card.content
+
+    local function Say(text, tone)
+        v.status:SetText(text and ((tone and Style.ToneHex(tone) or "") .. text .. (tone and "|r" or "")) or "")
+    end
+    v.Say = Say
+
+    local function Added(ok, line)
+        if ok then
+            v.input:SetText("")
+            v.input:ClearFocus()
+            UI.Refresh()
+        end
+        Say(line, ok and "good" or "bad")
+    end
+
+    -- Dropped from the bags (on the box or the list): onto this list. Only an
+    -- item picked up from the bags: one taken off your character (a weapon
+    -- swap let go off target) or from where the game does not say is not
+    -- added. The item stays on the cursor (never cleared or placed here).
+    function v:AddFromCursor()
+        local id = CursorItem()
+        if not id then return false end
+        local from = CursorSource(id)
+        if from ~= "bag" then
+            Say(from == "equipped" and "Not added: you wear that item. Take it off into your bags first."
+                or "Not added: the game does not say where that item came from. Drop it from your bags.", "bad")
+            return false
+        end
+        local mark, at = Junk.Mark(id)
+        local ok, line = Junk.AddItem(which, id)
+        if ok and Junk.Mark(id) == which and mark ~= which then
+            self.undo = { id = id, mark = mark, at = at, added = which }
+            self.undoButton:Show()
+        end
+        Added(ok, line)
+        return ok
+    end
+
+    function v:AddTyped()
+        local id = IdOfLink(self.input:GetText())
+        local mark, at
+        if id then mark, at = Junk.Mark(id) end
+        local ok, line = Junk.AddFromText(which, self.input:GetText())
+        if ok and id and Junk.Mark(id) == which and mark ~= which then
+            self.undo = { id = id, mark = mark, at = at, added = which }
+            self.undoButton:Show()
+        end
+        Added(ok, line)
+    end
+
+    -- One click on a row: off the list, with Undo for the slip of a finger.
+    function v:Remove(id)
+        local mark, at = Junk.Mark(id)
+        if mark ~= which then return end
+        Junk.SetMark(id, nil)
+        self.undo = { id = id, mark = mark, at = at }
+        self.undoButton:Show()
+        UI.Refresh()
+        Say("Took " .. Market.ItemText(id) .. " off " .. Junk.MARK_LABEL[which] .. ".", "muted")
+    end
+
+    -- Undoes the last add or removal here, only while the item is still
+    -- where that left it (moved to the other list since: it stays there).
+    function v:Undo()
+        local u = self.undo
+        if not u then return end
+        self.undo = nil
+        self.undoButton:Hide()
+        local now = Junk.Mark(u.id)
+        if now ~= u.added then
+            Say("Not undone: " .. Market.ItemText(u.id) .. " is " .. (now and ("on " .. Junk.MARK_LABEL[now]) or "on no list")
+                .. " now.", "bad")
+            return
+        end
+        -- Back as it was, with its own date (none when it had none).
+        Junk.SetMark(u.id, u.mark, u.at, u.at == nil)
+        UI.Refresh()
+        if u.added then
+            Say("Took " .. Market.ItemText(u.id) .. " off " .. Junk.MARK_LABEL[u.added]
+                .. (u.mark and (" (back on " .. Junk.MARK_LABEL[u.mark] .. ")") or "") .. ".", "muted")
+        else
+            Say("Put " .. Market.ItemText(u.id) .. " back on " .. Junk.MARK_LABEL[u.mark] .. ".", "good")
+        end
+    end
+
+    local bar = CreateFrame("Frame", nil, content)
+    bar:SetPoint("TOPLEFT", 4, -4)
+    bar:SetPoint("TOPRIGHT", -4, -4)
+    bar:SetHeight(24)
+    v.drop = Style.Button(bar, "+", 24, function() v:AddFromCursor() end,
+        "Drag an item from your bags onto this box (or anywhere on the list) to add it to "
+            .. Junk.MARK_LABEL[which] .. ".", { height = 24, title = "Drop an item" })
+    v.drop:SetPoint("LEFT", 0, 0)
+    v.drop:SetScript("OnReceiveDrag", function() v:AddFromCursor() end)
+    v.undoButton = Style.Button(bar, "Undo", 60, function() v:Undo() end, "Undoes the last add or removal on this list.", { height = 22 })
+    v.undoButton:SetPoint("RIGHT", 0, 0)
+    v.undoButton:Hide()
+    v.add = Style.Button(bar, "Add", 60, function() v:AddTyped() end,
+        "Adds the item in the box: a link (Shift-click an item), an ID, or the item's whole name.",
+        { kind = "primary", height = 22 })
+    v.add:SetPoint("RIGHT", v.undoButton, "LEFT", -6, 0)
+    v.input = Style.SearchBox(bar, function(text) v:Suggest(text) end, "Add: Shift-click an item, or type its name or ID")
+    v.input:SetPoint("LEFT", v.drop, "RIGHT", 6, 0)
+    v.input:SetPoint("RIGHT", v.add, "LEFT", -6, 0)
+    v.input:SetScript("OnEnterPressed", function() v:AddTyped() end)
+    v.status = Style.Text(content, "GameFontDisableSmall")
+    v.status:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 2, -4)
+    v.status:SetPoint("RIGHT", content, "RIGHT", -6, 0)
+    v.status:SetJustifyH("LEFT")
+    v.status:SetHeight(14)
+    local holder = CreateFrame("Frame", nil, content)
+    holder:SetPoint("TOPLEFT", 0, -50)
+    holder:SetPoint("BOTTOMRIGHT", 0, 0)
+    v.list = Style.List(holder, { colWidths = { 96 }, columns = { name = "Item", "Added" }, search = true,
+        hint = "Search " .. Junk.MARK_LABEL[which] .. "...",
+        onClick = function(item, button) if item.id and button ~= "RightButton" then v:Remove(item.id) end end,
+        menu = function(item) return JunkMenu(item.id) end,
+        onDrop = function() v:AddFromCursor() end })
+
+    -- What the typed text finds: one item ready to add, or names to choose from.
+    function v:Suggest(text)
+        text = text or ""
+        if text:gsub("%s", "") == "" then Say(nil) return end
+        local id = IdOfLink(text)
+        if id then Say("Ready: " .. Market.ItemText(id) .. ". Enter or Add.", "good") return end
+        local list, more = Junk.Suggest(text, 5)
+        if #list == 0 then Say(#text >= 2 and "No item with that in its name (only items the game has loaded or "
+            .. ns.NAME .. " has seen)." or nil, "muted") return end
+        local names = {}
+        for i, s in ipairs(list) do names[i] = s.name end
+        Say("Matches: " .. table.concat(names, ", ") .. (more and ", ..." or "") .. ". Type the whole name, an ID or Shift-click it.", "muted")
+    end
+
+    function v:Footer()
+        return MARK_FOOT[which] .. " Account-wide."
+    end
+
+    function v:Refresh()
+        local data = ns.Data.List(self.list, {
+            name = "market:junk" .. which, sources = { "junk" }, row = MarkRow,
+            empty = which == "always"
+                and "Nothing on Always sell. Drop an item here, Shift-click one into the box, or right-click it on Sold or Sell."
+                or "Nothing on Never sell. Drop an item here, Shift-click one into the box, or right-click it on Sold or Sell.",
+            build = function(_, raw)
+                local list = NewestFirst(Junk.MarkList(which))
+                -- Rows kept per item while its date stays (and its name was loaded).
+                local old, now = markRows[which], {}
+                for _, e in ipairs(list) do
+                    local r = old[e.id]
+                    if not r or r.at ~= e.at or r.loaded == false then
+                        e.which = which
+                        r = ns.Data.Row(MarkRow, e, { id = e.id, at = e.at })
+                    end
+                    now[e.id] = r
+                    raw(r)
+                end
+                markRows[which] = now
+                return { count = #list }
+            end,
+        })
+        self.card.sub:SetText(string.format("%d item%s  ·  %s", data.count, data.count == 1 and "" or "s",
+            which == "always" and "sold whatever their kind or quality" or "never sold"))
+    end
+    return v
+end
+
+-- Shift-click on an item puts its link in the box that has the keyboard
+-- (after the game's own handler: nothing of the game's is replaced).
+-- Tried again at each page open until one of the game's functions is there.
+local hookedInsert, hookedUtil = false, false
+local function HookLinkInsert()
+    if type(hooksecurefunc) ~= "function" then return end
+    local function Insert(link) UI.InsertLink(link) end
+    if not hookedInsert and type(ChatEdit_InsertLink) == "function" then
+        hookedInsert = true
+        hooksecurefunc("ChatEdit_InsertLink", Insert)
+    end
+    if not hookedUtil and type(ChatFrameUtil) == "table" and type(ChatFrameUtil.InsertLink) == "function" then
+        hookedUtil = true
+        hooksecurefunc(ChatFrameUtil, "InsertLink", Insert)
+    end
+end
+function UI.InsertLink(link)
+    if type(link) ~= "string" or not link:find("item:", 1, true) then return false end
+    for _, key in ipairs({ "junkalways", "junknever" }) do
+        local v = views[key]
+        if v and v.input and v:IsVisible() and v.input.HasFocus and v.input:HasFocus() then
+            v.input:SetText(link)
+            v:Suggest(link)
+            return true
+        end
+    end
+    return false
 end
 
 ---------------------------------------------------------------------------
@@ -898,6 +1374,9 @@ end
 local BUILDERS = {
     { key = "deals", build = BuildDeals }, { key = "bids", build = BuildBids }, { key = "sell", build = BuildSell },
     { key = "sellthrough", build = BuildSellThrough }, { key = "prices", build = BuildPrices },
+    { key = "junksold", build = BuildJunkSold },
+    { key = "junkalways", build = function(body) return BuildJunkMarks(body, "always") end },
+    { key = "junknever", build = function(body) return BuildJunkMarks(body, "never") end },
 }
 
 local function SelectView(key)
@@ -906,8 +1385,7 @@ local function SelectView(key)
 end
 
 local function SelectTab(tab)
-    if tab == "buy" then SelectView(state.buyView or "deals")
-    elseif tab == "mine" then SelectView(state.mineView or "mine")
+    if TAB_VIEWS[tab] then SelectView(state[tab .. "View"] or TAB_VIEWS[tab][1].key)
     else SelectView(tab) end
 end
 
@@ -950,21 +1428,28 @@ local function Build()
     body:SetPoint("TOPLEFT", PAD, -80)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
     frame.body = body
+    frame.footer = Style.Text(frame, "GameFontDisableSmall")
+    -- Built after login a view at a time (Data.Step pauses only there; the
+    -- page opened meanwhile finishes the rest first, Data.Window).
     local DeskUI = ns.AuctionDeskUI
     if DeskUI and DeskUI.BuildToday then views.today = DeskUI.BuildToday(body, UI) end
+    ns.Data.Step()
     if DeskUI and DeskUI.BuildMine then views.mine = DeskUI.BuildMine(body, UI) end
-    for _, def in ipairs(BUILDERS) do views[def.key] = def.build(body) end
-    frame.footer = Style.Text(frame, "GameFontDisableSmall")
+    for _, def in ipairs(BUILDERS) do
+        ns.Data.Step(ns.Data.VIEW_MS)
+        views[def.key] = def.build(body)
+    end
     frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     frame.footer:SetPoint("RIGHT", -PAD, 0)
     frame:HookScript("OnShow", function() UI.Refresh() end)
+    HookLinkInsert()
 end
 
 function UI.Refresh()
     if not frame or not frame:IsShown() then return end
     if not views[state.view] then state.view = views.today and "today" or "prices" end
     local tab = VIEW_TAB[state.view]
-    if tab == "buy" then state.buyView = state.view elseif tab == "mine" then state.mineView = state.view end
+    if TAB_VIEWS[tab] then state[tab .. "View"] = state.view end
     RefreshHeader()
     frame.tabs:Select(tab)
     for key, sw in pairs(frame.switches) do
@@ -978,7 +1463,7 @@ function UI.Refresh()
 end
 
 local TAB_ALIAS = { today = "today", buy = "buy", sell = "sell", mine = "mine", ["my auctions"] = "mine", prices = "prices",
-    price = "prices", overview = "today" }
+    price = "prices", overview = "today", junk = "junk", ["sell junk"] = "junk" }
 local MINE_FILTERS = { all = true, listed = true, sold = true, expired = true, cancelled = true }
 
 -- Nav's entry point: tab (today / buy / sell / mine / prices, "ah/" allowed),
@@ -986,6 +1471,7 @@ local MINE_FILTERS = { all = true, listed = true, sold = true, expired = true, c
 -- select on Prices, a search text for Prices, or a status for My auctions).
 function UI.ShowPage(tab, view, arg)
     if not frame then Build() end
+    HookLinkInsert()
     tab = tab and tostring(tab):lower():gsub("^ah/", "") or nil
     tab = tab and TAB_ALIAS[tab] or nil
     local key
@@ -995,7 +1481,7 @@ function UI.ShowPage(tab, view, arg)
             if want and (want == def.key or want == def.label:lower() or (want == "byitem" and def.key == "sellthrough")
                 or (want == "auctions" and def.key == "mine")) then key = def.key end
         end
-        key = key or (tab == "buy" and state.buyView or state.mineView)
+        key = key or state[tab .. "View"]
     elseif tab then
         key = tab
     end
@@ -1025,7 +1511,7 @@ end
 -- Old view keys of the Market window: prices, sell, crafting, deals, bids,
 -- sellthrough. view nil: where you left the page. search: Prices' search.
 local OLD_VIEW = { prices = { "prices" }, sell = { "sell" }, deals = { "buy", "deals" }, bids = { "buy", "bids" },
-    sellthrough = { "mine", "sellthrough" }, today = { "today" }, buy = { "buy" }, mine = { "mine" } }
+    sellthrough = { "mine", "sellthrough" }, today = { "today" }, buy = { "buy" }, mine = { "mine" }, junk = { "junk", "junksold" } }
 
 function UI.Show(view, search)
     if view == "crafting" then return UI.OpenProfit() end
@@ -1038,7 +1524,7 @@ end
 function UI.Toggle(view)
     if view == "crafting" then return UI.OpenProfit() end
     local to = view and OLD_VIEW[view]
-    local shownView = to and (to[2] or (to[1] == "buy" and state.buyView) or (to[1] == "mine" and state.mineView) or to[1])
+    local shownView = to and (to[2] or state[to[1] .. "View"] or to[1])
     if frame and frame:IsShown() and (not view or shownView == state.view) then frame:Hide() else UI.Show(view) end
 end
 
@@ -1049,11 +1535,14 @@ function UI.Frame() return frame end
 function UI.PageStatus()
     local Desk = ns.AuctionDesk
     if not Desk then return nil end
-    local sum = Desk.Summary()
+    -- Read every few seconds by the page list: only what is kept (built in
+    -- the background when the data moved on), never a walk in that frame.
+    local sum = Desk.SummaryKept and Desk.SummaryKept() or Desk.Summary()
+    if not sum then return { text = "…" } end
     -- Resets and deals walk every ladder: only what Today or the warm-up
     -- already built, never a build from the rail or Home.
     local opps, deals = ns.Data.Peek("desk:opportunities"), ns.Data.Peek("desk:deals")
-    local _, newest = Prices.Count()
+    local _, newest = Prices.CountKept()
     local text = string.format("%d listed · %d undercut", sum.listed, sum.undercut)
         .. (opps and string.format(" · %d resets", #opps) or "")
         .. (deals and string.format(" · %d deals", #deals) or "")
@@ -1065,11 +1554,22 @@ UI.state, UI.views = state, views
 -- Redrawn when prices (an AH page), your auctions or your recipes change.
 -- Frames, the Prices list and Today's numbers (a plan per ladder) are built
 -- after login, before the first open. Bags only matter to the Sell tab.
-ns.Data.Window(UI, { "prices", "economy", "skills", "crafts", "bags" }, {
-    shows = function(src) return src ~= "bags" or state.view == "sell" end,
+ns.Data.Window(UI, { "prices", "economy", "skills", "crafts", "bags", "junk" }, {
+    shows = function(src)
+        if src == "bags" then return state.view == "sell" end
+        if src == "junk" then return VIEW_TAB[state.view] == "junk" end
+        return true
+    end,
+    warmSources = { "prices", "economy", "skills", "crafts", "bags" },
+    -- Every item's statistics, the desk's plans: the longest warm-up on a big
+    -- save, in 1 ms slices (Data.Window).
+    warmBudget = 1,
     prebuild = function() if not frame then Build() end end,
     warm = function()
         PriceItems()
+        -- The names the Sell junk lists' add box searches, and their rows.
+        if Market.Junk and Market.Junk.NameIndex then Market.Junk.NameIndex() end
+        FormatAll()
         local Desk = ns.AuctionDesk
         if not Desk then return end
         Desk.Summary()

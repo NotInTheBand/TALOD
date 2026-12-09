@@ -113,7 +113,7 @@ def changelog_has(version):
 # ---------------------------------------------------------------------------
 
 # Never in a summary: files and tools players never get, and details that would
-# help someone attack a release or the shared data. Assistant names: build_release.LEAK.
+# help someone attack a release or the shared data. Names that never ship: build_release.LEAK.
 PRIVATE = re.compile("|".join([
     r"\.git\w*", r"\.pkgmeta", r"\bAGENT(S\b|_)",r"CHANGELOG\.md", r"SIGN_RELEASE", r"version\.json", r"version\.py",
     r"build_release", r"release_sign", r"build\.sh", r"\btests?/", r"run\.py", r"wowmock", r"\bdocs/",

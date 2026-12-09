@@ -50,6 +50,36 @@ function Signature.Base64(text)
     return out
 end
 
+-- The one spelling of a base64 text, or nil when its length or last group is
+-- not base64. The last group leaves bits unused (4 with "==", 2 with "="), and
+-- any value in them decodes to the same bytes: they are set to 0, as the
+-- signer's tool writes them. Every other group has no unused bits, so this is
+-- decode-then-encode for any valid text; the rest of an invalid one is refused
+-- by Verify. Notes are compared, stored and passed on in this form, so one
+-- signature spelled another way is the same note.
+function Signature.Canonical(text)
+    if type(text) ~= "string" or #text == 0 or #text % 4 ~= 0 then return nil end
+    local n = #text
+    local c1, c2, c3, c4 = text:byte(n - 3, n)
+    local v1, v2 = B64_VALUE[string.char(c1)], B64_VALUE[string.char(c2)]
+    if not (v1 and v2) then return nil end
+    if c4 ~= 61 then   -- no padding: nothing unused
+        if c3 == 61 or not B64_VALUE[string.char(c3)] or not B64_VALUE[string.char(c4)] then return nil end
+        return text
+    end
+    local keep
+    if c3 == 61 then   -- "xx==": one byte, the low 4 bits of the 2nd unused
+        keep = v2 - v2 % 16
+        if keep == v2 then return text end
+        return text:sub(1, n - 3) .. B64:sub(keep + 1, keep + 1) .. "=="
+    end
+    local v3 = B64_VALUE[string.char(c3)]
+    if not v3 then return nil end
+    keep = v3 - v3 % 4   -- "xxx=": two bytes, the low 2 bits of the 3rd unused
+    if keep == v3 then return text end
+    return text:sub(1, n - 2) .. B64:sub(keep + 1, keep + 1) .. "="
+end
+
 local function HexBytes(hex)
     if type(hex) ~= "string" or #hex % 2 ~= 0 or hex:find("[^%x]") then return nil end
     local out = {}
@@ -162,8 +192,13 @@ local function Padded(text, k)
     return bytes
 end
 
--- True when sig (base64) is the key owner's signature of text.
-function Signature.Verify(text, sig, key)
+-- True when sig (base64) is the key owner's signature of text. step, when
+-- given, is called before each of the 19 multiplications (about 0.2 ms each):
+-- a background job yields there to spread one check over several frames. It
+-- changes nothing in the arithmetic. Any spelling of a signature checks the
+-- same (the unused bits are ignored, as by the signer's tool); callers compare,
+-- keep and pass on its one spelling, Signature.Canonical(sig).
+function Signature.Verify(text, sig, key, step)
     local p = Parse(key)
     if not p or type(text) ~= "string" then return false end
     local bytes = Signature.Base64(sig)
@@ -173,12 +208,18 @@ function Signature.Verify(text, sig, key)
     if not s or not want or not Less(s, p.n, p.L) then return false end
     want = Limbs(want, p.L)
     local n, ninv, L = p.n, p.ninv, p.L
+    if step then step() end
     local x = MontMul(s, p.r2, n, ninv, L)        -- s R
     local y = x
-    for _ = 1, 16 do y = MontMul(y, y, n, ninv, L) end
+    for _ = 1, 16 do
+        if step then step() end
+        y = MontMul(y, y, n, ninv, L)
+    end
+    if step then step() end
     y = MontMul(y, x, n, ninv, L)                 -- s^65537 R
     local one = { [0] = 1 }
     for j = 1, L - 1 do one[j] = 0 end
+    if step then step() end
     y = MontMul(y, one, n, ninv, L)               -- s^65537
     for j = 0, L - 1 do
         if y[j] ~= want[j] then return false end

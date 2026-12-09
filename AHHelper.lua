@@ -304,10 +304,66 @@ function Helper.NextFullScan()
     return math.max(0, wait), last
 end
 
+-- Classic Era's neutral (goblin) auction houses: Tanaris, Stranglethorn
+-- Vale, Winterspring (map ids), used when the auctioneer's faction cannot
+-- be read.
+local NEUTRAL_MAPS = { [1446] = true, [1434] = true, [1452] = true }
+
+-- The auction house in front of you: this realm-faction's key, or
+-- "<realm>-Neutral" at a neutral house on Classic Era (its auctioneer is not
+-- of your faction, or, when that is not said, you are in a neutral house's
+-- zone), so a scan there never counts as this faction's.
+-- [VERIFY] UnitFactionGroup("npc") on Era's auctioneers.
+function Helper.HouseKey()
+    local key = Prices.RealmKey()
+    if not key or ns.IS_FOREVER then return key end
+    local realm = key:match("^(.*)%-[^%-]*$") or key
+    -- The auctioneer's faction when the game says it: yours or not.
+    if S.Call(UnitExists, "npc") == true then
+        local theirs = S.Value(S.Call(UnitFactionGroup, "npc"))
+        if type(theirs) == "string" and theirs ~= "" then
+            return theirs == S.Value(S.Call(UnitFactionGroup, "player")) and key or (realm .. "-Neutral")
+        end
+    end
+    -- Else where you are: every neutral house is in one of these zones.
+    local map = C_Map and type(C_Map.GetBestMapForUnit) == "function" and S.Call(C_Map.GetBestMapForUnit, "player") or nil
+    if map and NEUTRAL_MAPS[map] then return realm .. "-Neutral" end
+    return key
+end
+
+-- The house of the open Auction House window (nil when it is shut): where
+-- the prices read there are saved (Prices.HouseKey).
+function Helper.OpenHouse()
+    return state.open and state.house or nil
+end
+
+-- When the last full scan of this realm-faction (or `key`) was read to its end:
+-- a time, or nil when none is known. A failed, cancelled or half-read scan
+-- never counts, nor one at another house (Classic Era's neutral one). Older
+-- scans before this record: the log's done entries.
+function Helper.LastFullScan(key)
+    key = key or Prices.RealmKey()
+    if not key then return nil end
+    local done = db().ahFullScanDone
+    local t = type(done) == "table" and type(done[key]) == "number" and done[key] or nil
+    for _, e in ipairs(type(db().ahScanLog) == "table" and db().ahScanLog or {}) do
+        if e.ok and e.result == "done" and (e.house or e.realm) == key and type(e.t) == "number" and (not t or e.t > t) then t = e.t end
+    end
+    return t
+end
+
 local function ScanDone(items, rows, stats)
     Unmute()
     Prices.fullScanPending = nil
-    local e = Helper.LogScan(true, "done", { rows = rows, items = items, new = stats and stats.new or 0, changed = stats and stats.changed or 0 })
+    -- The scan was read whole: the time Sell junk's gate checks, kept under
+    -- the house that was scanned (Classic Era's neutral one is not this faction's).
+    local key = state.house or Helper.HouseKey()
+    if key then
+        if type(db().ahFullScanDone) ~= "table" then db().ahFullScanDone = {} end
+        db().ahFullScanDone[key] = time()
+    end
+    local e = Helper.LogScan(true, "done", { rows = rows, items = items, new = stats and stats.new or 0, changed = stats and stats.changed or 0,
+        house = key ~= Prices.RealmKey() and key or nil })
     state.scan = nil
     state.message = Helper.ScanText(e)
     Helper.Refresh()
@@ -669,10 +725,11 @@ local function OnEvent(event, ...)
     end
     if event == "AUCTION_HOUSE_SHOW" then
         state.open = true
+        state.house = Helper.HouseKey()
         if C_Timer and C_Timer.After then C_Timer.After(0, Show) else Show() end
     elseif event == "AUCTION_HOUSE_CLOSED" then
         if panel then panel:Hide() end
-        state.open, state.waiting = nil, nil
+        state.open, state.waiting, state.house = nil, nil, nil
         if state.scan and not state.scan.reading then
             Helper.LogScan(false, "the Auction House window closed before the answer")
             Unmute()
@@ -725,7 +782,8 @@ function Helper.Panel() return panel end
 Helper.state = state
 
 ns.RegisterModule("AHHelper", {
-    defaults = { ahHelper = true, ahLookupClick = true, ahSources = { plan = true, bags = true, crafting = false, stale = false }, ahFullScan = {} },
+    defaults = { ahHelper = true, ahLookupClick = true, ahSources = { plan = true, bags = true, crafting = false, stale = false }, ahFullScan = {},
+        ahFullScanDone = {} },
     events = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE",
         "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" },
     onEvent = OnEvent,

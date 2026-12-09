@@ -106,7 +106,348 @@ function Gear.Char(key)
         c = { snapshots = {}, ledger = {}, acquired = {}, seen = {} }
         all[key] = c
     end
+    for _, list in ipairs({ "snapshots", "ledger", "acquired", "seen" }) do
+        if type(c[list]) ~= "table" then c[list] = {} end
+    end
     return c, key
+end
+
+---------------------------------------------------------------------------
+-- Packed lists (store v3)
+---------------------------------------------------------------------------
+-- Snapshots, ledger entries and item sources: the settled ones are one
+-- string each in snapPack / ledgerPack / acquiredPack (oldest first, before
+-- the tables in snapshots / ledger / acquired), Store.PackRecord with the
+-- item links in `links`. Only the accessors below read them; a packed record
+-- is decoded on read (callers never change what they get). The newest stay
+-- tables: Repair fills in the newest snapshot and its ledger entry. Packed
+-- by a background job after login, once Store says the store is at v3.
+Gear.READS = { gear = 3 }
+
+local SLOT_IDS, STAT_KEYS = {}, {}
+for i = 1, 19 do SLOT_IDS[i] = i end
+for i, s in ipairs(STATS) do STAT_KEYS[i] = s[1] end
+
+local SPECS = {
+    snapshots = { pack = "snapPack", keep = 10, spec = { fields = { "t", "level", "zone", "reason", "name", "items", "stats",
+        "buffs", "buffList", "talents", "passives", "form", "weapon", "partial", "repaired" },
+        maps = { items = SLOT_IDS, stats = STAT_KEYS } } },
+    ledger = { pack = "ledgerPack", keep = 20, spec = { fields = { "t", "kind", "level", "zone", "snapTime", "changes", "delta",
+        "itemDelta", "hidden", "repaired", "buffsChanged", "levelChanged", "talentsChanged", "formChanged", "weaponChanged",
+        "offline", "talentsBefore", "talentsAfter", "talentsGained", "talentsLost", "passivesGained", "passivesLost" } } },
+    acquired = { pack = "acquiredPack", keep = 20, spec = { fields = { "t", "link", "kind", "zone", "level", "detail", "cost" } } },
+}
+Gear.SPECS = SPECS
+local PACK_AT = 100            -- tables in one list that start a packing job while you play
+local LINKS_LOOK = 2000
+
+local NONE = {}
+local decoded = setmetatable({}, { __mode = "k" })   -- [character data] = { [packed text] = record }, weak
+
+local function PackList(c, name) local p = type(c) == "table" and c[SPECS[name].pack] return type(p) == "table" and p or nil end
+local function LiveList(c, name) local l = type(c) == "table" and c[name] return type(l) == "table" and l or NONE end
+
+-- Records in one list (snapshots / ledger / acquired), packed and not.
+function Gear.Count(c, name)
+    local p = PackList(c, name)
+    return (p and #p or 0) + #LiveList(c, name)
+end
+
+local function Decode(c, name, s)
+    local caches = decoded[c]
+    if not caches then
+        caches = {}
+        decoded[c] = caches
+    end
+    local cache = caches[name]
+    if not cache then
+        cache = setmetatable({}, { __mode = "v" })
+        caches[name] = cache
+    end
+    local r = cache[s]
+    if r == nil then
+        r = ns.Store.UnpackRecord(s, SPECS[name].spec, c.links)
+        if r then cache[s] = r end
+    end
+    return r
+end
+
+-- The i-th record of a list, oldest first (nil when a packed one cannot be read: it stays saved).
+function Gear.Item(c, name, i)
+    local p = PackList(c, name)
+    local np = p and #p or 0
+    if i > np then return LiveList(c, name)[i - np] end
+    local s = p[i]
+    if type(s) ~= "string" then return s end
+    return Decode(c, name, s)
+end
+
+function Gear.Last(c, name)
+    local n = Gear.Count(c, name)
+    return n > 0 and Gear.Item(c, name, n) or nil
+end
+
+-- A whole list as one array, oldest first, kept until the gear data changes
+-- (records that cannot be read are left out). Callers never change it.
+local function ListKey(c, name)
+    local p, live = PackList(c, name), LiveList(c, name)
+    return ns.Data.Key({ "gear" }) .. "|" .. (p and #p or 0) .. "|" .. #live .. "|" .. tostring(live[#live])
+end
+function Gear.List(c, name)
+    if type(c) ~= "table" then return NONE end
+    return ns.Data.Memo("gear:" .. name .. ":" .. tostring(c), ListKey(c, name), function()
+        local out = {}
+        for i = 1, Gear.Count(c, name) do
+            local r = Gear.Item(c, name, i)
+            if type(r) == "table" then out[#out + 1] = r end
+            -- Up to 1000 decoded: a step each in a background build.
+            ns.Data.Step()
+        end
+        return out
+    end)
+end
+
+-- The list when it is decoded for the current data, else nil: a background
+-- job decodes it and `landed` runs once it is (a page's redraw). For pages
+-- that would otherwise decode hundreds of packed records in one frame.
+function Gear.ListKept(c, name, landed)
+    if type(c) ~= "table" then return NONE end
+    local D = ns.Data
+    if not (D.Clock and D.Clock()) or D.InJob() or D.Has("gear:" .. name .. ":" .. tostring(c), ListKey(c, name)) then
+        return Gear.List(c, name)
+    end
+    local job = "job:gear:" .. name
+    if not D.JobState(job) then
+        -- The page redraws once it ended, also when a gear change dropped it
+        -- (the redraw asks again): a dropped job left it on its loading line.
+        D.Background(job, function() Gear.List(c, name) end, { "gear" }, { budget = D.UI_BUDGET,
+            done = function() if landed and C_Timer and C_Timer.After then C_Timer.After(0, landed) end end })
+    end
+    return nil
+end
+-- The snapshot list as the Gear tab shows it: per snapshot only its time,
+-- level, zone, reason, name, buffs and whether its stats were hidden
+-- (`head = true`, `partial`); a live or already decoded one is the record
+-- itself. heads.at[k] = its place for Gear.Item. Decoding every packed
+-- snapshot on the page's first open cost 3x the garbage of 0.32.0.
+local HEAD_PLAN
+local function StatsShown(text)
+    -- sta is the 3rd and armor the 8th stat of the ordered row (STAT_KEYS).
+    if text:byte(1) ~= 64 then return nil end   -- not "@": a tree, decode it
+    local sta, armor = text:match("^@[^;]*;[^;]*;([^;]*);[^;]*;[^;]*;[^;]*;[^;]*;([^;]*)")
+    return sta ~= nil and sta ~= "" and armor ~= "" or false
+end
+function Gear.SnapshotHeads(c)
+    if type(c) ~= "table" then return NONE end
+    local name = "snapshots"
+    local p, live = PackList(c, name), LiveList(c, name)
+    local key = ns.Data.Key({ "gear" }) .. "|" .. (p and #p or 0) .. "|" .. #live .. "|" .. tostring(live[#live])
+    return ns.Data.Memo("gear:heads:" .. tostring(c), key, function()
+        HEAD_PLAN = HEAD_PLAN or ns.Store.FieldPlan(SPECS.snapshots.spec,
+            { "t", "level", "zone", "reason", "name", "buffs", "partial" }, { "stats" })
+        local out, at = {}, {}
+        local cache = decoded[c] and decoded[c][name]
+        for i = 1, Gear.Count(c, name) do
+            local s = p and p[i]
+            local r
+            if type(s) == "string" then
+                r = cache and cache[s]
+                if not r then
+                    r = ns.Store.UnpackFields(s, HEAD_PLAN, c.links)
+                    if r then
+                        local shown = r.stats ~= "" and StatsShown(r.stats)
+                        if shown == nil then
+                            local full = Decode(c, name, s)
+                            shown = full and Gear.StatsReadable(full.stats)
+                        end
+                        r.stats, r.head = nil, true
+                        r.partial = (r.partial or not shown) and true or false
+                    end
+                end
+            else
+                r = Gear.Item(c, name, i)
+            end
+            if type(r) == "table" then
+                out[#out + 1] = r
+                at[#out] = i
+            end
+            -- Up to 500 decoded: a step each when built ahead (the page's warm-up).
+            ns.Data.Step()
+        end
+        out.at = at
+        return out
+    end)
+end
+
+-- The whole record of the k-th entry of SnapshotHeads.
+function Gear.SnapshotAt(c, k)
+    local heads = Gear.SnapshotHeads(c)
+    local i = heads.at and heads.at[k]
+    local r = i and Gear.Item(c, "snapshots", i)
+    return type(r) == "table" and r or nil
+end
+
+function Gear.Snapshots(c) return Gear.List(c, "snapshots") end
+function Gear.Ledger(c) return Gear.List(c, "ledger") end
+function Gear.Acquired(c) return Gear.List(c, "acquired") end
+
+-- Removes the i-th record of a list (packed or not).
+local function RemoveAt(c, name, i)
+    local p = PackList(c, name)
+    local np = p and #p or 0
+    if i <= np then table.remove(p, i) else table.remove(c[name], i - np) end
+end
+
+local function CanPack()
+    local St = ns.Store
+    return St and St.SavedVersion and St.PackRecord and (St.SavedVersion("gear") or 0) >= 3 or false
+end
+
+-- How many of a list's tables are settled: all but the newest `keep`, and
+-- never a ledger entry of the newest snapshot (Repair may still fill it in).
+local function Settled(c, name)
+    local live = LiveList(c, name)
+    local m = #live - SPECS[name].keep
+    if name == "ledger" and m > 0 then
+        local last = Gear.Last(c, "snapshots")
+        local lastT = type(last) == "table" and last.t or nil
+        if lastT then
+            for i = 1, m do
+                local e = live[i]
+                if type(e) == "table" and (e.snapTime or e.t or 0) >= lastT then m = i - 1 break end
+            end
+        end
+    end
+    return m
+end
+
+-- Packs one list's settled tables, oldest first; the list is changed only at
+-- the end, in one go, and only if the very records that were packed are still
+-- in their places. A delete plus a new snapshot (or a trim at the cap) while
+-- the job paused keeps the length and the first record but shifts the rest:
+-- committing then would bring back the deleted one and lose another, so the
+-- batch is packed again from the list as it is now (a few tries, then the
+-- next run).
+local TRIES = 3
+local function PackOne(c, name, step)
+    for _ = 1, TRIES do
+        local live = c[name]
+        if type(live) ~= "table" then return 0 end
+        local m = Settled(c, name)
+        if m <= 0 then return 0 end
+        if type(c.links) ~= "table" then c.links = {} end
+        local intern = ns.Store.Interner(c.links)
+        local spec, refs, out = SPECS[name].spec, {}, {}
+        for i = 1, m do refs[i] = live[i] end
+        for i = 1, m do
+            out[i] = ns.Store.PackRecord(refs[i], spec, intern) or refs[i]
+            if step and i % 16 == 0 then step() end
+        end
+        local same = c[name] == live and Settled(c, name) >= m
+        for i = 1, m do
+            if not same then break end
+            if live[i] ~= refs[i] then same = false end
+        end
+        if same then
+            local key = SPECS[name].pack
+            if type(c[key]) ~= "table" then c[key] = {} end
+            local p, n = c[key], #live
+            for i = 1, m do p[#p + 1] = out[i] end
+            for i = m + 1, n do live[i - m] = live[i] end
+            for i = n - m + 1, n do live[i] = nil end
+            return m
+        end
+    end
+    return 0
+end
+
+local function CompactLinks(c)
+    local links = c.links
+    if type(links) ~= "table" or #links < LINKS_LOOK then return end
+    local lists = {}
+    for name in pairs(SPECS) do lists[#lists + 1] = PackList(c, name) or {} end
+    local new = ns.Store.CompactDict(lists, links, 0.5)
+    if new then
+        c.links = new
+        decoded[c] = nil
+    end
+end
+
+function Gear.PackChar(c, step)
+    if type(c) ~= "table" then return 0 end
+    local n = 0
+    for _, name in ipairs({ "snapshots", "ledger", "acquired" }) do n = n + PackOne(c, name, step) end
+    CompactLinks(c)
+    return n
+end
+
+function Gear.PackSome()
+    if not CanPack() then return end
+    local keys = {}
+    for key in pairs(db().gear or {}) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        local c = db().gear[key]
+        if type(c) == "table" then Gear.PackChar(c, ns.Data.Step) end
+        ns.Data.Step()
+    end
+end
+
+function Gear.QueuePack()
+    if CanPack() then ns.Data.Background("gear:pack", Gear.PackSome) end
+end
+
+local function MaybePack(c, name)
+    if #LiveList(c, name) >= PACK_AT then Gear.QueuePack() end
+end
+
+-- What an older version gathered while the store was parked (Store's
+-- merge-back; `older` is at this version): each character's snapshots,
+-- ledger entries and sources go after the restored ones in time order, the
+-- seen items and talent / passive sets are added, its character facts
+-- (name, class, level...) are the newer ones.
+function Gear.MergeOlder(d, older)
+    for key, o in pairs(older) do
+        local c = d[key]
+        if type(o) ~= "table" then
+            -- nothing to merge
+        elseif type(c) ~= "table" then
+            d[key] = o
+        else
+            for _, name in ipairs({ "snapshots", "ledger", "acquired" }) do
+                if type(c[name]) ~= "table" then c[name] = {} end
+                local added = {}
+                for i = 1, Gear.Count(o, name) do
+                    local r = Gear.Item(o, name, i)
+                    if type(r) == "table" and type(r.t) == "number" then added[#added + 1] = r end
+                end
+                for i, r in ipairs(added) do r._i = i end
+                table.sort(added, function(x, y)
+                    if x.t ~= y.t then return x.t < y.t end
+                    return x._i < y._i
+                end)
+                for _, r in ipairs(added) do
+                    r._i = nil
+                    c[name][#c[name] + 1] = r
+                end
+            end
+            Gear.TrimAll(c)
+            for _, map in ipairs({ "seen", "talentSets", "passiveSets" }) do
+                if type(o[map]) == "table" then
+                    if type(c[map]) ~= "table" then c[map] = {} end
+                    for k, v in pairs(o[map]) do if c[map][k] == nil then c[map][k] = v end end
+                end
+            end
+            for _, k in ipairs({ "name", "class", "race", "faction", "level" }) do
+                if o[k] ~= nil then c[k] = o[k] end
+            end
+            for k, v in pairs(o) do
+                if c[k] == nil and not SPECS[k] and k ~= "links" and k ~= "snapPack" and k ~= "ledgerPack" and k ~= "acquiredPack" then
+                    c[k] = v
+                end
+            end
+        end
+    end
 end
 
 local function ReadStats()
@@ -180,6 +521,7 @@ end
 
 -- A stored snapshot whose stats were hidden when it was taken.
 function Gear.IsPartial(snap)
+    if snap and snap.head then return snap.partial == true end
     return snap and (snap.partial or not Gear.StatsReadable(snap.stats)) and true or false
 end
 
@@ -279,8 +621,27 @@ function Gear.ConditionDiff(c, a, b)
     return Conditions.Describe(a, b, function(k) return Gear.TalentSet(c, k) end, function(k) return Gear.PassiveSet(c, k) end)
 end
 
-local function Trim(list, max)
-    while #list > max do table.remove(list, 1) end
+-- At most `max` records in a list: the oldest go first (packed before tables).
+local function Trim(c, name, max)
+    while Gear.Count(c, name) > max do RemoveAt(c, name, 1) end
+end
+
+-- Manual snapshots are the player's: past the cap automatic ones go first.
+local function TrimSnapshots(c)
+    while Gear.Count(c, "snapshots") > MAX_SNAPSHOTS do
+        local victim = 1
+        for i = 1, Gear.Count(c, "snapshots") do
+            local s = Gear.Item(c, "snapshots", i)
+            if not (type(s) == "table" and s.reason == "manual") then victim = i break end
+        end
+        RemoveAt(c, "snapshots", victim)
+    end
+end
+
+function Gear.TrimAll(c)
+    TrimSnapshots(c)
+    Trim(c, "ledger", MAX_LEDGER)
+    Trim(c, "acquired", MAX_ACQUIRED)
 end
 
 local function SaveSnapshot(c, cap, reason, name)
@@ -301,29 +662,39 @@ local function SaveSnapshot(c, cap, reason, name)
         snap.passives = cap.passives.sig
     end
     c.snapshots[#c.snapshots + 1] = snap
-    -- Manual snapshots are the player's: trim automatic ones first.
-    while #c.snapshots > MAX_SNAPSHOTS do
-        local victim = 1
-        for i, s in ipairs(c.snapshots) do
-            if s.reason ~= "manual" then victim = i break end
-        end
-        table.remove(c.snapshots, victim)
-    end
+    TrimSnapshots(c)
+    MaybePack(c, "snapshots")
     for _, link in pairs(cap.items) do c.seen[link] = true end
     return snap
 end
 
+-- The newest source of an item: packed records are matched on their link
+-- field without a decode.
 local function SourceOf(c, link)
-    for i = #c.acquired, 1, -1 do
-        local a = c.acquired[i]
-        if a.link == link then return a end
+    local live = LiveList(c, "acquired")
+    for i = #live, 1, -1 do
+        local a = live[i]
+        if type(a) == "table" and a.link == link then return a end
+    end
+    local p = PackList(c, "acquired")
+    if not p or #p == 0 then return nil end
+    local tok = ns.Store.FieldToken(link, type(c.links) == "table" and c.links or nil)
+    if not tok then return nil end
+    for i = #p, 1, -1 do
+        local s = p[i]
+        if type(s) == "string" then
+            if s:match("^[^|]*|([^|]*)") == tok then return Decode(c, "acquired", s) end
+        elseif type(s) == "table" and s.link == link then
+            return s
+        end
     end
     return nil
 end
 
 local function AddLedger(c, entry)
     c.ledger[#c.ledger + 1] = entry
-    Trim(c.ledger, MAX_LEDGER)
+    Trim(c, "ledger", MAX_LEDGER)
+    MaybePack(c, "ledger")
     ns.Data.Changed("gear")
     return entry
 end
@@ -338,11 +709,13 @@ end
 -- character is still at that level in that gear, and recomputes the
 -- measured change of its ledger entry from the snapshot before it.
 local function Repair(c, cap)
+    -- The newest snapshot and its ledger entry are always tables (never packed).
     local s = c and c.snapshots[#c.snapshots]
     if not s or not cap.complete or not Gear.IsPartial(s) then return end
     if s.level ~= cap.level or not SameItems(s.items, cap.items) then return end
     s.stats, s.partial, s.repaired = cap.stats, nil, true
-    local prev = c.snapshots[#c.snapshots - 1]
+    local n = Gear.Count(c, "snapshots")
+    local prev = n > 1 and Gear.Item(c, "snapshots", n - 1) or nil
     for i = #c.ledger, 1, -1 do
         local e = c.ledger[i]
         if e.snapTime == s.t then
@@ -454,7 +827,7 @@ local function LoginCheck()
     local c = Gear.Char()
     if not c then return end
     local cap = Capture()
-    local last = c.snapshots[#c.snapshots]
+    local last = Gear.Last(c, "snapshots")
     if not last then
         SaveSnapshot(c, cap, "first")
     elseif not SameItems(last.items, cap.items) then
@@ -480,9 +853,16 @@ function Gear.TakeSnapshot(name)
     return snap
 end
 
+-- index: in Gear.Snapshots (oldest first; a packed record that cannot be
+-- read is not there, so the record is found by identity).
 function Gear.DeleteSnapshot(key, index)
     local c = db().gear[key]
-    if c and c.snapshots[index] then table.remove(c.snapshots, index) end
+    -- index: the place in the Gear tab's list (Gear.SnapshotHeads).
+    local heads = type(c) == "table" and type(index) == "number" and Gear.SnapshotHeads(c)
+    local i = heads and heads.at and heads.at[index]
+    if not i then return end
+    RemoveAt(c, "snapshots", i)
+    ns.Data.Changed("gear")
 end
 
 function Gear.DeleteCharacter(key)
@@ -563,7 +943,8 @@ function Gear.ScanBags()
             context.money = now
         end
         c.acquired[#c.acquired + 1] = a
-        Trim(c.acquired, MAX_ACQUIRED)
+        Trim(c, "acquired", MAX_ACQUIRED)
+        MaybePack(c, "acquired")
     end)
     c.baseline = true
     -- Every loot lands here: windows redraw only when a new item came in.
@@ -636,7 +1017,7 @@ end
 function Gear.Stats(key)
     local c = key and db().gear[key] or Gear.Char()
     if not c then return 0, 0, 0 end
-    return #c.snapshots, #c.ledger, #c.acquired
+    return Gear.Count(c, "snapshots"), Gear.Count(c, "ledger"), Gear.Count(c, "acquired")
 end
 
 function Gear.Characters()
@@ -792,6 +1173,8 @@ ns.RegisterModule("Gear", {
         gearSources = true,
         gear = {},
     },
+    -- After Store.Load: the settled records packed over the frames after login.
+    init = function() Gear.QueuePack() end,
     events = events,
     onEvent = OnEvent,
     tick = Tick,

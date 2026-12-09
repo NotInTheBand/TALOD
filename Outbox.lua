@@ -38,6 +38,7 @@ local THROTTLE_HOLD, THROTTLE_HOLD_MAX = 15, 120
 -- late; whispers the game already echoed are never the dropped one.
 local THROTTLE_MATCH = 10
 local ECHO_WAIT = 30           -- a whisper with no echo this long after it went is counted as unconfirmed
+Outbox.ECHO_WAIT = ECHO_WAIT
 local MAX_SENT_LOG = 100       -- about the last minutes of whispers at the game's pace
 
 local queueFree = -math.huge   -- GetTime when the last whisper sent is delivered
@@ -100,12 +101,25 @@ end
 
 local pending = {}             -- queued whispers, oldest first: { text, target, key, opts }
 
+-- The name a whisper or invite goes to: never one ending in a bare "-" (a
+-- name kept while the game gave no realm), and on Forever the guild's rule
+-- (Guild.Target: no realm of your own or of your realm group). nil for none.
+local function To(target)
+    if type(target) ~= "string" then return nil end
+    if ns.IS_FOREVER == true and ns.Guild and ns.Guild.Target then target = ns.Guild.Target(target) end
+    target = type(target) == "string" and (target:gsub("%-+$", "")) or ""
+    if target == "" then return nil end
+    return target
+end
+Outbox.To = To
+
 local function Send(text, target, key, opts, send)
     local now = GetTime()
     if not pcall(send, text, "WHISPER", nil, target) then return false, "failed" end
     recent[key] = now
     queueFree = math.max(queueFree, now) + 1 / WHISPERS_PER_SECOND
-    sentLog[#sentLog + 1] = { t = now, target = target, text = text, label = opts.label, onLost = opts.onLost }
+    sentLog[#sentLog + 1] = { t = now, target = target, text = text, label = opts.label, onLost = opts.onLost,
+        onEcho = opts.onEcho }
     while #sentLog > MAX_SENT_LOG do table.remove(sentLog, 1) end
     if opts.onSent then pcall(opts.onSent, text) end
     return true
@@ -132,12 +146,15 @@ end
 --   label            name for the "dropped" notice (default: target).
 --   onLost(entry)    the game's throttle dropped it (a guess: the newest one
 --                    sent); return true when handled, else a notice is printed.
+--   onEcho(entry)    the game echoed it (CHAT_MSG_WHISPER_INFORM): the one
+--                    sign it went out. Never called without the echo.
 -- Returns true (and "queued" when it waits), or false and why: "held",
 -- "busy", "repeat", "failed".
 function Outbox.Whisper(text, target, opts)
     opts = opts or {}
     local send = Fn(C_ChatInfo, "SendChatMessage", "SendChatMessage")
-    if not send or type(target) ~= "string" or type(text) ~= "string" or text == "" then return false, "failed" end
+    target = To(target)
+    if not send or not target or type(text) ~= "string" or text == "" then return false, "failed" end
     local key = "w|" .. target:lower() .. "|" .. text
     if opts.queue then
         if IsPending(key) or IsRepeat(key, GetTime()) then return false, "repeat" end
@@ -157,13 +174,15 @@ end
 function Outbox.Pending() return #pending end
 
 function Outbox.IsQueued(target, text)
-    return type(target) == "string" and type(text) == "string" and IsPending("w|" .. target:lower() .. "|" .. text)
+    target = To(target)
+    return target ~= nil and type(text) == "string" and IsPending("w|" .. target:lower() .. "|" .. text)
 end
 
 -- Texts of the whispers to this player still waiting in the queue, oldest first.
 function Outbox.QueuedFor(target)
     local out = {}
-    if type(target) ~= "string" then return out end
+    target = To(target)
+    if not target then return out end
     local prefix = "w|" .. target:lower() .. "|"
     for _, p in ipairs(pending) do
         if p.key:sub(1, #prefix) == prefix then out[#out + 1] = p.text end
@@ -173,7 +192,8 @@ end
 
 -- Takes a queued whisper out (the player sends it by hand instead).
 function Outbox.Unqueue(target, text)
-    if type(target) ~= "string" or type(text) ~= "string" then return false end
+    target = To(target)
+    if not target or type(text) ~= "string" then return false end
     local key = "w|" .. target:lower() .. "|" .. text
     for i, p in ipairs(pending) do
         if p.key == key then
@@ -216,7 +236,8 @@ end
 local function SendInvite(target)
     if ns.IS_FOREVER == true then return false, "typed" end
     local fn = Fn(C_GuildInfo, "Invite", "GuildInvite")
-    if not fn or type(target) ~= "string" then return false, "failed" end
+    target = To(target)
+    if not fn or not target then return false, "failed" end
     local now = GetTime()
     local key = "g|" .. target:lower()
     if IsRepeat(key, now) then return false, "repeat" end
@@ -229,7 +250,8 @@ Outbox.GuildInvite = SendInvite
 -- The game blocked that invite (ADDON_ACTION_BLOCKED, the call returned as
 -- if it went): it is no repeat, the next click may send it.
 function Outbox.ForgetInvite(target)
-    if type(target) == "string" then recent["g|" .. target:lower()] = nil end
+    target = To(target)
+    if target then recent["g|" .. target:lower()] = nil end
 end
 
 -- On the tick: queued whispers while the pace allows.
@@ -238,12 +260,34 @@ Outbox.Drain = Drain
 -- One party invite. Returns true, or false and why: "repeat", "failed".
 function Outbox.PartyInvite(target)
     local fn = Fn(C_PartyInfo, "InviteUnit", "InviteUnit")
-    if not fn or type(target) ~= "string" then return false, "failed" end
+    target = To(target)
+    if not fn or not target then return false, "failed" end
     local now = GetTime()
     local key = "p|" .. target:lower()
     if IsRepeat(key, now) then return false, "repeat" end
     if not pcall(fn, target) then return false, "failed" end
     recent[key] = now
+    return true
+end
+
+-- One line to your own group's chat ("PARTY", "RAID" or "INSTANCE_CHAT"):
+-- the mana calls (Groups.lua), which the player switched on. It shares the
+-- whisper pace and throttle hold, and the same line to the same channel within
+-- REPEAT_GUARD is a repeat. Returns true, or false and why: "held", "repeat",
+-- "failed".
+-- [VERIFY] Forever: whether the game takes a group line from an addon outside
+-- a click (in and out of combat, in an instance).
+local GROUP_CHANNELS = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
+function Outbox.Group(text, channel)
+    local send = Fn(C_ChatInfo, "SendChatMessage", "SendChatMessage")
+    if not send or not GROUP_CHANNELS[channel] or type(text) ~= "string" or text == "" then return false, "failed" end
+    if Outbox.Hold() > 0 then return false, "held" end
+    local now = GetTime()
+    local key = "c|" .. channel .. "|" .. text
+    if IsRepeat(key, now) then return false, "repeat" end
+    if not pcall(send, text, channel) then return false, "failed" end
+    recent[key] = now
+    queueFree = math.max(queueFree, now) + 1 / WHISPERS_PER_SECOND
     return true
 end
 
@@ -327,19 +371,42 @@ local function FirstWord(name)
     return (name:lower():match("^[^%s%-]+")) or name:lower()
 end
 
--- CHAT_MSG_WHISPER_INFORM: the game sent it. Marks the oldest matching
--- whisper not echoed yet (the same text twice is two echoes).
+-- A name compared whole: lowercased, your own realm taken off the end,
+-- "-" and spaces alike ("Aaron Smith-Realm", "Aaron-Smith" and "Aaron Smith"
+-- are one; "Bob-Otherrealm" is not "Bob").
+local function WholeName(name)
+    local n = name:lower()
+    local realm = S.Call(GetRealmName)
+    if type(realm) == "string" and realm ~= "" then
+        for _, r in ipairs({ realm:lower(), (realm:lower():gsub("[%s']", "")) }) do
+            if #n > #r + 1 and n:sub(-(#r + 1)) == "-" .. r then n = n:sub(1, -(#r + 2)) break end
+        end
+    end
+    return (n:gsub("[%s%-]+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+-- CHAT_MSG_WHISPER_INFORM: the game sent it. Marks one whisper of that text
+-- not echoed yet (the same text twice is two echoes): the oldest one to the
+-- name the echo gives whole, else the only one whose first name matches and
+-- that went out within ECHO_WAIT. Two such (two players sharing a first
+-- name, the same text): neither is marked, both stay unconfirmed. An echo
+-- is never given to a whisper it may not belong to.
 function Outbox.OnEcho(text, target)
     text, target = S.Value(text), S.Value(target)
     if type(text) ~= "string" or type(target) ~= "string" or target == "" then return false end
-    local who = FirstWord(target)
+    local whole, who, now = WholeName(target), FirstWord(target), GetTime()
+    local pick, loose, n = nil, nil, 0
     for _, e in ipairs(sentLog) do
-        if not e.echoed and e.text == text and FirstWord(e.target) == who then
-            e.echoed = true
-            return true
+        if not e.echoed and e.text == text then
+            if WholeName(e.target) == whole then pick = e break end
+            if FirstWord(e.target) == who and now - e.t <= ECHO_WAIT then loose, n = e, n + 1 end
         end
     end
-    return false
+    pick = pick or (n == 1 and loose) or nil
+    if not pick then return false end
+    pick.echoed = true
+    if pick.onEcho then pcall(pick.onEcho, pick) end
+    return true
 end
 
 -- Whispers sent in the last `seconds` (default 5 min) the game never

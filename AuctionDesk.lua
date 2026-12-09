@@ -59,32 +59,64 @@ local function LinkID(link) return type(link) == "string" and tonumber(link:matc
 -- duration, the posts it is based on, the share per hour (nil: no post with a
 -- duration), your usual hours (nil: unknown), and whether your posts used
 -- more than one duration. Kept until the economy data changes (every plan asks).
+local function RateKey() return ns.Data.Key("economy.auctions") .. "|" .. Desk.MinDeposit() end
 function Desk.DepositRate()
-    local v = ns.Data.Memo("desk:deposit", ns.Data.Key("economy"), Desk.BuildDepositRate)
+    local v = ns.Data.Memo("desk:deposit", RateKey(), Desk.BuildDepositRate)
     return v[1], v[2], v[3], v[4], v[5]
 end
 
+-- "24 h" -> 24, a bare game code through Economy's mapping, nil when unknown.
 local function DurationHours(text)
-    local h = type(text) == "string" and tonumber(text:match("^(%d+)")) or nil
-    return (h and h > 0) and h or nil
+    return ns.Economy and ns.Economy.DurationHours(text) or nil
 end
 
+-- For Sell junk, posts that paid the lowest deposit seen (within 1 copper),
+-- or no more than the minimum deposit (Desk.MinDeposit), are left out: that
+-- is the game's minimum, which says nothing about the share (20 cheap herbs
+-- paying a 1 silver minimum would read as 5x their vendor price, and every
+-- item's deposit would be counted 5x too high, so valuable items would look
+-- like junk). Posts whose length cannot be read are left out too. Plans keep
+-- every post. A deposit saved under the minimum (logged before the floor
+-- was known) is read as the minimum: the saved log is never changed.
 function Desk.BuildDepositRate()
-    local ratios, perHour, hours, kinds, nKinds = {}, {}, {}, {}, 0
+    local all = { ratios = {}, perHour = {}, hours = {}, kinds = {}, nKinds = 0 }
+    local over = { ratios = {}, perHour = {}, hours = {}, kinds = {}, nKinds = 0 }
+    local lowest, posts = nil, 0
+    local floor = Desk.MinDeposit()
+    local function Paid(a)
+        return (type(a.deposit) == "number" and a.deposit > 0) and math.max(floor, a.deposit) or nil
+    end
     for _, c in pairs(db().economy or {}) do
         for _, a in ipairs(c.auctions or {}) do
-            local id = LinkID(a.name)
-            if id and type(a.deposit) == "number" and a.deposit > 0 then
+            local dep = Paid(a)
+            if dep then
+                posts = posts + 1
+                if not lowest or dep < lowest then lowest = dep end
+            end
+        end
+    end
+    local function Add(set, r, h)
+        set.ratios[#set.ratios + 1] = r
+        if h then
+            set.perHour[#set.perHour + 1] = r / h
+            set.hours[#set.hours + 1] = h
+            if not set.kinds[h] then set.kinds[h], set.nKinds = true, set.nKinds + 1 end
+        end
+    end
+    local walked = 0
+    for _, c in pairs(db().economy or {}) do
+        for _, a in ipairs(c.auctions or {}) do
+            -- Each post reads its item: a pause every 32 in the warm-up.
+            walked = walked + 1
+            if walked % 32 == 0 then ns.Data.Step() end
+            local id, dep = LinkID(a.name), Paid(a)
+            if id and dep then
                 local _, _, _, sell = Market.ItemInfo(id)
                 if type(sell) == "number" and sell > 0 then
-                    local r = a.deposit / (sell * (a.count or 1))
-                    ratios[#ratios + 1] = r
-                    local h = DurationHours(a.duration)
-                    if h then
-                        perHour[#perHour + 1] = r / h
-                        hours[#hours + 1] = h
-                        if not kinds[h] then kinds[h], nKinds = true, nKinds + 1 end
-                    end
+                    local r, h = dep / (sell * (a.count or 1)), DurationHours(a.duration)
+                    Add(all, r, h)
+                    -- A post whose length is unknown is not taken as the usual length.
+                    if dep > lowest + 1 and dep > floor + 1 and h then Add(over, r, h) end
                 end
             end
         end
@@ -93,31 +125,61 @@ function Desk.BuildDepositRate()
         table.sort(list)
         return #list > 0 and list[math.floor((#list + 1) / 2)] or nil
     end
-    local hourly, usualHours = Mid(perHour), Mid(hours)
-    local rate = (hourly and usualHours) and hourly * usualHours or Mid(ratios) or Desk.DEPOSIT_FALLBACK
-    return { rate, #ratios, hourly, usualHours, nKinds > 1 }
+    local function Rate(set)
+        local hourly, usualHours = Mid(set.perHour), Mid(set.hours)
+        return (hourly and usualHours) and hourly * usualHours or Mid(set.ratios) or Desk.DEPOSIT_FALLBACK, hourly, usualHours
+    end
+    local rate, hourly, usualHours = Rate(all)
+    local jRate, jHourly = Rate(over)
+    return { rate, #all.ratios, hourly, usualHours, all.nKinds > 1, lowest, posts, jRate, #over.ratios, jHourly }
+end
+
+-- Sell junk's learned rate: as DepositRate (rate, posts, per hour), from the
+-- posts that paid more than the lowest deposit seen.
+function Desk.JunkDepositRate()
+    local v = ns.Data.Memo("desk:deposit", RateKey(), Desk.BuildDepositRate)
+    return v[8], v[9], v[10]
+end
+
+-- The lowest deposit the game charged on your posts (copper; one saved under
+-- the minimum reads as the minimum) and how many posts carried one: the probe
+-- line that confirms the minimum per client.
+function Desk.LowestDeposit()
+    local v = ns.Data.Memo("desk:deposit", RateKey(), Desk.BuildDepositRate)
+    return v[6], v[7] or 0
 end
 
 -- Deposit for posting `units` of an item (copper), nil without a vendor
 -- price: the deposit is a share of it, and an unknown is never 0. hours: the
 -- auction's duration; nil = your usual duration (a plan's assumption).
--- [VERIFY] the modern auction house charges at least 1 silver per auction;
--- not modelled until checked on Forever.
+-- Never under Desk.MinDeposit() per auction (one listing, whatever its
+-- stack): on WoW Forever the game's minimum deposit is 1 silver (100 copper;
+-- a patch note said 1 copper, the game charges 1 silver). Classic Era's is not
+-- known [VERIFY: /talod probe "deposit" line, the lowest deposit charged on
+-- your posts]; it keeps the low floor of 1 copper, since a deposit assumed too
+-- high lowers the Auction House net and would push valuable items to the vendor.
+Desk.MIN_DEPOSIT_FOREVER = 100
+Desk.MIN_DEPOSIT = 1           -- Classic Era
+function Desk.MinDeposit() return ns.IS_FOREVER and Desk.MIN_DEPOSIT_FOREVER or Desk.MIN_DEPOSIT end
+
 function Desk.Deposit(id, units, hours)
     local _, _, _, sell = Market.ItemInfo(id)
     if type(sell) ~= "number" or sell <= 0 then return nil end
     local rate, _, hourly = Desk.DepositRate()
     if hours and hourly then rate = hourly * hours end
-    return math.floor(sell * (units or 1) * rate + 0.5)
+    return math.max(Desk.MinDeposit(), math.floor(sell * (units or 1) * rate + 0.5))
 end
 
 -- One unit's share of a post's deposit, not rounded (nil without a vendor
 -- price): a per-unit value multiplied by the units must not carry a
 -- whole-copper rounding per unit (3c vendor: 0.45c, not 0; 10c: 1.5c, not 2).
-function Desk.DepositUnit(id)
+-- The minimum is per listing: posted `units` at a time (default 1), each
+-- carries its share of it (1 silver over a stack of 20: 5c each).
+function Desk.DepositUnit(id, units)
     local _, _, _, sell = Market.ItemInfo(id)
     if type(sell) ~= "number" or sell <= 0 then return nil end
-    return sell * Desk.DepositRate()
+    units = math.max(1, math.floor(units or 1))
+    return math.max(Desk.MinDeposit(), sell * units * Desk.DepositRate()) / units
 end
 
 -- What posting `units` once is worth, with sell rate r (nil: unknown):
@@ -168,7 +230,8 @@ end
 
 -- Plans and lists read prices, ladders and your auctions: kept until one
 -- changes (Data.lua), or their age runs out (below).
-local SOURCES = { "prices", "economy" }
+-- economy.auctions: only the auction logs (Economy.lua), not every gold change.
+local SOURCES = { "prices", "economy.auctions" }
 -- base: Data.Key(SOURCES) when the caller already has it (a walk over every
 -- ladder asks for thousands of plans: the key is read once, not per plan).
 -- maxAge: LIST_AGE by default. Lists filter on ages (FRESH an hour, OLD two
@@ -242,7 +305,7 @@ end
 -- Desk.Deposit with the vendor price and the rate already read (a plan asks for each step).
 local function DepositFor(sell, units, rate)
     if type(sell) ~= "number" or sell <= 0 then return nil end
-    return math.floor(sell * units * rate + 0.5)
+    return math.max(Desk.MinDeposit(), math.floor(sell * units * rate + 0.5))
 end
 
 local ladderCols = { u = {}, q = {}, m = {} }
@@ -401,7 +464,7 @@ function Desk.BuildOpportunities()
             out[#out + 1] = plan
         end
     end
-    ns.Utils.SortBy(out, function(p) return ns.Utils.NumKey(p.best.profit, true) end)
+    ns.Utils.SortBy(out, function(p) return ns.Utils.NumKey(p.best.profit, true) end, true)
     return out
 end
 
@@ -432,7 +495,7 @@ function Desk.BuildMarkets(sort, search)
         name = function(p) return p.name end,
         recent = function(p) return N(p.ladder.t, true) .. p.name end,
     }
-    return ns.Utils.SortBy(out, keyOf[sort] or keyOf.profit)
+    return ns.Utils.SortBy(out, keyOf[sort] or keyOf.profit, true)
 end
 
 ---------------------------------------------------------------------------
@@ -476,7 +539,7 @@ function Desk.BuildDeals()
     return ns.Utils.SortBy(out, function(d)
         local group = d.totalGain and (d.totalGain > 0 and "0" or "2") or "1"
         return group .. ns.Utils.NumKey(d.totalGain or d.gainIfAll or d.gain, true)
-    end)
+    end, true)
 end
 
 ---------------------------------------------------------------------------
@@ -679,7 +742,7 @@ end
 ---------------------------------------------------------------------------
 -- Overview numbers
 ---------------------------------------------------------------------------
-function Desk.Summary()
+local function BuildSummary()
     local listings = Desk.Listings()
     -- unpriced: listings without a buyout (bid only, or not read): never counted as 0.
     local value, undercut, overdue, unpriced = 0, 0, 0, 0
@@ -695,10 +758,30 @@ function Desk.Summary()
     for _, e in pairs(Prices.AllLadders()) do
         ladders = ladders + 1
         if type(e.t) == "number" and (not newest or e.t > newest) then newest = e.t end
+        ns.Data.Step()
     end
     local items = Prices.Count()
     return { listings = listings, listed = #listings.list - overdue, value = value, unpriced = unpriced, undercut = undercut, overdue = overdue,
         ladders = ladders, ladderNewest = newest, items = items }
+end
+
+-- Kept like the listings (a minute at most): the page list asks for it
+-- every few seconds, and a walk over every ladder each time was up to 7 ms.
+local function SummaryChar() return ns.Gear and ns.Gear.CharKey and ns.Gear.CharKey() end
+function Desk.Summary()
+    return Kept("summary", SummaryChar(), BuildSummary, nil, 60)
+end
+
+-- The summary when it is kept for the current data, else the last one (nil
+-- before any) while a background job builds it: for status lines.
+function Desk.SummaryKept()
+    local D = ns.Data
+    local key = D.Key(SOURCES) .. "|" .. tostring(SummaryChar())
+    if not (D.Clock and D.Clock()) or D.InJob() or D.Has("desk:summary", key, 60) then return Desk.Summary() end
+    if not D.JobState("job:desk:summary") then
+        D.Background("job:desk:summary", function() Desk.Summary() end, nil, { budget = D.UI_BUDGET })
+    end
+    return D.Peek("desk:summary")
 end
 
 ---------------------------------------------------------------------------
@@ -719,17 +802,23 @@ local function Slash(command, rest)
         return true
     end
     -- An item: its control plan in chat, and Prices on it with its ladder.
-    local needle, found = rest:lower(), nil
-    for id in pairs(Prices.AllLadders()) do
-        local name = Market.ItemInfo(id)
-        if name:lower() == needle then found = id break end
-        if not found and name:lower():find(needle, 1, true) then found = id end
+    -- A ladder of bid-only auctions has no plan: a partial name prefers one with buyouts.
+    local needle, found, foundPriced = rest:lower(), nil, false
+    for id, e in pairs(Prices.AllLadders()) do
+        local name = tostring(Market.ItemInfo(id) or ""):lower()
+        local priced = type(e) == "table" and type(e.l) == "string" and e.l ~= ""
+        if name == needle then found, foundPriced = id, priced break end
+        if name:find(needle, 1, true) and (not found or (priced and not foundPriced)) then found, foundPriced = id, priced end
     end
     if not found then
         ns.Print("\"" .. rest .. "\": no full look at its auctions yet (search it on the Auction House, or a full scan).")
         return true
     end
     local plan = Desk.Detail(found)
+    if not plan then
+        ns.Print(Market.ItemText(found) .. ": only bid-only auctions (no buyout) at your last look, so no plan.")
+        return true
+    end
     local L = plan.ladder
     ns.Print(string.format("%s: %d units in %d auctions, %s ago.", Market.ItemText(found), L.units, L.auctions or 0, Prices.Age(L.t)))
     local function Q(c) return c and Money(c) or "?" end

@@ -34,12 +34,7 @@ local function NameText(full, classFile)
     return Hex(ns.ClassColor(classFile)) .. Guild.Short(full) .. "|r"
 end
 
-local function Paint(b, on)
-    b.borderColor = on and COLORS.accent or nil
-    local col = on and COLORS.accent or COLORS.border
-    b:SetBorderColor(col[1], col[2], col[3], 1)
-    b.label:SetTextColor(on and 1 or 0.45, on and 1 or 0.45, on and 1 or 0.45)
-end
+local Paint = Style.PaintToggle
 
 -- A card's list area with a centered note for when the list does not apply.
 local function Note(parent)
@@ -64,6 +59,7 @@ local function StatusOf(r)
     -- Whisper-first: they answered, the invite is yours to type.
     if r.status == "asked" and r.replied then return { "replied: invite?", HEX.gold } end
     if Guild.InviteCheck(r) == "unconfirmed" then return { "unconfirmed", HEX.gold } end
+    if Guild.AutoNo(r) and r.status == "skipped" then return { "declined (auto)", HEX.bad } end
     if r.saidNo and r.status == "skipped" then return { "said no", HEX.bad } end
     return STATUS[r.status] or { tostring(r.status or "?"), HEX.muted }
 end
@@ -77,10 +73,7 @@ end
 UI.NeedsCommand = NeedsCommand
 
 -- The game takes a guild invite only when you type it: the click shows the
--- command, you press Enter, paste and press Enter again.
-local function CopyInvite(full)
-    return ns.Utils.Copy(Guild.InviteCommand(full), "invite command")
-end
+-- command, you press Enter, paste and press Enter again (CopyInvite, below).
 local COMMAND_TIP = "The game takes a guild invite only when you type it. The click shows the command to copy: "
     .. "press Enter, paste it, press Enter."
 
@@ -784,9 +777,36 @@ end
 -- invite, or on Forever the command to copy) is the send button on the row
 -- and in the conversation, so reading a reply can never send by accident.
 ---------------------------------------------------------------------------
+-- Whether your whisper went out (Guild.Delivery / LineDelivery): "sent" with
+-- the game's own ready-check tick (always there, no new media), else "not
+-- confirmed" in the unknown tone. Never shown as sent without the echo.
+local SENT_MARK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:0|t"
+local function DeliveryTag(state)
+    if state == "sent" then return HEX.good .. "sent|r " .. SENT_MARK end
+    if state == "unconfirmed" then return ns.ColorCode("unknown") .. "not confirmed|r" end
+    if state == "sending" then return HEX.muted .. "sending...|r" end
+end
+UI.DeliveryTag = DeliveryTag
+-- Short marks for the conversation's redraw key (the key is matched by text).
+local DELIVERY_KEY = { sent = "+", sending = "~", unconfirmed = "?" }
+
+-- The tooltip line: what is known and when.
+local function DeliveryTip(state, at)
+    local when = type(at) == "number" and date("%b %d %H:%M", at) or nil
+    if state == "sent" then
+        return HEX.good .. "Whisper sent|r " .. SENT_MARK .. (when and (HEX.muted .. "  the game showed it " .. when .. "|r") or "")
+    elseif state == "unconfirmed" then
+        return ns.ColorCode("unknown") .. "Whisper not confirmed|r" .. HEX.muted .. (when and ("  (went out " .. when .. ")") or "")
+            .. ": the game never showed it as sent, so it may not have reached them.|r"
+    elseif state == "sending" then
+        return HEX.muted .. "Whisper sending" .. (when and (" since " .. when) or "") .. ": waiting for the game to show it.|r"
+    end
+end
+
 local function ChatLine(full, r, c)
     local who = c.me and (HEX.compare .. "You|r") or NameText(full, r.classFile)
-    return HEX.muted .. date("%b %d %H:%M", c.t) .. "|r  " .. who .. ": " .. c.text
+    local tag = c.me and DeliveryTag(Guild.LineDelivery(r, c))
+    return HEX.muted .. date("%b %d %H:%M", c.t) .. "|r  " .. who .. ": " .. c.text .. (tag and ("  " .. tag) or "")
 end
 UI.ChatLine = ChatLine
 
@@ -811,6 +831,15 @@ local CHIPS = {
     { key = "blocked", label = "Blocked" },
 }
 UI.INVITED_CHIPS = CHIPS
+-- A second row: what their newest reply sounds like (Guild.LastReplyKind, a
+-- guess from the words; "no thanks" replies are under Declined above).
+local KIND_CHIPS = {
+    { key = "wants", label = "Wants invite" },
+    { key = "asks", label = "Questions" },
+    { key = "auto", label = "Auto-replies" },
+}
+UI.INVITED_KIND_CHIPS = KIND_CHIPS
+local KIND_CHIP = { invite = "wants", question = "asks", auto = "auto" }
 local WAITING = { asked = true, inviting = true, invited = true, uninvited = true }
 
 -- The conversations filtered by the words said; kept until a conversation
@@ -837,6 +866,95 @@ local function HasTalk(r)
     end
     return false
 end
+
+-- What a reply sounds like (Guild.LineKind), marked after it as a guess only:
+-- the mark never does anything; the player reads and decides.
+local KIND_MARK = {
+    invite = { "  (sounds like a yes: a guess)", HEX.gold },
+    declined = { "  (sounds like a no: a guess)", HEX.muted },
+    softno = { "  (soft no: a guess)", HEX.muted },
+    auto = { "  (auto-reply: a guess)", HEX.muted },
+}
+local function KindMark(r, i, full)
+    local m = KIND_MARK[Guild.LineKind(r, i, full) or ""]
+    return m and (m[2] .. m[1] .. "|r") or ""
+end
+UI.SoundsLikeYes = Guild.SoundsLikeYes
+
+local function NoReplyText(full)
+    -- A whisper came whose sender the game hid: it may be theirs (unknown).
+    local r = Guild.Recruit(full)
+    local since = r and tonumber(r.invited or r.t)
+    if Guild.HiddenSenderSince and Guild.HiddenSenderSince(since) then
+        return HEX.unknown .. "A whisper came in whose sender the game hid: whether " .. Guild.Short(full)
+            .. " replied could not be read (see the chat window).|r"
+    end
+    return HEX.unknown .. "No reply from " .. Guild.Short(full) .. " yet.|r"
+end
+UI.NoReplyText = NoReplyText
+
+-- Plain text for the copy box: no colours or links from the chat, short lines.
+local function PlainChat(text)
+    text = type(text) == "string" and text or "?"
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1"):gsub("|T.-|t", "")
+    if #text > 90 then text = text:sub(1, 87) .. "..." end
+    return text
+end
+
+local TALK_LINES = 4
+-- The last lines of your whispers with this player (what you sent, what they
+-- answered, with times), from the conversation Guild already records: nothing
+-- is asked or sent for it.
+function UI.InviteTalk(full, max)
+    local r = type(full) == "string" and Guild.Recruit(full)
+    local chat = r and r.chat or {}
+    local lines = {}
+    if #chat > 0 then lines[1] = HEX.muted .. "Your whispers with " .. Guild.Short(full) .. ":|r" end
+    local today = date("%Y%m%d")
+    for i = math.max(1, #chat - (max or TALK_LINES) + 1), #chat do
+        local c = chat[i]
+        local t = tonumber(c.t)
+        local when = not t and "?" or date(date("%Y%m%d", t) == today and "%H:%M" or "%b %d %H:%M", t)
+        local who = c.me and (HEX.compare .. "You|r") or NameText(full, r.classFile)
+        lines[#lines + 1] = HEX.muted .. when .. "|r  " .. who .. ": " .. PlainChat(c.text) .. KindMark(r, i, full)
+    end
+    if not HasTalk(r) then lines[#lines + 1] = NoReplyText(full) end
+    return lines
+end
+
+-- Brings up Recruit › Invited with this player selected (their conversation in
+-- the pane). Never in combat. Returns true when it is shown.
+function UI.ShowConversation(full)
+    if type(full) ~= "string" or not Guild.Recruit(full) then return false end
+    if (InCombatLockdown and InCombatLockdown()) or ns.InCombat() then return false end
+    state.chat = full
+    if not (ns.Nav and ns.Nav.Go and ns.Nav.Go("recruit", "invited")) then UI.Show("invited") end
+    local v = views.invited
+    if v and state.chat ~= full then
+        -- A words search left them out: cleared, so they show.
+        if v.list.searchBox then v.list.searchBox:SetText("") end
+        v.list.search = ""
+        state.replyWords = ""
+        v.words:SetText("")
+        state.chat = full
+        UI.Refresh()
+    end
+    return state.chat == full
+end
+
+-- The /ginvite copy step, from every place that opens it. The command comes
+-- with their conversation, so the invite goes to someone who said yes, not
+-- just someone who answered: its last lines in the copy box, and out of
+-- combat Recruit › Invited with them selected. Nothing is sent, and the chat
+-- box is never opened or filled (a tainted one can break the typed /ginvite).
+local function CopyInvite(full)
+    if type(full) ~= "string" then return false end
+    UI.ShowConversation(full)
+    -- Their lines are in front of you now: read.
+    Guild.MarkRead(full)
+    return ns.Utils.Copy(Guild.InviteCommand(full), "invite command", table.concat(UI.InviteTalk(full), "\n"))
+end
+UI.CopyInvite = CopyInvite
 
 -- What a click on an Invited row did before it only selected: read from the
 -- record now, with the rules the rows were built with.
@@ -899,8 +1017,16 @@ UI.SameAction = SameAction
 
 -- The row's send button (Style.List opts.rowButton). The action is read
 -- again at the click: the row may be older than the record.
+local PUT_BACK_TIP = "Not a no: puts them back as they were before (they can be asked and invited again). Sends nothing."
 local function InvitedButton(item)
     if not item.full then return nil end
+    if Guild.AutoNo(Guild.Recruit(item.full)) then
+        return { label = "Not a no", width = 92, tooltip = { PUT_BACK_TIP },
+            onClick = function(it)
+                if it and it.full and Guild.AutoNo(Guild.Recruit(it.full)) then Guild.SaidNo(it.full, false) end
+                UI.Refresh()
+            end }
+    end
     local a = InvitedAction(item.full)
     if not a then return nil end
     return { label = a.label, kind = "send", width = 92, tooltip = { a.tip },
@@ -909,6 +1035,9 @@ local function InvitedButton(item)
             if SameAction(now, a) then now.run() else UI.Refresh() end
         end }
 end
+
+-- Unread lines a row tooltip shows (all of them, or none is marked read).
+local TIP_UNREAD = 3
 
 -- x: a live record's { full, r }, or a cold record's name (read when drawn).
 local function InvitedRow(x)
@@ -927,12 +1056,17 @@ local function InvitedRow(x)
     local command = NeedsCommand(r)
     local queued = r.unsent and Guild.OpenerQueued(full)
     local inviteIn = r.status == "inviting" and Guild.InviteIn(full)
+    -- "Ignores you" already says it did not reach them.
+    local delivery, deliveredAt
+    if not r.ignoring then delivery, deliveredAt = Guild.Delivery(r) end
+    local deliveryTag = delivery ~= "sending" and DeliveryTag(delivery)
     return {
         label = r.t and date("%b %d %H:%M", r.t) or "?",
         text = NameText(full, r.classFile) .. HEX.muted .. "  " .. (r.level and (r.level .. " ") or "")
             .. (r.classFile and ns.ClassName(r.classFile) or "") .. (r.zone and ("  ·  " .. r.zone) or "") .. "|r"
             .. (r.replied and (HEX.good .. "  replied|r") or "")
             .. (r.ignoring and (HEX.gold .. "  ignores you|r") or "")
+            .. (deliveryTag and ("  " .. deliveryTag) or "")
             .. (queued and (HEX.muted .. "  message queued|r") or unsent and (HEX.gold .. "  no message|r") or "")
             .. (inviteIn and (inviteIn > 0 and string.format("%s  invite in %d s|r", HEX.muted, math.ceil(inviteIn))
                 or (HEX.bad .. "  invite ready|r")) or ""),
@@ -943,6 +1077,8 @@ local function InvitedRow(x)
                 lines[#lines + 1] = "Invited " .. r.invites .. "x" .. (r.by and (", last by " .. r.by) or "")
             end
             if r.whisper then lines[#lines + 1] = HEX.muted .. "Whisper: " .. r.whisper .. "|r" end
+            local deliveryLine = delivery and DeliveryTip(delivery, deliveredAt)
+            if deliveryLine then lines[#lines + 1] = deliveryLine end
             if queued then
                 lines[#lines + 1] = HEX.muted .. "Your message waits its turn (the game sends about one whisper a second).|r"
             elseif r.unsent then
@@ -950,7 +1086,10 @@ local function InvitedRow(x)
             end
             local check = CheckText(r)
             if check then lines[#lines + 1] = check end
-            if r.status == "asked" then
+            if Guild.AutoNo(r) then
+                lines[#lines + 1] = HEX.bad .. "Marked declined: their reply was a clear no (a guess from their words).|r"
+                lines[#lines + 1] = HEX.muted .. "Not a no button: puts them back.|r"
+            elseif r.status == "asked" then
                 lines[#lines + 1] = r.replied and (HEX.gold .. "They answered: invite them now.|r")
                     or (HEX.muted .. "Whispered. Nothing is invited until you type /ginvite.|r")
             end
@@ -963,6 +1102,30 @@ local function InvitedRow(x)
                 lines[#lines + 1] = HEX.gold .. "The guild invite was not sent (the game refused it, or you reloaded first).|r"
             end
             if r.replied then lines[#lines + 1] = "They whispered back " .. date("%b %d %H:%M", r.replied) end
+            -- Their unread lines (up to TIP_UNREAD), else their last line. Read
+            -- only when every unread line is shown here.
+            local chat = r.chat or {}
+            local unread = r.unread and Guild.UnreadLines(r, full) or {}
+            if #unread > 0 then
+                local n = math.min(#unread, TIP_UNREAD)
+                lines[#lines + 1] = HEX.muted .. (#unread == 1 and "Last reply:|r" or "Unread replies:|r")
+                for j = n, 1, -1 do
+                    local i = unread[j]
+                    lines[#lines + 1] = "  " .. PlainChat(chat[i].text) .. KindMark(r, i, full)
+                end
+                if n < #unread then
+                    lines[#lines + 1] = HEX.gold .. (#unread - n) .. " older unread: open the conversation.|r"
+                else
+                    Guild.MarkRead(full)
+                end
+            else
+                for i = #chat, 1, -1 do
+                    if not chat[i].me then
+                        lines[#lines + 1] = HEX.muted .. "Last reply:|r " .. PlainChat(chat[i].text) .. KindMark(r, i, full)
+                        break
+                    end
+                end
+            end
             lines[#lines + 1] = HEX.white .. "Click|r: open the conversation (sends nothing)"
             local a = InvitedAction(full)
             if a then lines[#lines + 1] = HEX.white .. a.label .. "|r button: " .. a.tip end
@@ -988,10 +1151,13 @@ end
 
 -- Live + newest cold rows (every player ever invited: thousands), also built
 -- after login by the window's warm-up. Rows only; the search adds its own.
+local GroupItems   -- below: the chip lists of a set of rows
 local function InvitedBase()
     return ns.Data.List(nil, {
-        -- maxAge: an invite turns "unconfirmed" by time alone.
-        name = "guild:invited", sources = { "guild" }, maxAge = 15, row = InvitedRow,
+        -- maxAge: an invite turns "unconfirmed" by time alone. The chip lists
+        -- are built with the rows (one build, in the background while shown).
+        name = "guild:invited", sources = { "guild", "guild.replies" }, maxAge = 15, row = InvitedRow,
+        after = function(extra) extra.chips = GroupItems(extra.rows) end,
         build = function(add)
             local counts = {}
             local recruits = Guild.Recruits()
@@ -1041,6 +1207,11 @@ local function InvitedBase()
     })
 end
 
+-- Rebuilt from the background while the page shows (a reply burst would
+-- otherwise rebuild every row in the reply's own frame).
+ns.Data.Lazy("guild:invited")
+ns.Data.Lazy("guild:invited:groups")
+
 -- The cold players beyond the listed ones whose name has the searched text.
 local function InvitedFound(base, needle)
     local g = Guild.Data()
@@ -1084,11 +1255,11 @@ end
 
 -- The listed players under each filter, with the counts; kept until the
 -- list or a conversation changes.
-local function Grouped(items)
+function GroupItems(items)
     local g = Guild.Data()
-    return ns.Data.Memo("guild:invited:groups", ns.Data.Key("guild.replies") .. "|" .. tostring(items) .. "|" .. tostring(g), function()
-        local lists = { all = items, replied = {}, waiting = {}, joined = {}, declined = {}, blocked = {} }
-        local counts = { all = 0, replied = 0, waiting = 0, joined = 0, declined = 0, blocked = 0 }
+    do
+        local lists = { all = items, replied = {}, waiting = {}, joined = {}, declined = {}, blocked = {}, wants = {}, asks = {}, auto = {} }
+        local counts = { all = 0, replied = 0, waiting = 0, joined = 0, declined = 0, blocked = 0, wants = 0, asks = 0, auto = 0 }
         if not g then return { lists = lists, counts = counts } end
         local function Put(key, item)
             local l = lists[key]
@@ -1096,18 +1267,31 @@ local function Grouped(items)
             counts[key] = counts[key] + 1
         end
         for i, item in ipairs(items) do
-            if i % 64 == 0 then ns.Data.Step() end
+            if i % 16 == 0 then ns.Data.Step() end
             if item.full then
                 counts.all = counts.all + 1
                 local replied, waiting, joined, declined, blocked = ChipFlags(item, g)
                 if replied then Put("replied", item) end
                 if waiting then Put("waiting", item) end
                 if joined then Put("joined", item) end
-                if declined then Put("declined", item) end
+                -- What their newest reply sounds like: live records only (a
+                -- packed one is settled, its conversation over).
+                local r = not item.cold and g.recruits[item.full]
+                local kind = r and replied and Guild.LastReplyKind(r, item.full)
+                if declined or kind == "declined" then Put("declined", item) end
                 if blocked then Put("blocked", item) end
+                if KIND_CHIP[kind] then Put(KIND_CHIP[kind], item) end
             end
         end
         return { lists = lists, counts = counts }
+    end
+end
+
+-- The chip lists of rows merged with a search (the base rows carry their own).
+local function Grouped(items)
+    local g = Guild.Data()
+    return ns.Data.Memo("guild:invited:groups", ns.Data.Key("guild.replies") .. "|" .. tostring(items) .. "|" .. tostring(g), function()
+        return GroupItems(items)
     end, 15)
 end
 
@@ -1129,7 +1313,7 @@ local function InvitedList(list)
         end
         items = m.items
     end
-    local grouped = Grouped(items)
+    local grouped = (items == base.rows and base.chips) or Grouped(items)
     local chip = state.invitedChip or "all"
     local shown = grouped.lists[chip] or items
     local words = state.replyWords or ""
@@ -1149,15 +1333,7 @@ local function InvitedList(list)
     return base
 end
 
--- "/talod guild check": the report of the last hour in the shared report window.
-local function ShowCheck()
-    local lines = Guild.CheckLines()
-    if ns.Probe and ns.Probe.ShowText then
-        ns.Probe.ShowText(table.concat(lines, "\n"))
-    else
-        for _, line in ipairs(lines) do if line ~= "" then ns.Print(line) end end
-    end
-end
+local ShowCheck = Guild.ShowCheck
 UI.ShowCheck = ShowCheck
 
 local function BuildInvited(parent)
@@ -1172,23 +1348,31 @@ local function BuildInvited(parent)
     v.chips = Style.Chips(lc, CHIPS, function(key)
         state.invitedChip = key
         v.chips:Select(key)
+        if v.kinds then v.kinds:Select(key) end
         UI.Refresh()
     end)
     v.chips:SetPoint("TOPLEFT", 4, -3)
     v.chips:Select("all")
+    v.kinds = Style.Chips(lc, KIND_CHIPS, function(key)
+        state.invitedChip = key
+        v.chips:Select(key)
+        v.kinds:Select(key)
+        UI.Refresh()
+    end)
+    v.kinds:SetPoint("TOPLEFT", 4, -27)
     -- Words said in the conversations (the list's own box searches names).
     v.words = Style.SearchBox(lc, function(text)
         state.replyWords = text:lower():gsub("^%s+", ""):gsub("%s+$", "")
         if v:IsShown() then v:Refresh() end
     end, "Search messages...")
-    v.words:SetPoint("TOPLEFT", 4, -27)
-    v.words:SetPoint("TOPRIGHT", -106, -27)
+    v.words:SetPoint("TOPLEFT", 4, -51)
+    v.words:SetPoint("TOPRIGHT", -106, -51)
     v.check = Style.Button(lc, "Check invites", 98, ShowCheck,
         "A report of your invites of the last hour: confirmed by the game, answered, unconfirmed. Opens in the report window to copy.",
         { height = 20 })
-    v.check:SetPoint("TOPRIGHT", -4, -27)
+    v.check:SetPoint("TOPRIGHT", -4, -51)
     local holder = CreateFrame("Frame", nil, lc)
-    holder:SetPoint("TOPLEFT", 0, -50)
+    holder:SetPoint("TOPLEFT", 0, -74)
     holder:SetPoint("BOTTOMRIGHT")
     v.list = Style.List(holder, { labelWidth = 86, colWidths = { 110, 70 }, search = true, time = true,
         hint = "Search names, classes, status...",
@@ -1243,6 +1427,7 @@ local function BuildInvited(parent)
         end
     end, function()
         local r = state.chat and Guild.Recruit(state.chat)
+        if Guild.AutoNo(r) then return "Marked declined from a clear no in their whisper (a guess). " .. PUT_BACK_TIP end
         return r and r.saidNo and "Takes back \"said no\": they can be invited again."
             or "They said no: no invite goes to them (a delayed invite waiting for your click is dropped) and they are never offered again. The conversation stays."
     end)
@@ -1397,7 +1582,7 @@ local function BuildInvited(parent)
         end
         self.clear:SetShown(r ~= nil and r.chat ~= nil and #r.chat > 0)
         self.no:SetShown(r ~= nil and (r.saidNo or (talk and r.status ~= "joined")) and true or false)
-        if r then self.no:SetLabel(r.saidNo and "Undo no" or "Said no") end
+        if r then self.no:SetLabel(Guild.AutoNo(r) and "Not a no" or r.saidNo and "Undo no" or "Said no") end
         self.copy:SetShown(r ~= nil)
         for _, b in ipairs({ self.party, self.bnet, self.report }) do b:SetShown(talk) end
         if talk then
@@ -1439,22 +1624,30 @@ local function BuildInvited(parent)
         local out = Guild.Outgoing(full)
         local last = chat[#chat]
         local key = full .. "/" .. #chat .. "/" .. (r.seq or 0) .. "/" .. (last and last.t or 0) .. "/" .. words
+            .. "/" .. tostring(r.status) .. "/" .. tostring(r.ack)
         for _, o in ipairs(out) do key = key .. "/" .. o.state .. o.text end
+        -- Your lines turn "sent" on the echo, "not confirmed" when the wait is over.
+        for _, line in ipairs(chat) do
+            if line.me then key = key .. "/" .. (DELIVERY_KEY[Guild.LineDelivery(r, line) or ""] or "") end
+        end
         if self.shown ~= key then
             self.shown = key
             self.msgs:Clear()
             if #chat == 0 then self.msgs:AddMessage(HEX.muted .. "No whispers with them yet.|r") end
-            for _, line in ipairs(chat) do
+            for i, line in ipairs(chat) do
                 -- Lines with the searched words are marked.
                 local hit = words ~= "" and type(line.text) == "string" and line.text:lower():find(words, 1, true)
-                self.msgs:AddMessage((hit and (HEX.gold .. "> |r") or "") .. ChatLine(full, r, line))
+                self.msgs:AddMessage((hit and (HEX.gold .. "> |r") or "") .. ChatLine(full, r, line) .. KindMark(r, i, full))
             end
+            -- Waiting for the typed invite: say plainly that they have not answered.
+            if not talk and NeedsCommand(r) then self.msgs:AddMessage(NoReplyText(full)) end
             -- Not in the conversation until the game echoes it back.
             for _, o in ipairs(out) do
                 local note = o.state == "queued" and (HEX.muted .. "  (waiting for the game's message pace)|r")
                     or o.state == "lost" and (HEX.bad .. "  (the game dropped it: not delivered)|r")
                     or o.state == "ignoring" and (HEX.bad .. "  (not delivered: they have you on ignore)|r")
                     or o.state == "notfound" and (HEX.bad .. "  (not delivered: they are offline)|r")
+                    or o.state == "unconfirmed" and ("  " .. DeliveryTag("unconfirmed"))
                     or (HEX.muted .. "  (sending...)|r")
                 self.msgs:AddMessage(HEX.muted .. "            You: " .. o.text .. "|r" .. note)
             end
@@ -1466,6 +1659,7 @@ local function BuildInvited(parent)
         local canInvite = Guild.Mine() and (Guild.Can("invite") or #Guild.Conversations() > 0)
         self.list:SetShown(canInvite and true or false)
         self.chips:SetShown(canInvite and true or false)
+        self.kinds:SetShown(canInvite and true or false)
         self.words:SetShown(canInvite and true or false)
         self.check:SetShown(canInvite and true or false)
         self.right:SetShown(canInvite and true or false)
@@ -1473,8 +1667,10 @@ local function BuildInvited(parent)
         self.note:SetText(Guild.Mine() and "Your guild rank cannot invite players." or "You are not in a guild.")
         if not canInvite then return end
         self.chips:Select(state.invitedChip or "all")
+        self.kinds:Select(state.invitedChip or "all")
         local data = InvitedList(self.list)
         for _, def in ipairs(CHIPS) do self.chips:SetCount(def.key, data.grouped.counts[def.key]) end
+        for _, def in ipairs(KIND_CHIPS) do self.kinds:SetCount(def.key, data.grouped.counts[def.key]) end
         -- The selection stays while its player is listed; else the first
         -- unread conversation, else the first player.
         local shown, valid = data.shown, false
@@ -2009,7 +2205,8 @@ local function BuildPromotions(parent)
             rows[#rows + 1] = {
                 full = x.full,
                 label = Guild.RankName(x.target),
-                text = NameText(x.full, m.classFile) .. HEX.muted .. "  " .. (m.level or "?") .. "  from " .. (m.rankName or "?") .. "|r",
+                text = NameText(x.full, m.classFile) .. HEX.muted .. "  " .. (m.level or "?") .. "  from " .. (m.rankName or "?") .. "|r"
+                    .. (Guild.RankPending(x.full) and (HEX.gold .. "  rank changed, waiting for the roster|r") or ""),
                 cols = { HEX.muted .. (lower and ">" or "") .. math.floor(daysIn) .. " d in|r", LastOnlineText(Guild.DaysOffline(m)) },
                 tooltip = function(owner)
                     ns.Tooltip.Text(owner, { Guild.Short(x.full), "Promote from " .. (m.rankName or "?") .. " to " .. Guild.RankName(x.target),
@@ -2086,12 +2283,16 @@ end
 ---------------------------------------------------------------------------
 -- Members (officers): what members agreed to share
 ---------------------------------------------------------------------------
+-- Members' text is made plain when it arrives; values stored before that
+-- (0.31 and older) are made plain again here, so no markup ever shows.
+local function Plain(v, max) return ns.GuildSync and ns.GuildSync.Plain(v, max) or tostring(v or "") end
+
 local function SkillsText(prof, max)
     if not prof or not prof.skills then return nil end
     local parts = {}
     for i, sk in ipairs(prof.skills) do
         if i > (max or 3) then break end
-        parts[#parts + 1] = sk.name .. " " .. tostring(sk.rank or "?")
+        parts[#parts + 1] = Plain(sk.name, 40) .. " " .. Plain(sk.rank or "?", 8)
     end
     return #parts > 0 and table.concat(parts, ", ") or nil
 end
@@ -2154,7 +2355,7 @@ local function BuildMembers(parent)
             table.sort(cats)
             local nothing = #cats == 0
             -- The roster's level is the server's; theirs only when the roster has none.
-            local level = (m and m.level) or (d.prof and d.prof.level)
+            local level = (m and m.level) or (d.prof and d.prof.level and Plain(d.prof.level, 8))
             local warn = TrustText(d, cats)
             rows[#rows + 1] = {
                 full = x.full,
@@ -2175,12 +2376,12 @@ local function BuildMembers(parent)
                             lines[#lines + 1] = (seal.state == "edited" and HEX.bad or HEX.gold) .. key .. ": " .. SEAL_TEXT[seal.state] .. "|r"
                         end
                         if seal and seal.restarted then lines[#lines + 1] = HEX.gold .. key .. ": their seal started over (its saved record was deleted)|r" end
-                        for _, why in ipairs(d.bad and d.bad[key] or {}) do lines[#lines + 1] = HEX.bad .. key .. ": " .. why .. "|r" end
+                        for _, why in ipairs(d.bad and d.bad[key] or {}) do lines[#lines + 1] = HEX.bad .. key .. ": " .. Plain(why, 200) .. "|r" end
                     end
-                    if d.prof then lines[#lines + 1] = "Level " .. tostring(d.prof.level or "?") .. ((SkillsText(d.prof, 9) and ("  ·  " .. SkillsText(d.prof, 9))) or "") end
+                    if d.prof then lines[#lines + 1] = "Level " .. Plain(d.prof.level or "?", 8) .. ((SkillsText(d.prof, 9) and ("  ·  " .. SkillsText(d.prof, 9))) or "") end
                     if d.alts and #d.alts > 0 then
                         local names = {}
-                        for _, a in ipairs(d.alts) do names[#names + 1] = Guild.Short(a) end
+                        for _, a in ipairs(d.alts) do names[#names + 1] = Guild.Short(Plain(a)) end
                         lines[#lines + 1] = "Other characters: " .. table.concat(names, ", ")
                     end
                     if d.activity then
@@ -2191,8 +2392,8 @@ local function BuildMembers(parent)
                         lines[#lines + 1] = "Recruiting (30 days): " .. RecruitingText(d.recruiting)
                         for i, rec in ipairs(d.recruiting) do
                             if i > 12 then lines[#lines + 1] = HEX.muted .. "+" .. (#d.recruiting - 12) .. " more|r" break end
-                            local st = STATUS[rec.status] or { tostring(rec.status), HEX.muted }
-                            lines[#lines + 1] = HEX.muted .. "  " .. Guild.Short(rec.full) .. "  " .. ShortDate(rec.t) .. "|r  "
+                            local st = STATUS[rec.status] or { Plain(rec.status, 16), HEX.muted }
+                            lines[#lines + 1] = HEX.muted .. "  " .. Guild.Short(Plain(rec.full)) .. "  " .. ShortDate(rec.t) .. "|r  "
                                 .. st[2] .. st[1] .. "|r" .. (rec.replied and (HEX.good .. "  replied|r") or "")
                                 .. (rec.check == "seen" and (HEX.muted .. "  in the guild log|r") or rec.check == "missing" and (HEX.bad .. "  not in the guild log|r") or "")
                         end
@@ -2443,9 +2644,15 @@ local function MakePage(pageKey)
     local body = CreateFrame("Frame", nil, f)
     body:SetPoint("TOPLEFT", PAD, -80)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
-    for _, tab in ipairs(page.tabs) do views[tab.key] = tab.build(body) end
+    -- After login a view at a time (Data.Step pauses only in the warm-up;
+    -- the page opened meanwhile finishes the rest first, Data.Window).
+    for _, tab in ipairs(page.tabs) do
+        ns.Data.Step(ns.Data.VIEW_MS)
+        views[tab.key] = tab.build(body)
+    end
     if pageKey == "members" then
         for _, rv in ipairs(ROSTER_VIEWS) do
+            ns.Data.Step(ns.Data.VIEW_MS)
             if rv.build then views[rv.key] = rv.build(body) end
         end
     end
@@ -2458,11 +2665,16 @@ local function MakePage(pageKey)
         if ns.GuildSync then ns.GuildSync.OnWindowOpen() end
         UI.Refresh()
     end)
+    -- Leaving Invited by closing the window: the notice may come back.
+    if pageKey == "recruit" then f:HookScript("OnHide", function() UI.UpdateNotice() end) end
     pages[pageKey] = f
     return f
 end
 
-local function Build()
+-- Two windows: built one per step after login (the warm-up pauses between
+-- them), each only once, so an open while the warm-up waits builds the rest.
+local function BuildRecruit()
+    if pages.recruit then return pages.recruit end
     local recruit = MakePage("recruit")
     -- Title bar: the mini window shown / hidden (a quick switch; its home is Settings › Guild).
     recruit.miniButton = Style.Button(recruit, "", 128, function()
@@ -2473,7 +2685,12 @@ local function Build()
     recruit.header:Add(recruit.miniButton)
     Bind("guildMiniShown", "quick", "recruit")
     views.recruit.miniToggle = recruit.miniButton
+    return recruit
+end
 
+local function Build()
+    if frame then return end
+    local recruit = BuildRecruit()
     local members = MakePage("members")
     members.refresh = Style.Button(members, "Refresh roster", 104, function() Guild.RequestRoster() end,
         "Asks the game for the roster again (it answers at most every few seconds).", { small = true })
@@ -2534,7 +2751,7 @@ function UI.Refresh()
     if pageKey == "recruit" then
         f.tabs:SetTag("invited", unread > 0 and tostring(unread) or nil, "accent")
     end
-    UI.UpdateNotice(unread)
+    UI.UpdateNotice()
     local cands = state.cands
     state.cands = nil
     UI.RefreshMini(cands)
@@ -2669,19 +2886,65 @@ local function PlaceNotice()
     end
 end
 
--- unread: the count when the caller just read it (UI.Refresh).
-function UI.UpdateNotice(unread)
-    local n = (db().guildReplyNotice and Guild.Mine()) and (unread or Guild.Unread()) or 0
+-- The notice's words: "2 want an invite · 1 question".
+local function NoticeLabel(sum)
+    local parts = {}
+    local function Add(n, one, many) if n > 0 then parts[#parts + 1] = HEX.accent .. n .. "|r " .. (n == 1 and one or many) end end
+    local counts = Guild.NOTICE_COUNTS[db().guildNoticeKinds] or Guild.NOTICE_COUNTS.asks
+    Add(sum.invite, "wants an invite", "want an invite")
+    if counts.question then Add(sum.question, "question", "questions") end
+    Add(sum.hidden, "hidden reply", "hidden replies")
+    if counts.reply then Add(sum.reply, "other reply", "other replies") end
+    if counts.declined then Add(sum.declined, "no thanks", "no thanks") end
+    if counts.softno then Add(sum.softno, "not now", "not now") end
+    return table.concat(parts, HEX.muted .. "  ·  |r")
+end
+UI.NoticeLabel = NoticeLabel
+
+-- Shown while a counted reply is unread (Guild.ReplySummary: auto-replies,
+-- by default no's, and settled players are left out). Opening Invited hides
+-- it: the replies listed there are in front of you. While it is open, a new
+-- reply from a player other than the one selected brings it back; the
+-- conversation open counts as read and never brings it back. When you leave,
+-- any unread reply from a player other than the one you had selected brings
+-- it back, and so does a newer line from that one. While it is up, a refresh
+-- (recruit key, Hands Free) only changes its words.
+local seenSelected = {}   -- [full] = their newest counted line while you had them selected
+local seenOpen            -- [full] = their newest counted line when Invited opened (nil: not reading)
+function UI.UpdateNotice()
+    local sum = (db().guildReplyNotice and Guild.Mine()) and Guild.ReplySummary() or nil
+    local n = sum and sum.total or 0
     -- Reading: the Invited tab is open (it opens the unread conversation first).
     local reading = state.view == "invited" and pages.recruit ~= nil and pages.recruit:IsShown()
-    if n == 0 or reading then
+    if reading and sum and state.chat and sum.players[state.chat] then seenSelected[state.chat] = sum.players[state.chat] end
+    if not reading then
+        seenOpen = nil
+    elseif not seenOpen then
+        seenOpen = {}
+        for full, line in pairs(sum and sum.players or {}) do seenOpen[full] = line end
+    end
+    local fresh = false
+    if reading and n > 0 then
+        for full, line in pairs(sum.players) do
+            if full ~= state.chat and seenOpen[full] ~= line and seenSelected[full] ~= line then fresh = true break end
+        end
+    end
+    if n == 0 or (reading and not fresh) then
         if notice then notice:Hide() end
         return
     end
     if not notice then
-        notice = Style.Button(UIParent, "", 200, function() UI.Show("replies") end,
-            (Guild.WhisperFirst and "Players you whispered answered you. Click to read and answer. Drag to move."
-                or "Players you invited whispered you. Click to read and answer. Drag to move."), { title = "Recruit replies", height = 26 })
+        notice = Style.Button(UIParent, "", 220, function()
+            -- Invited on Replied, with the newest reply worth reading.
+            local first = Guild.ReplySummary().first
+            UI.Show("replies")
+            if first and Guild.Recruit(first) and state.chat ~= first then
+                state.chat = first
+                UI.Refresh()
+            end
+        end, (Guild.WhisperFirst and "Players you whispered answered you (auto-replies, no's and not-nows are left out: a guess from their words). Click to read the newest. Drag to move."
+                or "Players you invited answered you (auto-replies, no's and not-nows are left out: a guess from their words). Click to read the newest. Drag to move."),
+            { title = "Recruit replies", height = 26 })
         notice:SetFrameStrata("HIGH")
         notice:SetMovable(true)
         notice:SetClampedToScreen(true)
@@ -2693,10 +2956,15 @@ function UI.UpdateNotice(unread)
             db().guildNoticePos = { point, rel, x, y }
         end)
         PlaceNotice()
+        notice:Hide()
         UI.notice = notice
     end
-    notice:SetLabel(HEX.accent .. n .. "|r " .. (n == 1 and "reply" or "replies") .. " from recruits")
-    notice:Show()
+    notice:SetLabel(NoticeLabel(sum))
+    if not notice:IsShown() then
+        for full, line in pairs(sum.players) do
+            if seenSelected[full] ~= line then notice:Show() break end
+        end
+    end
 end
 
 function UI.ResetNotice()
@@ -2770,6 +3038,7 @@ local RecruitUI, MembersUI = {}, {}
 ns.RecruitUI, ns.MembersUI = RecruitUI, MembersUI
 local CHIP_KEY = {}
 for _, def in ipairs(CHIPS) do CHIP_KEY[def.key], CHIP_KEY[def.label:lower()] = def.key, def.key end
+for _, def in ipairs(KIND_CHIPS) do CHIP_KEY[def.key], CHIP_KEY[def.label:lower()] = def.key, def.key end
 
 function RecruitUI.ShowPage(tab, viewKey)
     local view = Canon(tab)
@@ -2811,7 +3080,10 @@ function RecruitUI.PageStatus()
     if not (Guild.Mine() and Guild.Can("invite")) then return nil end
     local unread = Guild.Unread()
     if unread > 0 then return { text = unread .. (unread == 1 and " reply" or " replies"), tone = "accent" } end
-    local counts = InvitedList(nil).counts or {}
+    -- What the list holds now: a status line never starts the build (it
+    -- comes from the warm-up after login, or from the page in the background).
+    local base = ns.Data.Peek("guild:invited")
+    local counts = base and base.counts or {}
     local waiting = Guild.WhisperFirst and (counts.asked or 0) or ((counts.invited or 0) + (counts.inviting or 0))
     if waiting > 0 then return { text = waiting .. " waiting", tone = "plain" } end
     return nil
@@ -2828,7 +3100,12 @@ ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat" }, { shows = function(s
     if src == "guild.chat" then return state.view == "activity" and pages.members ~= nil and pages.members:IsShown() end
     return true
 end,
-    prebuild = function() if not frame then Build() end end,
+    prebuild = function()
+        if frame then return end
+        BuildRecruit()
+        ns.Data.Step(ns.Data.VIEW_MS)
+        Build()
+    end,
     warmSources = { "guild" },
     warm = function()
         if not Guild.Mine() then return end
@@ -2891,7 +3168,20 @@ local function ChatGroup(parent, y)
         .. "you write back show only in the guild window (Replies, Invited). Once you write back, that conversation shows "
         .. "in chat as usual. Other whispers are untouched.")
     y = W.Checkbox(parent, y, "guildReplyNotice", "Show a notice when a recruit whispers me",
-        "A small button (drag it anywhere) with the number of unread replies; click it to open the Replies tab.")
+        "A small button (drag it anywhere) with the unread replies worth reading; click it to open the newest. "
+        .. "Auto-replies (AFK, addon answers), no's and not-nows are left out: a guess from their words, every line stays in the conversation.")
+    y = W.Cycle(parent, y, "guildNoticeKinds", "The notice counts", {
+        { value = "asks", label = "Every reply but auto-replies and no's" },
+        { value = "all", label = "Every reply but auto-replies" },
+        { value = "invites", label = "Only invite requests" },
+    })
+    y = W.Checkbox(parent, y, "guildAutoNo", "Mark clear no's as declined",
+        "A first whisper back to your message that is clearly a no and nothing more (\"no thanks\", \"nah im good\", "
+        .. "\"not interested\", \"I already have a guild\") marks the player declined (auto) and raises no notice. Never when "
+        .. "anything in it could be a yes or a question, for a bare \"no\" to a question other than whether they want to join, after you typed "
+        .. "more, or for a player who sounded like a yes before or was invited. A later reply that is no no takes the mark off. "
+        .. "\"Not a no\" on their row puts them back. "
+        .. "Not-now replies (\"maybe later\", \"too busy\") raise no notice either but mark nothing. Sends nothing.")
     y = W.Fine(parent, y)
     y = W.Checkbox(parent, y, "guildColorJoin", "Color \"has joined the guild\" lines in chat",
         "The game's \"<name> has joined the guild.\" line shows in green (blue with colorblind colors), so it stands out "

@@ -771,6 +771,7 @@ end
 
 local function Pct(x)
     if not x then return HEX.dim .. "-|r" end
+    -- Half away from zero on both sides: floor(x - 0.5) put every drop a point too low.
     local v = x >= 0 and math.floor(x * 100 + 0.5) or -math.floor(-x * 100 + 0.5)
     if v == 0 then return HEX.muted .. "0%|r" end
     return (v < 0 and HEX.good or HEX.bad) .. (v > 0 and "+" or "") .. v .. "%|r"
@@ -797,6 +798,8 @@ local function ShowOnAH(id)
     local ok, msg = ns.AHHelper.Lookup(id)
     if not ok and msg then ns.Print(msg) end
 end
+-- Shared with the Auction House page (MarketUI.lua loads after this file).
+Page.Pct, Page.AgeText, Page.Supply, Page.ShowOnAH = Pct, AgeText, Supply, ShowOnAH
 
 -- An item's prices on the Auction House page.
 local function OpenPrices(id)
@@ -975,6 +978,8 @@ local function BuildProfit(parent)
     holder:SetPoint("TOPLEFT", 0, -30)
     holder:SetPoint("BOTTOMRIGHT")
     v.list = Style.List(holder, { colWidths = { 64, 64, 46 }, search = true, hint = "Search recipes, professions...",
+        -- Right-click: the Loot page's item menu for what the recipe makes (Where from?).
+        menu = function(item, row) return item.pr and item.pr.r and item.pr.r.creates and ns.Utils.LootMenu(row, item.pr.r.creates) or nil end,
         onClick = function(item)
             if not item.pr then return end
             local r, now = item.pr.r, GetTime()

@@ -29,12 +29,16 @@ scenarios.settings_page_one_home = function()
     local map = loadMap()
     local bindings = ns.Options.Bindings()
 
-    -- Every preference has its row on the page.
+    -- Every preference has its row on the page (Classic Era has no
+    -- statistics: Settings › Audit holds a note there instead of rows).
+    local noStats = not (ns.Audit and ns.Audit.Supported and ns.Audit.Supported())
     local preferences = 0
     for _, row in ipairs(map.settings) do
         if row.type == "preference" then
             preferences = preferences + 1
-            check(ns.Options.Row(row.key) ~= nil, row.key .. ": a row on the page")
+            if not (noStats and row.home == "settings/audit") then
+                check(ns.Options.Row(row.key) ~= nil, row.key .. ": a row on the page")
+            end
         end
     end
     check(preferences >= 120, "preferences checked: " .. preferences)
@@ -60,7 +64,7 @@ scenarios.settings_page_one_home = function()
     check(alertBoxes == 1, "one alerts checkbox: " .. alertBoxes)
 
     -- Thirteen sections in page order, each with a status line.
-    check(#ns.Options.SECTIONS == #map.sections, "13 sections")
+    check(#ns.Options.SECTIONS == #map.sections, "14 sections")
     local last = -1
     for i, sec in ipairs(map.sections) do
         check(ns.Options.SECTIONS[i].key == sec.key, "section order " .. sec.key)

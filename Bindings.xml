@@ -1,10 +1,20 @@
 <!-- The game reads this file from the addon folder by itself (no TOC entry);
      a new or renamed binding needs a full game restart. Names follow Brand.lua:
-     the binding is ns.BINDING_STEP, the header ns.NAME:upper(), the frame
-     ns.FRAME .. "RecruitStep" (Guild.lua). A key press runs it, so the game
-     takes the guild invite and /who it may send: one step per press. -->
+     the bindings are ns.BINDING_STEP, ns.BINDING_OPEN and ns.BINDING_LOOT, the
+     header ns.NAME:upper(), the frames ns.FRAME .. "RecruitStep" (Guild.lua),
+     "OpenButton" and "LootButton" (Navigation.lua). A key press runs it, so the
+     game takes the guild invite and /who it may send: one step per press, on
+     the key's down; runOnUp tells the button the key came up, so a key held
+     down never steps again (RecruitStep:KeyDown). The two page keys only
+     open a window. -->
 <Bindings>
-    <Binding name="TALOD_RECRUIT_STEP" header="TALOD" category="ADDONS">
-        if TALODRecruitStep then TALODRecruitStep:Click() end
+    <Binding name="TALOD_RECRUIT_STEP" header="TALOD" category="ADDONS" runOnUp="true">
+        if TALODRecruitStep and TALODRecruitStep:KeyDown(keystate) then TALODRecruitStep:Click() end
+    </Binding>
+    <Binding name="TALOD_OPEN" category="ADDONS">
+        if TALODOpenButton then TALODOpenButton:Click() end
+    </Binding>
+    <Binding name="TALOD_LOOT" category="ADDONS">
+        if TALODLootButton then TALODLootButton:Click() end
     </Binding>
 </Bindings>

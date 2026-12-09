@@ -157,7 +157,10 @@ local function Collect(unit, source)
     scanned[id] = true
     local relation = Relation(unit)
     if relation == "F" and not db().censusAllies and source ~= "g" then return false end
-    local s = { key = f.key, token = id, relation = relation, source = source, f = f, unit = unit }
+    -- The facts' fields, not the table: a pass spans ticks, and a tick's facts
+    -- table is refilled by the next tick (Core's tick reads).
+    local s = { key = f.key, token = id, relation = relation, source = source, unit = unit,
+        dead = f.dead, flagged = f.flagged, raceFile = f.raceFile, guild = f.guild }
     s.faction = FACTIONS[S.CallMulti(1, UnitFactionGroup, unit) or ""] or "?"
     s.class, s.level = f.classFile, f.skull and -1 or f.level
     if source == "g" then s.mapID, s.x, s.y = MapPosition(unit) end
@@ -197,7 +200,7 @@ local function Write(d, now)
             -- it would fill the log in minutes.
             local capitalAlly = d.censusSkipCapitals and CAPITALS[s.mapID] and s.relation == "F"
             if not capitalAlly then
-                local f = s.f
+                local f = s
                 local flags = (s.combat and "c" or "") .. (f.dead and "d" or "") .. (f.flagged == true and "p" or "") .. myFlags
                 c.points[#c.points + 1] = table.concat({
                     now, s.mapID, s.x and math.floor(s.x * 1000 + 0.5) or "", s.y and math.floor(s.y * 1000 + 0.5) or "",

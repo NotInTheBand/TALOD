@@ -42,7 +42,7 @@ ns.Prices = Prices
 local SESSION = 600          -- sightings this close are one look at the AH: keep the lowest
 local MAX_HISTORY = 30
 local MAX_DAYS = 60          -- days kept in an entry's daily summary
-local find, byte = string.find, string.byte
+local find, byte, sub = string.find, string.byte, string.sub
 local MAX_TIERS = 30         -- price tiers kept per ladder (a full scan writes thousands of ladders)
 
 local function db() return ns.DB() end
@@ -61,8 +61,17 @@ function Prices.RealmKey()
     return realmKey
 end
 
+-- Where a look is saved: the auction house in front of you. On Classic Era a
+-- neutral (goblin) house keeps its own key ("<realm>-Neutral"), so its prices
+-- are never taken for your faction's (every page and Sell junk read
+-- RealmKey). Away from the Auction House, your faction's.
+function Prices.HouseKey()
+    local H = ns.AHHelper
+    return H and H.OpenHouse and H.OpenHouse() or Prices.RealmKey()
+end
+
 local function Realm(create)
-    local key = Prices.RealmKey()
+    local key = create and Prices.HouseKey() or Prices.RealmKey()
     if not key then return nil end
     local all = db().prices
     if not all[key] and create then all[key] = {} end
@@ -226,6 +235,27 @@ end
 -- looks, same order, same skipping of broken ones as Prices.Looks. `into`
 -- (optional) is refilled in place: a caller reading item after item keeps one
 -- and must finish with the result before the next call.
+-- tonumber of h's characters a..b, read from the bytes when they are only
+-- digits (every time, count and copper price TALOD writes): a look's text
+-- read by captures made a short-lived string per field, and the warm-up reads
+-- every item's looks, several times on a big save. Enough of those strings at
+-- once made Lua grow its string table in the middle of a frame (a rehash of
+-- every string). Anything else (a sign, a point, an exponent, very long) goes
+-- through tonumber, so the result is the same.
+local function NumAt(h, a, b)
+    if b < a then return nil end
+    if b - a < 15 then
+        local v = 0
+        for i = a, b do
+            local d = byte(h, i) - 48
+            if d < 0 or d > 9 then return tonumber(sub(h, a, b)) end
+            v = v * 10 + d
+        end
+        return v
+    end
+    return tonumber(sub(h, a, b))
+end
+
 function Prices.LookColumns(e, into)
     local c = into or {}
     local T, P, N, A, B = c.t or {}, c.p or {}, c.n or {}, c.a or {}, c.b or {}
@@ -237,12 +267,14 @@ function Prices.LookColumns(e, into)
         -- is not exactly six fields is skipped to the next comma.
         local pos, len = 1, #h
         while pos <= len do
-            local first, last, t, p, n, a, _, b = find(h, "^([^:,]*):([^:,]*):([^:,]*):([^:,]*):([^:,]*):([^:,]*)", pos)
+            -- The position after each field (no string made per field).
+            local first, last, e1, e2, e3, e4, e5, e6 = find(h, "^[^:,]*():[^:,]*():[^:,]*():[^:,]*():[^:,]*():[^:,]*()", pos)
             if first and (last == len or byte(h, last + 1) == 44) then
-                t, p = tonumber(t), tonumber(p)
+                local t, p = NumAt(h, pos, e1 - 1), NumAt(h, e1 + 1, e2 - 1)
                 if t and p then
                     count = count + 1
-                    T[count], P[count], N[count], A[count], B[count] = t, p, tonumber(n), tonumber(a), tonumber(b) ~= nil
+                    T[count], P[count], N[count], A[count], B[count] = t, p, NumAt(h, e2 + 1, e3 - 1), NumAt(h, e3 + 1, e4 - 1),
+                        NumAt(h, e5 + 1, e6 - 1) ~= nil
                 end
                 pos = last + 2
             else
@@ -279,10 +311,30 @@ function Prices.PackStore(d)
     end
 end
 
+-- The time of an entry's first and last earlier look (nil: none readable).
+-- The last look is found from the end (a pattern search from the front
+-- would walk the whole text once per entry).
+local function EndTimes(h)
+    if type(h) ~= "string" then return nil, nil end
+    local i = #h
+    while i > 0 and byte(h, i) ~= 44 do i = i - 1 end
+    return tonumber(h:match("^(%d+):")), tonumber(h:match("^(%d+):", i + 1))
+end
+
 local function AddLook(h, e)
     if type(h) == "table" then h = Prices.PackLooks(Prices.Looks({ h = h })) end
     local text = LookText(e.t, e.p, e.n, e.a, e.c, e.b)
-    h = (h and h ~= "") and (h .. "," .. text) or text
+    local _, last = EndTimes(h)
+    if last and type(e.t) == "number" and e.t < last then
+        -- The clock went back: filed in time order, so the history stays
+        -- oldest first (the cleanup's quick count relies on it).
+        local looks, at = Prices.Looks({ h = h }), nil
+        for i, x in ipairs(looks) do if not at and x.t > e.t then at = i end end
+        table.insert(looks, at or (#looks + 1), { t = e.t, p = e.p, n = e.n, a = e.a, c = e.c, b = e.b })
+        h = Prices.PackLooks(looks)
+    else
+        h = (h and h ~= "") and (h .. "," .. text) or text
+    end
     local _, commas = h:gsub(",", ",")
     for _ = 1, commas + 1 - MAX_HISTORY do h = h:gsub("^[^,]*,", "", 1) end
     return h
@@ -307,17 +359,22 @@ function Prices.Record(id, unit, qty, now, auctions, name, rough, fresh)
     -- merge. The window does not slide (e.t stays): a sighting every 9 minutes
     -- for hours would otherwise be one look holding the lowest of all of them.
     if e and now >= e.t and now - e.t <= SESSION then
-        if rough and not e.b then
+        -- A browse row after an exact read: the exact look keeps its own
+        -- price and counts (the row's quantity may not be the item's market).
+        local keepExact = rough and not e.b
+        if keepExact then
             -- A browse row may not be per unit: it never changes an exact look's price.
         elseif not rough and e.b then
-            -- The first exact read replaces the rough price.
+            -- The first exact read replaces the rough price; a complete one its
+            -- counts too (a browse row's quantity is not the item's market).
             e.p, e.b = unit, nil
+            if fresh then e.n, e.a = qty, auctions end
         elseif fresh and not rough then
             e.p, e.n, e.a = unit, qty, auctions
         else
             e.p = math.min(e.p, unit)
         end
-        if not (fresh and not rough) then
+        if not (fresh and not rough) and not keepExact then
             e.n = MaxN(e.n, qty)
             if auctions then e.a = math.max(e.a or 0, auctions) end
         end
@@ -389,7 +446,9 @@ local function ArchivedLooks(id, into)
         local U = ns.Store.UnpackValue
         for _, x in ipairs(Prices.Looks({ h = U(f[7] or "") })) do into[#into + 1] = x end
         local p, t = U(f[1] or ""), U(f[2] or "")
-        if type(p) == "number" and type(t) == "number" then into[#into + 1] = { t = t, p = p, n = U(f[3] or ""), a = U(f[4] or ""), c = U(f[6] or "") } end
+        if type(p) == "number" and type(t) == "number" then
+            into[#into + 1] = { t = t, p = p, n = U(f[3] or ""), a = U(f[4] or ""), c = U(f[6] or ""), b = U(f[9] or "") }
+        end
         days = U(f[8] or "") or days
     end
     return days
@@ -444,21 +503,37 @@ function Prices.Delete(id)
     if realm then realm[id] = nil ns.Data.Changed("prices") end
 end
 
+-- Items logged here and the newest look: read by every AH page redraw and
+-- status line, a walk over thousands of items, so kept per prices version.
+local function CountKey() return ns.Data.Key("prices") .. "|" .. tostring(Prices.RealmKey()) end
 function Prices.Count()
-    local realm = Realm(false)
-    local n, newest = 0, nil
-    for _, e in pairs(realm or {}) do
-        n = n + 1
-        if not newest or e.t > newest then newest = e.t end
+    local c = ns.Data.Memo("prices:count", CountKey(), function()
+        local n, newest = 0, nil
+        for _, e in pairs(Realm(false) or {}) do
+            n = n + 1
+            if not newest or e.t > newest then newest = e.t end
+        end
+        return { n = n, newest = newest }
+    end)
+    return c.n, c.newest
+end
+
+-- The count when it is kept for the current prices, else the last one (nil
+-- before any): for a redraw while a background job builds the new one.
+function Prices.CountKept()
+    if ns.Data.Has and not ns.Data.Has("prices:count", CountKey()) then
+        local c = ns.Data.Peek("prices:count")
+        if c then return c.n, c.newest end
+        return nil, nil
     end
-    return n, newest
+    return Prices.Count()
 end
 
 ---------------------------------------------------------------------------
 -- Ladders: every buyout of one item at one look
 ---------------------------------------------------------------------------
 local function Ladders(create)
-    local key = Prices.RealmKey()
+    local key = create and Prices.HouseKey() or Prices.RealmKey()
     if not key then return nil end
     if type(db().ladders) ~= "table" then db().ladders = {} end
     local all = db().ladders
@@ -469,6 +544,52 @@ end
 function Prices.PlayerName()
     local name = S.Call(UnitName, "player")
     return type(name) == "string" and name or nil
+end
+
+-- The names an auction list can show for your characters on this realm: this
+-- character and every other one of the account here (TALODDB.chars keys are
+-- "Name-Realm"). An alt's auction is yours: never a seller to undercut. Only
+-- where the list names the owner; Forever's commodity rows say only this
+-- character's units. On Forever a first name alone is no proof (another
+-- player can have it): an old "First-Realm" key whose surname is known
+-- (its recorded owner, or the full name in the registry) adds the surname
+-- forms instead; without a known surname the first name still counts.
+function Prices.MyNames()
+    local set = {}
+    local me = Prices.PlayerName()
+    if me then set[me] = true end
+    local realm = S.Call(GetRealmName)
+    local chars = db().chars
+    local names = type(chars) == "table" and type(chars.names) == "table" and chars.names or {}
+    local own = type(chars) == "table" and type(chars.own) == "table" and chars.own or {}
+    local info = type(chars) == "table" and type(chars.info) == "table" and chars.info or {}
+    if type(realm) == "string" and realm ~= "" then
+        if me then set[me .. "-" .. realm] = true end
+        local suffix = "-" .. realm
+        for id, full in pairs(names) do
+            if type(full) == "string" and #full > #suffix and full:sub(-#suffix) == suffix then
+                local name = full:sub(1, #full - #suffix)
+                local known
+                if ns.IS_FOREVER and not name:find(" ", 1, true) then
+                    known = own[full]
+                    local i = info[id]
+                    if type(known) ~= "string" and type(i) == "table" then known = i.full end
+                    if type(known) ~= "string" or not known:find(" ", 1, true) or known:match("^(%S+)") ~= name then known = nil end
+                end
+                if known then
+                    local fn = known:match("^(.+)%-[^%-]+$") or known
+                    set[fn], set[fn .. suffix] = true, true
+                else
+                    set[name], set[full] = true, true
+                end
+            end
+        end
+    end
+    return set
+end
+
+local function IsMine(mine, owner)
+    return owner ~= nil and mine[owner] == true
 end
 
 -- rows: { { unit, qty, owner, mine } }: unit nil = bid only; owner nil =
@@ -541,7 +662,8 @@ local function EachTier(l)
 end
 
 -- { t, tiers = { { u, q, m, k (stack size: whole auctions only) } } cheapest first, units (with a buyout),
--- auctions, sellers, top, topName, mine, partial, bidOnly, more } or nil.
+-- auctions, sellers, top, topName, mine, partial, bidOnly, more, commodity
+-- (every tier by the unit: a commodity's rows) } or nil.
 function Prices.Ladder(id)
     local store = Ladders(false)
     local e = store and store[id]
@@ -552,7 +674,9 @@ function Prices.Ladder(id)
         local tier = { u = tonumber(u), q = tonumber(q), m = tonumber(m) or 0, k = tonumber(k) }
         out.tiers[#out.tiers + 1] = tier
         out.units = out.units + tier.q
+        if tier.k then out.commodity = false elseif out.commodity == nil then out.commodity = true end
     end
+    out.commodity = out.commodity == true
     out.units = out.units + out.more
     return out
 end
@@ -690,7 +814,7 @@ Prices.BANDS = {
 }
 
 local function BidStore(create)
-    local key = Prices.RealmKey()
+    local key = create and Prices.HouseKey() or Prices.RealmKey()
     if not key then return nil end
     if type(db().ahBids) ~= "table" then db().ahBids = {} end
     local all = db().ahBids
@@ -786,7 +910,7 @@ end
 -- A full scan saw every auction: its bids replace the realm's.
 -- bids = { [itemID] = rows } as for RecordBids.
 function Prices.ReplaceBids(bids, api, now)
-    local key = Prices.RealmKey()
+    local key = Prices.HouseKey()
     if not key or not db().auctionPrices then return end
     if type(db().ahBids) ~= "table" then db().ahBids = {} end
     local store = {}
@@ -871,7 +995,6 @@ local function HookQueries()
     end)
 end
 Prices.HookQueries = HookQueries
-function Prices.LastQuery() return lastQuery end
 
 -- Legacy list: up to 50 auctions per page; the lowest buyout per unit for
 -- each item on the page.
@@ -900,7 +1023,7 @@ local function ReadLegacyList()
     if (lastQuery and lastQuery.all) or n > PAGE_SIZE or Prices.Bulk() then return 0 end
     local low, qty, auctions, names, rows, bids = {}, {}, {}, {}, {}, {}
     local only, freshID
-    local me = Prices.PlayerName()
+    local mine = Prices.MyNames()
     for i = 1, n do
         local v = { S.CallMulti(17, GetAuctionItemInfo, "list", i) }
         local count, buyout, id = v[3], v[10], v[17]
@@ -911,11 +1034,11 @@ local function ReadLegacyList()
             names[id] = v[1]
             only = (only == nil or only == id) and id or false
             local owner = type(v[14]) == "string" and v[14] or nil
-            rows[#rows + 1] = { (type(buyout) == "number" and buyout > 0) and buyout / count or nil, count, owner,
-                me ~= nil and owner == me }
+            local own = IsMine(mine, owner)
+            rows[#rows + 1] = { (type(buyout) == "number" and buyout > 0) and buyout / count or nil, count, owner, own }
             local b = bids[id] or {}
             bids[id] = b
-            if not (me ~= nil and owner == me) then
+            if not own then
                 local band = type(GetAuctionItemTimeLeft) == "function" and S.Call(GetAuctionItemTimeLeft, "list", i) or nil
                 b[#b + 1] = { count, LegacyNextBid(v[8], v[9], v[11]), buyout, band,
                     v[12] == true or v[12] == 1, type(v[11]) == "number" and v[11] > 0 }
@@ -1019,6 +1142,14 @@ end
 local BULK_STEP = 500
 local bulk
 
+-- An item's max stack (nil: not in the item cache yet).
+local function MaxStack(id)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(fn) ~= "function" then return nil end
+    local v = select(8, S.CallMulti(8, fn, id))
+    return type(v) == "number" and v or nil
+end
+
 function Prices.Bulk() return bulk end
 
 -- count(): rows; row(i) -> count, buyout, itemID, name, owner, bid; first: 0 or 1.
@@ -1029,7 +1160,7 @@ function Prices.ReadBulk(count, row, first, onDone, onFail, onGrow)
     local total = count() or 0
     if type(total) ~= "number" then total = 0 end
     bulk = { i = first, last = first + total - 1, total = total, low = {}, qty = {}, auctions = {}, names = {}, rows = {},
-        bids = {}, me = Prices.PlayerName(), onDone = onDone, clock = GetTime(),
+        bids = {}, mine = Prices.MyNames(), onDone = onDone, clock = GetTime(),
         -- The legacy getAll list is whole auctions; the modern replicate list prices commodities by the unit.
         whole = first == 1 }
     local Step
@@ -1061,12 +1192,12 @@ function Prices.ReadBulk(count, row, first, onDone, onFail, onGrow)
                 owner = type(owner) == "string" and owner or nil
                 local list = b.rows[id] or {}
                 b.rows[id] = list
-                list[#list + 1] = { (type(buyout) == "number" and buyout > 0) and buyout / cnt or nil, cnt, owner,
-                    b.me ~= nil and owner == b.me }
+                local own = IsMine(b.mine, owner)
+                list[#list + 1] = { (type(buyout) == "number" and buyout > 0) and buyout / cnt or nil, cnt, owner, own }
                 b.auctions[id] = (b.auctions[id] or 0) + 1
                 if type(name) == "string" then b.names[id] = name end
                 -- Every auction not yours: those without a bid still set the cheapest buyout.
-                if not (b.me ~= nil and owner == b.me) then
+                if not own then
                     bid = type(bid) == "table" and bid or {}
                     b.api = bid[5] or b.api
                     local bl = b.bids[id] or {}
@@ -1092,7 +1223,22 @@ function Prices.ReadBulk(count, row, first, onDone, onFail, onGrow)
             Prices.Record(id, unit, b.qty[id], now, b.auctions[id], b.names[id], nil, true)
             local e = Prices.Entry(id)
             if e then e.scan = now end
-            Prices.RecordLadder(id, b.rows[id], false, now, b.whole)
+            -- The modern list prices commodities by the unit; an item that does
+            -- not stack (gear) is whole auctions there too, never a commodity.
+            -- Max stack not in the item cache yet: what the scan showed decides
+            -- (a stack of more than one = it stacks; only single ones = whole
+            -- auctions, which price the same either way).
+            local whole = b.whole
+            if not whole then
+                local stack = MaxStack(id)
+                if stack then
+                    whole = stack == 1
+                else
+                    whole = true
+                    for _, r in ipairs(b.rows[id]) do if r[2] ~= 1 then whole = false break end end
+                end
+            end
+            Prices.RecordLadder(id, b.rows[id], false, now, whole)
             if not before then new = new + 1 elseif oldP ~= Exact(unit) then changed = changed + 1 end
             items = items + 1
         end
@@ -1193,11 +1339,17 @@ local function ReadItemResults(key)
     local low, qty, rows, known = nil, 0, 0, true
     local ladder, bids = {}, {}
     local myGuid = S.Call(UnitGUID, "player")
+    local myNames = Prices.MyNames()
     for i = 1, (type(n) == "number" and n or 0) do
         local info = S.Call(AH.GetItemSearchResultInfo, key, i)
         rows = rows + 1
+        -- One named owner that is one of your characters here: yours (an alt's auction).
+        local owners = type(info) == "table" and S.Value(info.owners)
+        local owner = type(owners) == "table" and #owners == 1 and S.Value(owners[1]) or nil
+        owner = type(owner) == "string" and owner or nil
+        local own = type(info) == "table" and (S.Value(info.containsOwnerItem) == true or IsMine(myNames, owner))
         -- [VERIFY] minBid is the least the game takes as your next bid (Forever); bidder = the high bidder's GUID.
-        if type(info) == "table" and S.Value(info.containsOwnerItem) ~= true then
+        if type(info) == "table" and not own then
             local cnt = S.Value(info.quantity)
             cnt = type(cnt) == "number" and math.max(1, cnt) or 1
             local band, bidder, bid = S.Value(info.timeLeft), S.Value(info.bidder), S.Value(info.bidAmount)
@@ -1215,10 +1367,7 @@ local function ReadItemResults(key)
         count = type(count) == "number" and math.max(1, count) or 1
         local unit = (type(buyout) == "number" and buyout > 0) and buyout / count or nil
         if unit and (not low or unit < low) then low = unit end
-        local owners = type(info) == "table" and S.Value(info.owners)
-        local owner = type(owners) == "table" and #owners == 1 and S.Value(owners[1]) or nil
-        ladder[#ladder + 1] = { unit, count, type(owner) == "string" and owner or nil,
-            type(info) == "table" and S.Value(info.containsOwnerItem) == true }
+        ladder[#ladder + 1] = { unit, count, owner, own and true or false }
     end
     local hadBids = Prices.RecordBids(id, bids, "modern")
     if low then
@@ -1273,12 +1422,14 @@ local function ReadOwnedModern()
     if type(AH) ~= "table" or type(AH.GetNumOwnedAuctions) ~= "function" or type(AH.GetOwnedAuctionInfo) ~= "function" then return 0 end
     local n = S.Call(AH.GetNumOwnedAuctions)
     if type(n) ~= "number" then return 0 end
-    local list = {}
+    local list, aids = {}, {}
     for i = 1, n do
         local info = S.Call(AH.GetOwnedAuctionInfo, i)
         local id = type(info) == "table" and ItemIDOfKey(info.itemKey)
         local qty = type(info) == "table" and S.Value(info.quantity)
         if id and type(qty) == "number" and qty > 0 then
+            local aid = S.Value(info.auctionID)
+            aids[#list + 1] = type(aid) == "number" and aid or nil
             local buyout = S.Value(info.buyoutAmount)
             -- buyoutAmount is the unit price: an auction of more than one is a commodity, priced per unit
             -- (Forever 2026-10-07: 87 fish posted for 957c read 11, 500 scales for 93500c read 187); an
@@ -1290,6 +1441,7 @@ local function ReadOwnedModern()
         end
     end
     SaveOwned(list)
+    if ns.Economy and ns.Economy.CheckDuration then ns.SafeCall(ns.Economy.CheckDuration, list, aids) end
     return #list
 end
 Prices.ReadOwnedLegacy, Prices.ReadOwnedModern = ReadOwnedLegacy, ReadOwnedModern
@@ -1358,11 +1510,137 @@ end
 -- Earlier looks older than the cutoff (`h` is in time order). The daily
 -- summary `d` keeps the graph's long view.
 -- keep (archive): key "Realm-Faction/itemID", value the removed looks (same string form as `h`).
+-- Decoding every look of every item only to count the old ones was 100 ms and
+-- 24 MB of garbage in one frame on a 5,600-item save (Settings › Data's status
+-- line, the daily run). Looks are oldest first, so an entry whose first look
+-- is not old has none: one match per entry, no table. The oldest first look of
+-- all is kept per prices version: with nothing that old, no walk at all.
+local function OldestLook()
+    return ns.Data.Memo("prices:oldest", ns.Data.Key({ "prices" }), function()
+        local oldest = math.huge
+        for _, realm in pairs(db().prices or {}) do
+            for _, e in pairs(realm) do
+                ns.Data.Step()
+                local h = type(e) == "table" and e.h
+                local t
+                if type(h) == "string" then
+                    -- The last look too: looks saved out of time order (the clock
+                    -- set back, before they were filed in order) end the list.
+                    local first, last = EndTimes(h)
+                    t = (first and last) and math.min(first, last) or first or -math.huge
+                else
+                    t = h and -math.huge
+                end
+                if t and t < oldest then oldest = t end
+            end
+        end
+        return oldest
+    end)
+end
+
+-- Old looks of a packed history, counted along the text (no table per look).
+-- Also where the first kept look starts, and whether the text splits there
+-- cleanly (every look whole, the old ones all before it): then the trim is
+-- two substrings, the same text a decode and repack would write.
+local function CountOld(h, cutoff)
+    local n, pos, len, cut, clean = 0, 1, #h, nil, true
+    while pos <= len do
+        local first, last, t, p = find(h, "^([^:,]*):([^:,]*):[^:,]*:[^:,]*:[^:,]*:[^:,]*", pos)
+        if first and (last == len or byte(h, last + 1) == 44) then
+            t = tonumber(t)
+            if not (t and tonumber(p)) then
+                clean = false
+            elseif t < cutoff then
+                n = n + 1
+                if cut then clean = false end
+            else
+                cut = cut or pos
+            end
+            pos = last + 2
+        else
+            clean = false
+            local comma = find(h, ",", pos, true)
+            if not comma then break end
+            pos = comma + 1
+        end
+    end
+    return n, cut, clean
+end
+
+-- Histories saved before 0.33.0 can hold looks out of time order (the clock
+-- set back), which the quick count above cannot see past. Once a session,
+-- in the background after the cleanup rule first looks (its count may lag
+-- that once), each such history is put in time order: the same looks as
+-- texts, none dropped or changed. A history with a look whose time cannot be
+-- read is left as it is. Nothing runs at login for it.
+local historiesOrdered = false
+-- Every time is read before the answer: a descent seen first must not hide
+-- a later look whose time cannot be read (the sort would compare nil).
+local function Unordered(h)
+    local pos, len, last, back = 1, #h, -math.huge, false
+    while pos <= len do
+        local _, stop, e = find(h, "^[^:,]*()[^,]*", pos)
+        local t = e and NumAt(h, pos, e - 1)
+        if not t then return false end
+        if t < last then back = true end
+        last = t
+        pos = (stop or len) + 2
+    end
+    return back
+end
+
+function Prices.OrderHistories()
+    local changed = false
+    -- The keys first: the walk pauses, and new items may be added meanwhile.
+    local realms = {}
+    for _, realm in pairs(db().prices or {}) do if type(realm) == "table" then realms[#realms + 1] = realm end end
+    for _, realm in ipairs(realms) do
+        local ids = {}
+        for id in pairs(realm) do ids[#ids + 1] = id end
+        for _, id in ipairs(ids) do
+            local e = realm[id]
+            local h = type(e) == "table" and e.h
+            if type(h) == "string" and Unordered(h) then
+                local looks = {}
+                for text in h:gmatch("[^,]+") do looks[#looks + 1] = { tonumber(text:match("^([^:]*)")), #looks + 1, text } end
+                table.sort(looks, function(a, b) if a[1] ~= b[1] then return a[1] < b[1] end return a[2] < b[2] end)
+                for i, x in ipairs(looks) do looks[i] = x[3] end
+                e.h = table.concat(looks, ",")
+                changed = true
+            end
+            ns.Data.Step()
+        end
+    end
+    historiesOrdered = true
+    if changed then Bumped() end
+end
+
+local function QueueOrder()
+    if not historiesOrdered then ns.Data.Background("prices:order", Prices.OrderHistories) end
+end
+
 local function TrimHistory(cutoff, apply, keep)
+    QueueOrder()
     local n = 0
+    if cutoff <= OldestLook() then return 0 end
     for rkey, realm in pairs(db().prices or {}) do
         for id, e in pairs(realm) do
-            if type(e) == "table" and e.h then
+            -- Pauses in the background (Cleanup): each entry is trimmed whole
+            -- between pauses (archived and cut together).
+            ns.Data.Step()
+            local h = type(e) == "table" and e.h
+            local first, last = EndTimes(h)
+            if first and last and last < first then first = last end
+            local old = h and not (first and first >= cutoff)
+            local count, cut, clean
+            if old and type(h) == "string" then count, cut, clean = CountOld(h, cutoff) end
+            if count and (not apply or count == 0) then
+                n = n + count
+            elseif count and clean then
+                n = n + count
+                if keep then keep(rkey .. "/" .. tostring(id), cut and h:sub(1, cut - 2) or h) end
+                e.h = cut and h:sub(cut) or nil
+            elseif old then
                 local looks, kept, gone = Prices.Looks(e), {}, {}
                 for _, x in ipairs(looks) do
                     if x.t < cutoff then n = n + 1 gone[#gone + 1] = x else kept[#kept + 1] = x end
@@ -1380,27 +1658,35 @@ end
 -- An item last seen before the cutoff: its price, ladder and bids go
 -- together (a newer ladder or bid look keeps its own entry).
 -- keep (archive): the price entry only (ladders and bids are the newest
--- look, not history): key "Realm-Faction/itemID", value "p;t;n;a;name;c;h;d".
+-- look, not history): key "Realm-Faction/itemID", value "p;t;n;a;name;c;h;d;b"
+-- (b: the price is browse-only, never an exact look).
 local function DropUnseen(cutoff, apply, keep)
     local n = 0
     for _, key in ipairs({ "prices", "ladders", "ahBids" }) do
         for rkey, realm in pairs(db()[key] or {}) do
             local gone
             for id, e in pairs(realm) do
+                -- Pauses in a background run (Cleanup): the walk only reads;
+                -- what goes is archived and removed below, in one go.
+                ns.Data.Step()
                 if type(e) == "table" and (tonumber(e.t) or 0) < cutoff then
                     if key == "prices" then n = n + 1 end
                     if apply then
                         gone = gone or {}
                         gone[#gone + 1] = id
-                        if keep and key == "prices" then
-                            local h = type(e.h) == "string" and e.h or Prices.PackLooks(Prices.Looks(e))
-                            keep(rkey .. "/" .. tostring(id), ns.Store.PackList({ e.p, e.t, e.n, e.a, e.name, e.c, h,
-                                type(e.d) == "string" and e.d or nil }, 8, ";"))
-                        end
                     end
                 end
             end
-            for _, id in ipairs(gone or {}) do realm[id] = nil end
+            for _, id in ipairs(gone or {}) do
+                ns.Data.Step()
+                local e = realm[id]
+                if keep and key == "prices" and type(e) == "table" then
+                    local h = type(e.h) == "string" and e.h or Prices.PackLooks(Prices.Looks(e))
+                    keep(rkey .. "/" .. tostring(id), ns.Store.PackList({ e.p, e.t, e.n, e.a, e.name, e.c, h,
+                        type(e.d) == "string" and e.d or nil, e.b and 1 or nil }, 9, ";"))
+                end
+                realm[id] = nil
+            end
         end
     end
     return n

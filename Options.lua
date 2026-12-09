@@ -45,14 +45,17 @@ end
 ---------------------------------------------------------------------------
 Options.SECTIONS = {
     { key = "general", label = "General", groups = { ns.NAME, "Colors", "Minimap button", "Updates" } },
-    { key = "enemies", label = "Enemies", groups = { "Panel", "Nameplates", "Journal", "Census" }, page = "enemies" },
+    { key = "enemies", label = "Enemies", groups = { "Overview", "Nameplates", "Journal", "Census" }, page = "enemies" },
     { key = "alerts", label = "Alerts and safety", groups = { "When to alert", "How to alert", "Stealth", "PvP flag and zones" }, page = "enemies" },
     { key = "fishing", label = "Fishing", groups = { "Logging and HUD", "Warnings", "Safety", "Goals", "Gear and lures" }, page = "fishing" },
     { key = "groups", label = "Groups", groups = { "What to keep" }, page = "groups" },
     { key = "gear", label = "Gear", groups = { "Recording" }, page = "gear" },
     { key = "professions", label = "Professions", groups = { "Recording" }, page = "prof" },
+    -- optional: Loot.lua adds its groups; until a game restart loads it (new
+    -- files), the section is left out of the page.
+    { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Recording", "Page" }, page = "loot", optional = true },
     { key = "gold", label = "Gold", groups = { "Recording" }, page = "gold" },
-    { key = "ah", label = "Auction House", groups = { "Prices", "Item tooltips", "At the Auction House" }, page = "ah" },
+    { key = "ah", label = "Auction House", groups = { "Prices", "Item tooltips", "Loot in chat", "Sell junk", "At the Auction House" }, page = "ah" },
     { key = "guild", label = "Guild", groups = { "Recruiting", "Chat", "Roster" }, page = "recruit" },
     { key = "audit", label = "Audit", groups = { "Reading", "Flag thresholds" }, page = "audit" },
     { key = "data", label = "Data", groups = { "Cleanup rules", "Memory", "Archive", "Delete data" } },
@@ -91,19 +94,22 @@ Options.SETTINGS = {
     { id = "settings.general.colorblind", key = "colorblind", label = "Colorblind-friendly colors", home = "settings/general", type = "preference" },
     { id = "settings.general.minimap", key = "minimapButton", label = "Minimap button", home = "settings/general", type = "preference" },
     { id = "settings.general.versioncheck", key = "versionCheck", label = "Tell me when a newer " .. ns.NAME .. " exists", home = "settings/general", type = "preference", notify = true },
-    { id = "settings.general.panelshown", key = "panelShown", label = "Show the panel", home = "settings/enemies", type = "preference", quick = "Home > On screen; minimap Ctrl+left-click; Enemies header" },
-    { id = "settings.general.panellocked", key = "panelLocked", label = "Lock position", home = "settings/enemies", type = "preference", quick = "Enemies nearby panel title bar (lock)" },
+    { id = "settings.general.panelshown", key = "panelShown", label = "Show the Overview", home = "settings/enemies", type = "preference", quick = "Home > On screen; minimap Ctrl+left-click; Enemies header" },
+    { id = "settings.general.panellocked", key = "panelLocked", label = "Lock position", home = "settings/enemies", type = "preference", quick = "Overview title bar (lock)" },
     { id = "settings.general.panelhideempty", key = "panelHideEmpty", label = "Hide while empty (when locked)", home = "settings/enemies", type = "preference" },
-    { id = "settings.general.panelclicktarget", key = "panelClickTarget", label = "Click a row to target", home = "settings/enemies", type = "preference" },
+    { id = "settings.general.panelclicktarget", key = "panelClickTarget", label = "Click a name to target (out of combat)", home = "settings/enemies", type = "preference" },
     { id = "settings.general.panelscale", key = "panelScale", label = "Size", home = "settings/enemies", type = "preference" },
     { id = "settings.general.panelrows", key = "panelRows", label = "Rows", home = "settings/enemies", type = "preference", fine = true },
     { id = "settings.general.panelfade", key = "panelFadeSeconds", label = "Keep listed after they leave view", home = "settings/enemies", type = "preference", fine = true },
     { id = "settings.general.paneldetails", key = "panelDetails", label = "Show health, tags, buffs and debuffs", home = "settings/enemies", type = "preference" },
-    { id = "settings.general.panelmaxauras", key = "panelMaxAuras", label = "Buff / debuff icons per enemy", home = "settings/enemies", type = "preference", fine = true },
+    { id = "settings.general.panelmaxauras", key = "panelMaxAuras", label = "Buff / debuff icons per unit", home = "settings/enemies", type = "preference", fine = true },
+    { id = "settings.general.overviewnpcs", key = "overviewNPCs", label = "Show NPCs on the Overview", home = "settings/enemies", type = "preference" },
+    { id = "settings.general.overviewsuggest", key = "overviewSuggest", label = "Suggest a target", home = "settings/enemies", type = "preference" },
+    { id = "settings.general.overviewdropwindow", key = "overviewDropWindow", label = "\"Losing health fastest\" looks back", home = "settings/enemies", type = "preference", fine = true },
     { id = "settings.general.badges", key = "badgesEnabled", label = "Show badges on enemy nameplates", home = "settings/enemies", type = "preference" },
     { id = "settings.general.targetreadout", key = "targetReadout", label = "Show the target readout", home = "settings/enemies", type = "preference" },
     { id = "settings.general.targetspells", key = "targetSpells", label = "Include your spell ranges", home = "settings/enemies", type = "preference", fine = true },
-    { id = "settings.alerts.enabled", key = "alertsEnabled", label = "Enable alerts", home = "settings/alerts", type = "preference", notify = true, quick = "Enemies nearby panel title bar (mute); Home; Enemies header" },
+    { id = "settings.alerts.enabled", key = "alertsEnabled", label = "Enable alerts", home = "settings/alerts", type = "preference", notify = true, quick = "Overview title bar (mute); Home; Enemies header" },
     { id = "settings.alerts.onnameplate", key = "alertOnNameplate", label = "When an enemy nameplate appears", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.ontarget", key = "alertOnTarget", label = "When you target an enemy", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.onmouseover", key = "alertOnMouseover", label = "When you mouse over an enemy", home = "settings/alerts", type = "preference", notify = true },
@@ -149,6 +155,17 @@ Options.SETTINGS = {
     { id = "char.set.skills.tooltipMovement", key = "tooltipMovement", label = "Show on item tooltips whether it sells", home = "settings/ah", type = "preference" },
     { id = "char.set.skills.tooltipGraph", key = "tooltipGraph", label = "Price graph under item tooltips at the Auction House", home = "settings/ah", type = "preference" },
     { id = "char.set.skills.tooltipGraphAlways", key = "tooltipGraphAlways", label = "... everywhere, not only at the Auction House", home = "settings/ah", type = "preference", fine = true },
+    { id = "char.set.skills.lootChatPrices", key = "lootChatPrices", label = "Show prices after my loot in chat", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.lootChatPriceKind", key = "lootChatPriceKind", label = "Prices to show", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.lootChatPlace", key = "lootChatPlace", label = "Show loot prices", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.lootChatGroup", key = "lootChatGroup", label = "Also for group members' loot", home = "settings/ah", type = "preference", fine = true },
+    { id = "char.set.skills.sellJunk", key = "sellJunk", label = "Sell junk at vendors", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.sellJunkQuality", key = "sellJunkQuality", label = "Qualities it may sell", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.sellJunkScanHours", key = "sellJunkScanHours", label = "Needs a full scan from the last", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.sellJunkDuration", key = "sellJunkDuration", label = "Auction length counted", home = "settings/ah", type = "preference" },
+    { id = "char.set.skills.sellJunkGrayNoData", key = "sellJunkGrayNoData", label = "Grey items never seen on the Auction House are junk", home = "settings/ah", type = "preference", fine = true },
+    { id = "char.set.skills.sellJunkRare", key = "sellJunkRare", label = "Rare and better can be junk", home = "settings/ah", type = "preference", fine = true },
+    { id = "char.set.skills.sellJunkTooltip", key = "sellJunkTooltip", label = "Junk or keep on item tooltips", home = "settings/ah", type = "preference", fine = true },
     { id = "char.set.skills.ahLookupClick", key = "ahLookupClick", label = "Click an item in the Market window: search it on the open Auction House", home = "settings/ah", type = "preference" },
     { id = "char.set.skills.ahHelper", key = "ahHelper", label = "Scan panel next to the Auction House", home = "settings/ah", type = "preference", quick = "Home > On screen; Auction House header" },
     { id = "char.set.skills.deskMinProfit", key = "deskMinProfit", label = "Auction desk: resets worth showing from", home = "settings/ah", type = "preference", fine = true },
@@ -202,6 +219,8 @@ Options.SETTINGS = {
     { id = "guild.set.guildColorJoin", key = "guildColorJoin", label = "Color \"has joined the guild\" lines in chat", home = "settings/guild", type = "preference", fine = true, notify = true },
     { id = "guild.set.guildColorGuilded", key = "guildColorGuilded", label = "Color \"is already in a guild\" lines in chat", home = "settings/guild", type = "preference", fine = true, notify = true },
     { id = "guild.set.guildReplyNotice", key = "guildReplyNotice", label = "Show a notice when a recruit whispers me", home = "settings/guild", type = "preference", notify = true },
+    { id = "guild.set.guildNoticeKinds", key = "guildNoticeKinds", label = "The notice counts", home = "settings/guild", type = "preference", notify = true },
+    { id = "guild.set.guildAutoNo", key = "guildAutoNo", label = "Mark clear no's as declined", home = "settings/guild", type = "preference", notify = true },
     { id = "guild.set.guildRecruitMinLevel", key = "guildRecruitMinLevel", label = "Lowest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildRecruitMaxLevel", key = "guildRecruitMaxLevel", label = "Highest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildReinviteDays", key = "guildReinviteDays", label = "Offer again after (days)", home = "settings/guild", type = "preference", fine = true },
@@ -213,6 +232,7 @@ Options.SETTINGS = {
     { id = "guild.key.guildChatDays", key = "guildChatDays", label = "Activity: days shown", home = "members/roster#Activity", type = "tool option" },
     { id = "guild.key.guildShare", key = "guildShare", label = "What I share with officers", home = "members/sharing", type = "consent" },
     { id = "guild.key.guildMiniPos", key = "guildMiniPos", label = "Mini recruit window position", home = "float/mini", type = "internal" },
+    { id = "pvp.key.overviewWidth", key = "overviewWidth", label = "Combat overview width", home = "float/panel", type = "internal" },
     { id = "guild.key.guildNoticePos", key = "guildNoticePos", label = "Recruit-reply notice position", home = "float/notice", type = "internal" },
     { id = "guild.key.guildRefused", key = "guildRefused", label = "Players who refused the guild", home = "members/roster", type = "internal" },
     { id = "audgrp.set.auditOnInspect", key = "auditOnInspect", label = "Read a player's statistics when I inspect them", home = "settings/audit", type = "preference" },
@@ -225,10 +245,19 @@ Options.SETTINGS = {
     { id = "audgrp.gset.groupsChat", key = "groupsChat", label = "Keep the group's chat (party, raid, raid warnings, instance)", home = "settings/groups", type = "preference" },
     { id = "audgrp.gset.groupsLoot", key = "groupsLoot", label = "Keep the loot the group's loot messages show", home = "settings/groups", type = "preference" },
     { id = "audgrp.gset.groupsLootQuality", key = "groupsLootQuality", label = "Loot to keep", home = "settings/groups", type = "preference", fine = true },
+    { id = "groups.announce.groupsAnnounce", key = "groupsAnnounce", label = "Announce to group chat", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceOom", key = "groupsAnnounceOom", label = "Out of mana", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceOomPct", key = "groupsAnnounceOomPct", label = "Out of mana below", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceDrink", key = "groupsAnnounceDrink", label = "Drinking", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceEat", key = "groupsAnnounceEat", label = "Eating", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceRaid", key = "groupsAnnounceRaid", label = "Also in raids", home = "settings/groups", type = "preference" },
+    { id = "groups.announce.groupsAnnounceInstance", key = "groupsAnnounceInstance", label = "Only in dungeons and raids", home = "settings/groups", type = "preference" },
     { id = "settings.unreachable.journalMergeMinutes", key = "journalMergeMinutes", label = "One visit if seen again within", home = "settings/enemies", type = "preference", fine = true },
     { id = "settings.general.classiclook", key = "classicLook", label = "Classic look", home = "settings/general", type = "preference" },
     { id = "settings.general.textsize", key = "textSize", label = "Text size", home = "settings/general", type = "preference" },
     { id = "settings.general.compactrows", key = "compactRows", label = "Compact rows", home = "settings/general", type = "preference" },
+    { id = "settings.general.accent", key = "accentColor", label = "Accent color", home = "settings/general", type = "preference" },
+    { id = "settings.general.pageHints", key = "pageHints", label = "Show first-visit hints on pages", home = "settings/general", type = "preference" },
 }
 
 local byKey, sectionOf = {}, {}
@@ -236,6 +265,14 @@ for _, row in ipairs(Options.SETTINGS) do byKey[row.key] = byKey[row.key] or row
 for _, sec in ipairs(Options.SECTIONS) do sectionOf[sec.key] = sec end
 
 function Options.Setting(key) return byKey[key] end
+
+-- Rows a module adds at file load (search, filters, Go to), same fields as SETTINGS.
+function Options.AddSettings(list)
+    for _, row in ipairs(list or {}) do
+        Options.SETTINGS[#Options.SETTINGS + 1] = row
+        byKey[row.key] = byKey[row.key] or row
+    end
+end
 function Options.Section(key) return sectionOf[key] end
 
 ---------------------------------------------------------------------------
@@ -442,7 +479,9 @@ end
 -- per-class alert switches.
 -- opts (optional): where / kind (the binding, default: this page's section),
 -- fine, set = fn(on) instead of writing the key, get = fn() -> on,
--- onChange = fn(on) after a change, noReset.
+-- onChange = fn(on) after a change, noReset,
+-- note = fn() -> a line for the tooltip under the description, or nil (what
+-- the setting does here and now, read when the tooltip opens).
 local function Checkbox(parent, y, key, label, tooltip, x, tbl, opts)
     opts = opts or {}
     local full = tbl and (tbl .. "." .. key) or key
@@ -482,7 +521,12 @@ local function Checkbox(parent, y, key, label, tooltip, x, tbl, opts)
     end)
     cb:SetScript("OnEnter", function(self)
         Hover(self, true)
-        if tooltip or (byKey[full] and byKey[full].quick) then ns.Tooltip.Text(self, TooltipLines(label, tooltip, full)) end
+        local note = opts.note and opts.note()
+        if tooltip or note or (byKey[full] and byKey[full].quick) then
+            local lines = TooltipLines(label, tooltip, full)
+            if type(note) == "string" and note ~= "" then lines[#lines + 1] = note end
+            ns.Tooltip.Text(self, lines)
+        end
     end)
     cb:SetScript("OnLeave", function(self) Hover(self, false) ns.Tooltip.Hide() end)
     cb.Refresh = function(self)
@@ -557,7 +601,12 @@ local function Slider(parent, y, key, label, minValue, maxValue, step, format, t
         self:SetValue(math.max(minValue, math.min(maxValue, self:GetValue() + delta * step)))
     end)
     s:SetScript("OnEnter", function(self)
-        if tooltip or (byKey[key] and byKey[key].quick) then ns.Tooltip.Text(self, TooltipLines(label, tooltip, key)) end
+        local note = opts.note and opts.note()
+        if tooltip or note or (byKey[key] and byKey[key].quick) then
+            local lines = TooltipLines(label, tooltip, key)
+            if type(note) == "string" and note ~= "" then lines[#lines + 1] = note end
+            ns.Tooltip.Text(self, lines)
+        end
     end)
     s:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
     s.Refresh = function(self)
@@ -699,6 +748,10 @@ function Options.AddSection(key, def)
     end
 end
 
+-- An optional section shows once its module added groups to it.
+local function SectionShown(sec) return not sec.optional or sectionDefs[sec.key] ~= nil end
+Options.SectionShown = SectionShown
+
 local function OrderedGroups(sec)
     local d = sectionDefs[sec.key]
     if not d then return {} end
@@ -802,11 +855,89 @@ local function ApplyLook()
 end
 local LOOK_NOTE = " Open windows change after a /reload."
 
+-- The accent: a preset, or any colour from the game's colour picker. One
+-- too close to the danger or unknown tone (either palette) is refused.
+local function SetAccent(hex)
+    local ok, why = ns.Style.SetAccent(hex)
+    if not ok then ns.Print("that accent was not used: " .. tostring(why) .. ".") end
+    if Options.Refresh then Options.Refresh() end
+    return ok
+end
+Options.SetAccent = SetAccent
+
+local function AccentChoices()
+    local out, cur, known = {}, db().accentColor or "", false
+    for _, c in ipairs(ns.Style.ACCENTS) do
+        local r, g, b = ns.Style.ParseHex(c.value)
+        if c.value == "" or (r and ns.Style.AccentAllowed(r, g, b)) then
+            out[#out + 1] = c
+            if c.value == cur then known = true end
+        end
+    end
+    if not known and cur ~= "" then out[#out + 1] = { value = cur, label = "Custom (#" .. cur .. ")" } end
+    return out
+end
+
+-- The game's colour picker, guarded: its API differs between the clients
+-- [VERIFY] on both. The colour is tried when the picker closes with OK.
+local pickerHooked, pickerJob
+local function PickAccent()
+    local f = ColorPickerFrame
+    if not f then ns.Print("this client has no colour picker: choose a preset.") return end
+    local r, g, b = ns.Style.ParseHex(db().accentColor)
+    if not r then local c = COLORS.accent r, g, b = c[1], c[2], c[3] end
+    local picked, cancelled
+    local function Read()
+        local ok, pr, pg, pb = pcall(f.GetColorRGB, f)
+        if ok and type(pr) == "number" then picked = { pr, pg, pb } end
+    end
+    if not pickerHooked and f.HookScript then
+        pickerHooked = true
+        f:HookScript("OnHide", function()
+            local job = pickerJob
+            pickerJob = nil
+            if job then job() end
+        end)
+    end
+    pickerJob = function()
+        if cancelled or not picked then return end
+        SetAccent(string.format("%02x%02x%02x", math.floor(picked[1] * 255 + 0.5), math.floor(picked[2] * 255 + 0.5),
+            math.floor(picked[3] * 255 + 0.5)))
+    end
+    local info = { r = r, g = g, b = b, hasOpacity = false, swatchFunc = Read, func = Read,
+        cancelFunc = function() cancelled = true end }
+    if f.SetupColorPickerAndShow then
+        if not pcall(f.SetupColorPickerAndShow, f, info) then pickerJob = nil end
+        return
+    end
+    -- Older clients: fields on the frame, then show it.
+    f.func, f.swatchFunc, f.cancelFunc, f.hasOpacity = Read, Read, info.cancelFunc, false
+    if f.SetColorRGB then pcall(f.SetColorRGB, f, r, g, b) end
+    if ShowUIPanel then pcall(ShowUIPanel, f) else f:Show() end
+end
+Options.PickAccent = PickAccent
+
+function Options.AccentRow(p, y)
+    local _, cycle
+    y, cycle = Cycle(p, y, "accentColor", "Accent color", AccentChoices, "The colour of buttons, tabs and highlights. "
+        .. "The danger, threshold, safe and unknown colours never change (nor the colorblind set), and an accent too close "
+        .. "to danger or unknown is refused." .. LOOK_NOTE, { set = function(v) SetAccent(v) end })
+    local pick = Style.Button(p, "Custom…", 76, PickAccent, { "Custom accent", "Any colour from the game's colour picker." },
+        { small = true })
+    pick:SetPoint("LEFT", cycle, "RIGHT", 8, 0)
+    return y
+end
+
 Options.AddSection("general", {
     status = function() return "v" .. tostring(ns.VERSION) .. "  ·  " .. tostring(ns.FLAVOR_NAME) end,
     groups = {
         { label = ns.NAME, build = function(p, y)
-            return (Checkbox(p, y, "enabled", "Enable " .. ns.NAME, "Turns the panel, alerts, badges and safety warnings on or off."))
+            y = Checkbox(p, y, "enabled", "Enable " .. ns.NAME, "Turns the panel, alerts, badges and safety warnings on or off.")
+            return (Checkbox(p, y, "pageHints", "Show first-visit hints on pages", "The short note at the top of a page's tab the "
+                .. "first time you open it (Got it hides one). Off hides them all; switching it on again brings back the ones you "
+                .. "dismissed.", nil, nil, { onChange = function(on)
+                    if on and ns.LootUI and ns.LootUI.ResetHints then ns.LootUI.ResetHints() end
+                end }))
         end },
         { label = "Colors", build = function(p, y)
             y = Checkbox(p, y, "colorblind", "Colorblind-friendly colors", "Blue / orange / magenta instead of green / yellow / red.")
@@ -816,11 +947,11 @@ Options.AddSection("general", {
                 { value = 13, label = "Large (13)" } }, "Body text in lists and pages." .. LOOK_NOTE, { onChange = ApplyLook })
             y = Checkbox(p, y, "compactRows", "Compact rows", "List rows 18 high instead of 20, so more fit." .. LOOK_NOTE,
                 nil, nil, { onChange = ApplyLook })
-            return y
+            return Options.AccentRow(p, y)
         end },
         { label = "Minimap button", build = function(p, y)
             return (Checkbox(p, y, "minimapButton", "Minimap button", "Left-click: where you left off. Shift: Gold. Alt: Auction House. "
-                .. "Ctrl: Enemies nearby panel. Right-click: Settings. Shift+right: Guild. Drag to move it. Also " .. ns.Cmd.Text("minimap") .. "."))
+                .. "Ctrl: the Overview. Right-click: Settings. Shift+right: Guild. Drag to move it. Also " .. ns.Cmd.Text("minimap") .. "."))
         end },
         { label = "Updates", build = function(p, y)
             return (Checkbox(p, y, "versionCheck", "Tell me when a newer " .. ns.NAME .. " exists", "Joins a hidden channel where "
@@ -844,15 +975,15 @@ Options.AddSection("enemies", {
         return text
     end,
     groups = {
-        { label = "Panel", build = function(p, y)
+        { label = "Overview", build = function(p, y)
             y = Paragraph(p, y, "Enemy players near you, from their nameplates (up to ~41 yd), your target and your mouseover. "
                 .. "Live enemies are sorted by threat (level, your lists, closeness); recently seen ones fade out below them. "
                 .. "Distances are brackets from the game's range checks: |cffffffff8–10 yd|r. "
                 .. ns.ColorCode("unknown") .. "? yd|r means the game gave no answer (usually in combat).", "GameFontHighlightSmall")
-            y = Checkbox(p, y, "panelShown", "Show the panel")
+            y = Checkbox(p, y, "panelShown", "Show the Overview")
             y = Checkbox(p, y, "panelLocked", "Lock position", "Locked, Shift + drag still moves it.", 40)
             y = Checkbox(p, y, "panelHideEmpty", "Hide while empty (when locked)", nil, 40)
-            y = Checkbox(p, y, "panelClickTarget", "Click a row to target", "Out of combat only: the game does not let addons change click targets in combat.", 40)
+            y = Checkbox(p, y, "panelClickTarget", "Click a name to target (out of combat)", "Out of combat only: the game does not let addons change click targets in combat.", 40)
             y = Slider(p, y, "panelScale", "Size", 0.6, 2.0, 0.1, "%.1fx")
             y = Paragraph(p, y, "A second line under each enemy in view: health in hit points, power, "
                 .. "tags (" .. ns.ColorCode("danger") .. "@you|r targeting you, " .. ns.ColorCode("danger") .. "PvP|r flagged, "
@@ -860,11 +991,18 @@ Options.AddSection("enemies", {
                 .. ns.ColorCode("danger") .. "red|r border, crowd control a " .. ns.ColorCode("threshold") .. "yellow|r one. "
                 .. "A " .. ns.ColorCode("unknown") .. "?|r means the game hides it. Hover a row for everything in words.", "GameFontDisableSmall")
             y = Checkbox(p, y, "panelDetails", "Show health, tags, buffs and debuffs")
+            y = Checkbox(p, y, "overviewNPCs", "Show NPCs on the Overview")
+            y = Checkbox(p, y, "overviewSuggest", "Suggest a target")
+            y = Paragraph(p, y, "Marks one row, in and out of combat. It never targets; a unit with a hidden value is never suggested."
+                .. (ns.IS_FOREVER == true and " On this realm: marked targets, or ones targeting you." or ""),
+                "GameFontDisableSmall")
             y = Button(p, y, "Reset position", 140, function() ns.Panel.ResetPosition() end)
             y = Fine(p, y)
-            y = Slider(p, y, "panelRows", "Rows", 3, 20, 1, "%d")
+            y = Slider(p, y, "panelRows", "Rows", 3, 30, 1, "%d")
+            y = Cycle(p, y, "overviewDropWindow", "\"Losing health fastest\" looks back",
+                { { value = 2, label = "2 s" }, { value = 3, label = "3 s" }, { value = 5, label = "5 s" } })
             y = Slider(p, y, "panelFadeSeconds", "Keep listed after they leave view", 10, 300, 10, "%ds")
-            y = Slider(p, y, "panelMaxAuras", "Buff / debuff icons per enemy", 0, 10, 1, "%d")
+            y = Slider(p, y, "panelMaxAuras", "Buff / debuff icons per unit", 0, 10, 1, "%d")
             return y
         end },
         { label = "Nameplates", build = function(p, y)
@@ -991,13 +1129,13 @@ StaticPopupDialogs[ns.POPUP .. "DELETE"] = {
 }
 
 StaticPopupDialogs[ns.POPUP .. "SET_ASIDE_DELETE"] = {
-    text = "Delete %s " .. ns.NAME .. " set-aside entries (saved entries that could not be read)? This cannot be undone.",
+    text = "Delete %s " .. ns.NAME .. " set-aside entries (saved entries that could not be read)? Kept copies of whole "
+        .. "saved data stay. This cannot be undone.",
     button1 = YES or "Yes",
     button2 = NO or "No",
     OnAccept = function()
-        local q = ns.Store.Quarantined()
-        if type(q) == "table" then for i = #q, 1, -1 do q[i] = nil end end
-        ns.Print("set-aside entries deleted.")
+        local n = ns.Store.ClearSetAside()
+        ns.Print(n .. " set-aside entries deleted.")
         Apply()
     end,
     timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
@@ -1048,7 +1186,8 @@ local function DeleteStores()
     if ns.Economy then
         list[#list + 1] = { label = "Economy", size = function()
             local c = ns.Economy.Char()
-            return string.format("this character: %d transactions", c and c.log and #c.log or 0)
+            local n = ns.Economy.Count and ns.Economy.Count(c) or (c and c.log and #c.log or 0)
+            return string.format("this character: %d transactions", n)
         end, buttons = {
             { "This character", function() StaticPopup_Show(ns.POPUP .. "ECONOMY_DELETE", CharKey() or "?", nil, CharKey()) end,
                 "The economy log of this character.", 110 },
@@ -1072,15 +1211,15 @@ local function DeleteStores()
         } }
     end
     list[#list + 1] = { label = "Set-aside entries", size = function()
-        local q = ns.Store.Quarantined()
-        return string.format("%d entries", type(q) == "table" and #q or 0)
+        local n, kept = ns.Store.SetAsideCounts()
+        return string.format("%d entries", n) .. (kept > 0 and string.format(" (+%d kept copies)", kept) or "")
     end, buttons = {
         { "Delete", function()
-            local q = ns.Store.Quarantined()
-            local n = type(q) == "table" and #q or 0
-            if n == 0 then ns.Print("no set-aside entries.") return end
+            local n = ns.Store.SetAsideCounts()
+            if n == 0 then ns.Print("no set-aside entries to delete.") return end
             StaticPopup_Show(ns.POPUP .. "SET_ASIDE_DELETE", tostring(n))
-        end, "Saved entries that could not be read at login and were put aside. Also " .. ns.Cmd.Text("data") .. " clear." },
+        end, "Saved entries that could not be read at login and were put aside. Kept copies of whole saved data "
+            .. "stay. Also " .. ns.Cmd.Text("data") .. " clear." },
     } }
     return list
 end
@@ -1226,7 +1365,7 @@ Options.AddSection("advanced", {
             y, made = ActionRow(p, y, "All settings", function() return "back to default; asks first" end, {
                 { "Reset all settings", function()
                     if ns.Main and ns.Main.AskReset then ns.Main.AskReset() else StaticPopup_Show(ns.POPUP .. "RESET") end
-                end, "Settings and positions. Your journal, lists, census, gear ledger, skills, economy log, prices and fishing log are kept.",
+                end, "Settings and positions. Everything recorded is kept: every log and list, your tracked craft and your guild sharing answers.",
                     140, "danger" } })
             Options.resetButton = made[1]
             return y
@@ -1235,7 +1374,8 @@ Options.AddSection("advanced", {
 })
 
 StaticPopupDialogs[ns.POPUP .. "RESET"] = {
-    text = "Reset all " .. ns.NAME .. " settings and window positions? Your logged data (journal, lists, census, gear, skills, economy, prices, fishing) is kept.",
+    text = "Reset all " .. ns.NAME .. " settings and window positions? Everything " .. ns.NAME .. " recorded is kept: every log and list "
+        .. "(journal, census, gear, skills, gold, prices, fishing, guild, groups and the rest), your tracked craft and your guild sharing answers.",
     button1 = YES or "Yes",
     button2 = NO or "No",
     OnAccept = function()
@@ -1376,6 +1516,7 @@ end
 local function BuildContent(child)
     local y = -4
     for _, sec in ipairs(Options.SECTIONS) do
+      if SectionShown(sec) then
         building = sec.key
         sectionTop[sec.key] = -y
         sectionOrder[#sectionOrder + 1] = sec.key
@@ -1390,6 +1531,7 @@ local function BuildContent(child)
             y = y - 8
         end
         y = y - 10
+      end
     end
     building = nil
     return -y + 20
@@ -1599,7 +1741,10 @@ local function BuildPanel()
     navLine:SetWidth(1)
     navLine:SetPoint("TOPLEFT", NAV_WIDTH + 11, -top)
     navLine:SetPoint("BOTTOMLEFT", NAV_WIDTH + 11, 1)
-    for i, sec in ipairs(Options.SECTIONS) do
+    local i = 0
+    for _, sec in ipairs(Options.SECTIONS) do
+      if SectionShown(sec) then
+        i = i + 1
         local b = CreateFrame("Button", nil, panel)
         b:SetSize(NAV_WIDTH, 24)
         b:SetPoint("TOPLEFT", 6, -top - 8 - (i - 1) * 26)
@@ -1625,6 +1770,7 @@ local function BuildPanel()
         hl:SetAllPoints()
         b:SetScript("OnClick", function() Options.OpenSection(sec.key) end)
         nav[i] = b
+      end
     end
 
     -- Search and filters.

@@ -6,6 +6,649 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.35.2", d = "2026-11-29", from = "0.35.1", text = [[
+A `/reload` is enough (no new files).
+
+### Added
+
+- **Overview, Forever:** hidden health and power now show as numbers and a coloured bar, the same as readable
+  ones, in and out of combat, on friendly and enemy nameplates. In a battleground or arena they stay `? HP` / `?`.
+  If the game refuses one piece (the number, the percent, the colour), only that piece falls back.
+- **Overview:** the health text follows the column's width: `38%` and `1327 / 3500` side by side when it is wide,
+  `1327 / 3500` at the default width, the current amount alone when narrow. Power shows the current amount, and
+  current / max when the column is wide. Large numbers read `12.4K`.
+- **Overview, Casting:** a hidden spell name is shown where the game allows it, otherwise `Casting ?`. A thin bar
+  and the seconds left run under the cast when the game gives its time.
+- **Tooltip:** the row's tooltip shows `Health 1327 / 3500 · 38%` and the power as `Mana 2140 / 3000`. On Forever,
+  `Interruptible: ?` (the game does not say).
+- **{cmd} probe:** lists where the game refused a {name} call, if it ever does.
+
+### Changed
+
+- **Overview:** the health bar colours are the safety tones (green, yellow, red), and follow the colour-blind
+  setting, readable or hidden.
+- **Overview:** power bars use the power's own colour (mana blue, rage red); grey only when the type is unknown.
+- **Overview, Forever:** the health header's tooltip says hidden health can't be sorted.
+- **Overview:** the Name column keeps room for the name after the class icon; columns fold away whole before Name or
+  Range get too narrow. Clicking a name targets only from the Name cell, never from Health.
+- **Overview, Forever:** `Targeted by` starts folded and reads `?` (the game doesn't say), and `Most targeted` isn't
+  shown. The suggested target uses raid markers and units targeting you; the setting says so on this realm.
+
+### Fixed
+
+- **Overview:** a hidden bar's grey is now the same grey as the rest of the window.
+- **Overview and Enemies panel:** `Dead` is capitalised and muted.
+- **Range in fights:** {name} no longer makes range checks the game refuses in combat; the Range column shows a spell
+  bracket or `? yd`.
+- **Recruit, Forever:** recruit whispers no longer go to a name ending in `-` when the game hasn't given the realm yet;
+  recruiting waits with one message and goes on by itself once it does. Saved names with it are repaired.
+- **Recruit key:** one step per press; holding the key never steps again.
+- **Overview tooltip:** the suggested target's tooltip no longer says `In combat: click the nameplate to target.` out
+  of combat; in a fight it ends like every other row.]] },
+    { v = "0.35.1", d = "2026-11-29", from = "0.35.0", text = [[
+A `/reload` is enough (no new files).
+
+### Added
+
+- **Overview, resize:** while unlocked and out of combat, drag the right edge for the width, the bottom edge for the
+  rows (3 to 30) or the corner for both; double-click an edge to reset it. Drag the line between two column headers
+  to trade width between them; the reset button in the title bar, or the header's right-click menu, sets the columns
+  back. More units than rows: the mouse wheel scrolls.
+- **Overview:** Forever shows players as first name and surname when the game gives the surname.
+
+### Changed
+
+- **Overview:** click a name to target (out of combat), not the whole row. The name lights up and is underlined.
+- **Overview:** narrow column headers use short names (HP, Cast, By, Tgt); the full name is in the tooltip.
+
+### Fixed
+
+- **Overview:** on Forever a nameplate's hidden health and power now draw in the bar (grey, the text stays `? HP` or
+  `?`); before, the bar stayed empty.]] },
+    { v = "0.35.0", d = "2026-11-28", from = "0.34.10", text = [[
+Needs a game restart (new files). After a `/reload` without a restart the rest of {name} works as before, but the
+panel shows only the Enemies list, without tabs, until you restart the game.
+
+### Added
+
+- **Overview:** the Enemies panel grows tabs. Enemies is the panel you know; Combat, Group targets, Friendly and
+  All show columns (range, name, health, power, casting, target, who in your group targets it, and tags). Right-click
+  a tab to choose what it shows, add your own tabs (rename, move or delete them), or hide one. Right-click a column
+  header to choose the columns and the sort. A narrow panel hides whole columns and says how many.
+- **Overview:** the game's hidden values show as "?" and never sort or filter a unit away.
+- **Overview, Suggest a target (off by default, Settings › Enemies):** marks at most one row: the hostile unit most
+  of your group targets, then the highest raid marker. A unit is never suggested when the game hides whether it is
+  hostile, its target, its raid marker or whether it is dead. It never targets for you.
+- **Overview:** out of combat a row click targets that unit; in combat rows only show (click the nameplate to target).
+- **Settings › Enemies:** Show NPCs on the Overview (off), Suggest a target (off), and how far "Losing health
+  fastest" looks back (2, 3 or 5 seconds; 3).]] },
+    { v = "0.34.10", d = "2026-11-22", from = "0.34.9", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Fixed
+
+- **Guild:** no more short freeze at login or when the guild roster updates.
+- **Loot:** on the current WoW Forever client, Link in chat, Try on and finding an item by its name work again.
+- **Sell junk:** conjured items (such as Conjured Water), food and drink are always kept, unless you put that
+  very item on Always sell. A conjured item on Always sell is sold only after you confirm it with the command shown
+  in chat.]] },
+    { v = "0.34.9", d = "2026-11-16", from = "0.34.8", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Fixed
+
+- **Announce to your group:** on WoW Forever, where the game hides your mana, "out of mana" is announced when you can
+  no longer cast your cheapest spell. The line has no percent, and the drinking line leaves the mana percent out there.]] },
+    { v = "0.34.8", d = "2026-11-15", from = "0.34.7", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Fixed
+
+- **Announce to your group: one "drinking" line per rest.** Drinking several waters in a row no longer posts a line for
+  each one; a new line comes only after a break of at least 20 seconds.
+- **No repeated tries.** If the game refuses a line, it is not tried again for a minute; after three refusals that
+  announcement pauses until you `/reload`, with one note in your chat.
+- **Raids and battlegrounds stay quiet** unless "Also in raids" is on.
+- **No repeat after a `/reload`** while your mana is already low.]] },
+    { v = "0.34.7", d = "2026-11-15", from = "0.34.6", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **Announce to your group.** Tells your party in chat when you run out of mana and when you sit down to drink or eat,
+  so healers, mages and other mana users can let the group know to wait before the next pull:
+  - **Out of mana:** a skull-marked "OOM - I'm OUT OF MANA (8%)" line, once each
+    time your mana drops below the threshold (10 % by default, 5-30 %).
+  - **Drinking / eating:** "DRINKING - mana 23% - wait ~18s before pulling!", once each time you sit down.
+  - Turn it on in **Settings › Groups › Announce to your group**, with the **Announce** switch in the Groups page title
+    bar, or with `{cmd} groups announce on`. Each message has its own switch; by default it speaks only in dungeons, and in
+    a raid only when you turn raid chat on.
+  - Only your own mana and buffs are read. When the game hides them, nothing is said.]] },
+    { v = "0.34.6", d = "2026-11-13", from = "0.34.5", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Fixed
+
+- **"Gear you could use" now checks your class.** Item tooltips and Sell junk no longer label gear your class can
+  never use (for example a two-handed sword or a wand for a druid) as gear you could use. What Sell junk sells does
+  not change. Weapon and armor types follow each class's skills, including WoW Forever's druid polearms and rogue
+  one-handed axes.]] },
+    { v = "0.34.5", d = "2026-11-12", from = "0.34.4", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Changed
+
+- **Smoother right after login:** the background work after login reads auction prices with much less memory churn
+  and in smaller pieces, the guild lists warm up in smaller pieces, and the windows {name} prepares in the background
+  after login are built in smaller pieces.
+- **Update check:** while a version note is being checked, it keeps its turn each frame instead of waiting behind
+  other background work.
+- **A copy that already knows about a new version now tells every player who asks**, instead of going quiet after the
+  first answer, so players on quiet realms hear about updates sooner.
+- **When update messages could not be checked, `{cmd} version` asks again later** instead of staying unknown for
+  the rest of the session; it shows green again only after its own question was answered cleanly.
+- **Update check is more careful after a missed message.**
+- **Loot page:** after many new loot lines, re-reading your group history takes a smaller share of each frame.
+- **Sell junk lists:** adding an item by name, and a new sale arriving while the Sold list is sorted, take less time
+  on long lists.
+
+### Fixed
+
+- **Sell junk and Auction House values on WoW Forever now account for the 1 silver minimum deposit, so low-value
+  items that would lose money at the Auction House count as junk.**
+- **An update note written slightly differently is recognized as the same note.**
+- **Recruit /who:** with the Who window already open, a /who you type while Recruit's search waits no longer gets its
+  results read as recruits; Recruit asks you to search again.]] },
+    { v = "0.34.4", d = "2026-11-11", from = "0.34.3", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Changed
+
+- **Smoother right after login:** the work {name} does in the background after you log in keeps a wider margin under
+  the frame budget on large saved data.
+- **Background work keeps going while an update note is checked:** pages, lists and other background work no longer
+  wait behind the check.
+- **Sell junk sells gray items only by default.** Gray and white is still a choice in Settings › Auction House ›
+  Sell junk. If it was set to gray and white, it switches to gray once, with one chat line saying so; choose gray and
+  white there to get it back.
+
+### Fixed
+
+- **Loot item detail opens smoothly with a long group history.** "Seen in your groups" fills in a moment after the
+  item opens (it shows ? meanwhile) instead of holding up the frame, and it no longer stutters when someone in your
+  group talks or loots. If your group history cannot be read, the line says ? instead of an old count.
+- **The update check stays honest under spam:** update messages it had to skip, even from a player whose earlier
+  message was fake, keep the status from showing green.
+- **Hidden messages no longer keep the update status unknown all session:** once your copy's next question has had
+  its answer time, the status shows normally again.
+- **Sell junk keeps an item when the game gives no clear answer on whether it is a quest item**, even one on Always
+  sell.
+- **Sell junk lists, adding items (a correction to the 0.34.3 notes):** Shift-clicking an item puts it in the add
+  box; press Enter or click Add to add it. Shift-clicking alone does not add it.
+- **Recruit (Classic Era):** a "no thanks" from a player on your own realm who shares a name with your recruit from
+  another realm no longer marks that recruit declined.
+- **Recruit /who:** a /who you type just before or after Recruit's own search keeps its window open and adds nothing
+  to your recruit list. Recruit asks you to search again.
+- **Recruit /who:** an answer with some levels hidden by the game is still read: only those rows are skipped.
+- **Recruit:** the "old opening whispers" cleanup no longer stops with an error when recruits change while it runs.]] },
+    { v = "0.34.3", d = "2026-11-11", from = "0.34.2", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **Sell junk has its own tab on the Auction House page.** Auction House › Sell junk has three views:
+  - **Sold:** every item Sell junk sold this session, with its icon, how many and the coins each brought. Hover an
+    item for its tooltip. The vendor's Buyback tab holds the last 12 until you log out.
+  - **Always sell:** items Sell junk may sell even when it would otherwise keep them.
+  - **Never sell:** items Sell junk never sells.
+- **Ways in:** the chat line's [what sold] now opens the Sold list, and Settings › Auction House › Sell junk has a
+  button for each view.
+- **Building your lists:** Shift-click an item into the box, drag one from your bags onto the list, or type its name
+  or ID. Right-click an item on Sold or on Sell for Always sell, Never sell or Clear. One click takes an item off a
+  list, and Undo puts it back. Each item shows the date it was added.
+- **Commands:** `{cmd} ah junk lists` and `{cmd} ah junk always|never add|remove <item>` (a link, an ID or the whole
+  name). `{cmd} ah junk` still prints what sold.
+
+### Changed
+
+- **Always sell says what it does:** "Sold whatever its kind or quality. Applies to every copy. Never from quiver,
+  ammo, soul or profession bags."
+- **Kept as tools:** Sell junk keeps Thieves' Tools, the shaman's totems and Soul Shards.
+- **Sell junk no longer hitches when a vendor opens.** It sorts your bags over the next few frames and starts
+  selling once everything is sorted, even with a big profession plan and many items.
+- **The junk line in item tooltips no longer stutters after you loot.** Right after your profession plan changes it
+  may show "Junk ?" for a moment, then fills in.
+- **Smoother after login:** the work {name} does in the background after login and while you play stays within a few
+  milliseconds a frame. Open windows update a moment after their data is ready, one at a time.
+- **Pages open faster:** Gold › Transactions and Trades open at once and show "Loading…" while the log is read;
+  Settings opens faster, and each cleanup rule says "Counting…" until its preview is ready; Auction House › Prices and
+  the Gear page's lists are built in the background, so their first open, sorting and search no longer stall.
+- **The update check asks on each realm you play**, instead of skipping a realm because another character of yours
+  asked elsewhere within the hour.
+
+### Fixed
+
+- **Items you just put on:** Sell junk no longer sells a gray copy of an item you put on while the vendor is open.
+- **Sell junk's item menu:** hovering an entry no longer raises an error.
+- **Sell junk keeps more things you use:** Light Feathers, leatherworking scales, Darkmoon Faire turn-ins, anything
+  a recipe uses and items a quest asks for, even when filed as plain junk.
+- **Gray lockboxes and junkboxes are kept**, like white ones.
+- **Readable pages and items whose tooltip is not fully loaded are kept.**
+- **Items in a bag the game does not identify are never sold**, and neither is an item whose quest status the game
+  hides or does not say, even if it is on Always sell.
+- **Sell junk lists, adding items:** add an item by dragging it from your bags onto the box or the list,
+  Shift-clicking it, or typing its name or ID. A dragged item must come from your bags: one you are wearing, or one
+  from somewhere the game does not say (bank, mail), is refused with the reason. Clicking a row while holding an
+  item does nothing, and the item stays on your cursor.
+- **Sell junk lists, Undo:** adding an item can be undone too, and Undo no longer moves an item that has since
+  moved to the other list.
+- **Pages no longer stay on "Loading…" or "Counting…"** when your data changes while they are being built
+  (Gold › Transactions and Trades, the gear ledger, Settings' cleanup counts).
+- **Daily automatic cleanup** no longer stalls the game: each rule counts and removes old entries in small steps.
+- **Page list:** the status tags no longer cause a short hitch every 3 seconds while a page is open.
+- **Searching big lists** (Transactions, the gear ledger and others) no longer stalls on the first letter. The results
+  show a moment later.
+- **Auction House › Prices** keeps its last sorted order on screen while a new sort is worked out.
+- **Gear › Progress** no longer stays on "Reading your snapshots…" when your gear changes while it reads.
+- **WoW Forever, two characters with the same first name:** while the game has not given a new character's surname,
+  its gold, gear and skills are no longer recorded on an older character of that name when its class or race differs,
+  and the alts list is written only once the surname is known.
+- **No more hitch when an update note arrives:** the check that a note is real is spread over several frames, and
+  waits until you leave combat.
+- **A burst of update messages no longer stutters the game:** they are read a few per frame.
+- **`{cmd} version` shows "no newer version" in green only once your copy has really asked on your realm** and
+  waited for answers. Playing another realm or faction no longer counts.
+- **The update check no longer joins its channel or asks during combat:** it waits for the fight to end.
+- **The update check holds up better against spam:** real update notes are read and checked even when many players
+  flood the channel.
+- **The update check keeps its pacing across /reload**, so reloading does not make it send more.
+- **The update check no longer repeats its hourly question:** with some timings it could ask again every few
+  minutes. It now asks once an hour, and a /reload does not make it ask again within that hour.
+- **A firm limit on how often the update check asks**, on each realm and for all your characters together, kept
+  across /reload.
+- **`{cmd} version` says only what it knows.** It no longer shows green while an update note is still being
+  checked, or when one could not be checked or was lost (too many at once, or hidden by the game): it stays
+  unknown until a real note is confirmed.
+- **Clearer wording:** green now reads "No newer version heard from anyone online", and the Settings line says
+  whether a newer version exists: yes, none heard, or unknown.
+- **Changing your computer's clock, or restarting the computer or the game, no longer makes the update check ask
+  more often or show green too early.**
+- **Recruit, whisper delivery:** when two players with the same first name (or, on Classic Era, the same name on two
+  realms) get the same message, the game's confirmation for one no longer marks the other "sent". When it cannot be
+  told whose it is, both read "not confirmed".
+- **Recruit (Classic Era):** a "no thanks" from a player of another realm with the same name no longer marks your
+  recruit declined.
+- **Recruit (Classic Era):** a "no thanks" line that gives only a name still finds the player you invited.
+- **Recruit:** undoing "Said no" puts the player back exactly where they were, including an invite waiting for its
+  click.
+- **Recruit:** "im good" in answer to a question that is not about joining (for example "How are you?") is a reply,
+  not a no.
+- **Recruit:** it closes the Social window only for a /who answer that fits its own search, so most searches you
+  type yourself keep their window open and stay out of your recruit list.
+- **Recruit:** when a whisper arrives whose sender the game hides, the /ginvite step says the reply could not be read
+  instead of "No reply yet".
+- **Recruit, Invited tab:** a reply arriving while the tab is open no longer causes a short stutter on a long list.]] },
+    { v = "0.34.2", d = "2026-11-11", from = "0.34.1", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **Sell junk quality setting:** Settings › Auction House › Sell junk › "Qualities it may sell": Gray and white (the
+  default) or Gray only.
+
+### Fixed
+
+- **Sell junk sells gray and white items only** (or gray only, in Settings), and never consumables, ammo, reagents,
+  trade goods, keys, fishing gear or usable gear. A white item is sold only when it is plain vendor trash: never a
+  recipe, pet, toy, tool, lockbox or anything with a "Use:" effect. It also never sells anything in a quiver, ammo
+  pouch, soul bag or other special bag, a copy of an item you are wearing, or an item whose quality the game has not
+  said. An item you mark "Always sell at a vendor"
+  yourself is still sold.
+- **Sell junk's chat line** links to a list of every item it sold this session ([what sold]) and reminds you that the
+  vendor's Buyback tab holds the last 12 until you log out.]] },
+    { v = "0.34.1", d = "2026-11-11", from = "0.34.0", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **Whisper delivery on the Recruit page:** Invited rows and the conversation now show "sent" with a tick once the
+  game shows your whisper as sent, or "not confirmed" when it never did; the row's tooltip gives the time. Whispers
+  sent before this version show neither.
+
+### Changed
+
+- **The update check recovers on its own:** when it cannot reach other players' copies, or loses touch during play,
+  it tries again later in the session instead of waiting for the next login. `{cmd} version status` says why and
+  when it tries next.
+- **Update news is faster on quiet realms:** when a player with a newer {name} logs in, copies that are behind hear
+  about it within about a minute instead of up to an hour.
+- **Gear page opens faster:** about twice as fast and with half the memory on a large history.
+
+### Fixed
+
+- **Two characters with the same first name (WoW Forever):** while the game had not yet given the second character's
+  surname, its gold, gear, skills and login balance could be recorded on the first character's records. Nothing is
+  recorded for it now until the surname shows, and a chat line says so if that takes over a minute. A character
+  {name} has seen before, or your only character with that name, keeps recording as usual.
+- **`{cmd} version` no longer shows "no newer version" in green before the check has run** (in the first seconds
+  after login, with the check off, or when it could not connect): it says the check has not run yet and why.
+- **The update window's button now reads "Remind me later":** the window opens again at the next login or /reload
+  until you update.
+- **The update check holds up better against spam** on its channel: one fast sender can no longer crowd out real
+  update notes.
+- **Sell junk's chat total** counts damaged items the vendor paid less for also when two sales are paid together,
+  and never counts money that could be from something else sold at the same time.
+- **Enemies journal:** a player first seen with name and identity hidden is written with their name once it shows,
+  so the zone banner names them.
+- **Enemies journal:** a player noted twice (once unnamed, once by name) keeps both notes and both journal rows.
+- **Fishing:** an enemy whose side and name show up late is logged with their name.
+- **Auction House:** the listing-length check never reads an older auction of the same item as the one you just
+  posted.
+- **Auction House:** old price histories saved out of time order are put in order, so the price-history cleanup
+  counts and trims them on time.
+- **Auction House:** after a full scan, gear not yet known to the game is no longer labelled a commodity.
+- **Flag warning:** two guards with the same name each warn you.
+- **Key bindings:** the Open and Loot key names show after a /reload that comes before the restart.
+- **Loot:** the Drops you saw size cap keeps exactly the newest creatures, also when many were recorded in the same
+  second.]] },
+    { v = "0.34.0", d = "2026-11-11", from = "0.33.1", text = [[
+Needs a game restart (new files). After a `/reload` without a restart the rest of {name} works as before, but the Loot
+page, its settings, its tooltip lines and its two key bindings are missing until you restart the game.
+
+### Added
+
+- **New page: Loot** (Character › Loot, or `{cmd} loot`): For you, Journal, Open world and Wishlist, with a search
+  box in its title bar.
+- **For you:** your character at a glance (level, class and spec, zone, experience and rested), the dungeon that fits
+  your level best, the next pieces of gear for your level and more dungeons for your level as picture cards.
+  **All upgrades** lists gear for your level with source and slot filters and a **Usable by me** switch.
+- **Gains show `?` for now.** How much an item would improve your character comes with the simulator in the next
+  version: until then nothing claims an upgrade it has not checked.
+- **Journal:** every dungeon and raid as a card with the game's own art. Open one for its bosses in order, each with
+  its portrait, level and drops under it, then the trash, drops shared across the dungeon, and the quests that reward
+  gear (with their status from your quest log). Scarlet Monastery, Dire Maul, Blackrock Spire and Stratholme are
+  split into their wings. **Mark entrance** sets one map marker. It opens on the dungeon you are in (setting).
+  **Usable by me** and **Both factions** switches; drops only one faction gets are tagged Alliance or Horde.
+- **Open world:** zones for your level with their rares, each rare as a card with its drops; **Show on map** marks one
+  camp per click and the next camp on the next click. Mobs worth killing and gear quests per zone.
+- **Wishlist:** star any drop or use the item menu to add it (with a note, kept per character). The Wishlist tab
+  shows where to go for the items you want, grouped by dungeon and boss, zone, quests, crafting, vendors and random
+  world drops. **Clear** asks first. Sell junk never sells a wishlist item.
+- **Search:** items, bosses, rares, quests, dungeons and zones by part of a name, with instant results and a full
+  results view with filters. Go to offers "Search loot for …" when no page matches.
+- **Item details:** where an item comes from (drops with their Classic chance and how often you saw it drop, quests,
+  crafting, vendors, random world drops), the wishlist star, **Try on** (a preview in the pane, not in combat) and
+  **Search AH** (one search per click while the Auction House is open). It also shows how often your groups saw it,
+  its usual Auction House price and whether you can make it.
+- **Item menu:** Link in chat (puts the link in your open chat line, sends nothing), Try on, Add to / Remove from
+  wishlist, Where from? The Groups, Gear, Auction House and Professions pages offer **Where from?** on their items too.
+- **Drops you saw:** when you open a corpse, {name} counts the creature and its uncommon-or-better items, for your
+  account only and never shared. Lists and tooltips show "you saw it 2 of 14 looted" beside the Classic drop chance.
+  Pick Pocket and skinning are not counted. Drop chances nobody published show `?` and stay in every list.
+- **Wishlist alert:** when a wishlist item is in your loot window or comes up for a roll, one line names it in the
+  middle of the screen in its own colour and sound, plus a chat line; your alert settings apply and any enemy alert
+  replaces it. Nothing is looted or rolled for you.
+- **Item tooltips:** where an item drops (boss, trash, rare or mob, with the Classic chance or `?`), quests that reward
+  it (with your status), crafting, vendors, random world drops and a wishlist mark. Each part has its own switch, with
+  a live preview.
+- **Map markers:** "Show on map" and "Mark entrance" place one map marker per click (never in combat); {name} only
+  ever clears its own marker. Where the game has no map markers (Classic Era), the place goes to chat as coordinates.
+- **Settings › Loot:** item tooltip lines, the wishlist alert, recording drops you saw, opening the Journal on the
+  dungeon you are in, and which tabs show on the page's bar. An optional cleanup rule for drops you saw in
+  Settings › Data (off by default).
+- **Custom accent colour:** Settings › General › Colors › Accent color: a preset or any colour from the game's colour
+  picker. Colours too close to the danger or unknown colours are refused, and the safety colours (and the colorblind
+  set) never change. Open windows change after a `/reload`.
+- **First-visit hints:** a short note at the top of each Loot tab, with a switch in Settings › General to hide them
+  or bring them back.
+- **Key bindings:** "Open {name} (where you left it)" and "Loot page", in the game's Key Bindings under AddOns.
+- **Commands:** `{cmd} loot` (also `{cmd} drops`) with `foryou`, `journal`, `world`, `wishlist`, a dungeon's short
+  or full name (`{cmd} loot dm`, `{cmd} loot dire maul`), `find <text>`, `item <link or name>`,
+  `wish add|remove <item>` and `settings`.
+- **Home:** a Loot line with your wishlist, wishlist drops seen and the best place for your level.
+- **`{cmd} probe`** reports what your game answers for the Loot page.
+
+### Changed
+
+- **Auction House › Prices:** right-clicking a row opens the item menu (with Where from?) instead of starting a
+  search; a left click still searches.]] },
+    { v = "0.33.1", d = "2026-11-11", from = "0.33.0", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **The /ginvite step shows the conversation.** On WoW Forever, when you copy the /ginvite command (the /ginvite button
+  on an Invited row, Copy /ginvite in the conversation, or `{cmd} guild invite <name>` for a player you already
+  whispered), the copy box also lists your last whispers with that player, with times, and Recruit › Invited opens with
+  them selected, so you can check they said yes before you paste. If they have not answered, it says "No reply from
+  <name> yet". A reply that sounds like a yes is marked "sounds like a yes: a guess"; you still decide. In combat only
+  the copy box shows.
+- **Clear no's are marked declined.** When a player's first whisper back to your message is clearly a no and nothing
+  more ("no thanks", "nah im good", "not interested", "I already have a guild"), they are marked "declined (auto)" and
+  raise no notice. Anything that could be a yes or a question is never taken for a no, nor is a no that goes on ("I
+  have a guild but..."). A bare "no" counts when your message asks whether they want to join ("Want an invite?");
+  after any other question ("Are you in a guild?") it is left to you, and so are an answer to something you typed
+  after your message and a player who sounded like a yes before or was already invited. If they write again with
+  anything but a no, the mark comes off and the notice counts it. "Not a no" on their row (or in the conversation) puts
+  them back as they were. Nothing is sent. Turn it off in Settings › Guild › "Mark clear no's as declined".
+- **What the reply notice counts.** Settings › Guild › "The notice counts": Every reply but auto-replies and no's
+  (default), Every reply but auto-replies, or Only invite requests. A reply the game hides counts in every setting.
+- **New Invited filters:** Wants invite, Questions and Auto-replies.
+- **Show loot prices:** under the loot line (new default) or on the same line, in Settings › Auction House › Loot in
+  chat.
+
+### Changed
+
+- **The recruit-reply notice leaves out only auto-replies, no's and not-nows.** Every other reply counts, so a real
+  yes is never missed. It names what came in ("2 want an invite · 1 question · 1 other reply") and a click opens the
+  newest one. Auto-replies are only replies that are clearly canned: a `<tag>` or `[tag]` header, the game's own away or
+  busy message, or the same long text from several players. A not-now reply ("maybe later", "too busy", "not on this
+  character") raises no notice and marks nothing: you can ask them again. These are guesses from the words; every line
+  stays in the conversation, marked "auto-reply", "sounds like a no" or "soft no".
+- **The notice stays put while you recruit.** The recruit key and Hands Free only update its words. Opening Recruit ›
+  Invited hides it; while it is open, a new reply from another player brings it back (the conversation you have open
+  never does), and when you leave it comes back if another player's reply is still unread.
+- **Reading a reply clears it**, wherever you read it: the conversation, the row's tooltip (which now shows their
+  unread replies, and clears them only when it shows all of them), the /ginvite step, or by answering.
+- **`{cmd} guild invite <name>`** for a player you already whispered opens the /ginvite step only once your message
+  has gone out; before that it tells you so and sends nothing.
+- **Loot prices go under the loot line.** The vendor and Auction House prices now show on their own line right under
+  the item, in the same chat message, so nothing can land between the item and its prices.
+
+### Fixed
+
+- **Recruit's own /who keeps the Social window shut.** When Recruit's search (the /who button, `{cmd} guild who`, the
+  recruit key, Hands Free) opens the Social window on its Who tab, it is closed again. A window you open yourself (a
+  key, a click, a /who you type), a window you already had open, another tab, and the group finder are never closed.
+  In combat nothing is closed.
+- **Sell junk never runs while a spell is waiting for a target.** With Disenchant, an enchant, a sharpening stone or a
+  poison waiting for you to pick an item, nothing is sold (and a sale in progress stops), so no bag item gets the spell.
+- **Sell junk keeps a stack you added to at the vendor.** If items you buy there stack onto a junk stack, that whole
+  stack stays, also after you split it; a stack whose count the game does not say stays too. The chat line counts them
+  as kept.
+- **Sell junk's chat line counts a damaged item** the vendor paid less for, at what it paid.
+- **Sell junk's deposit estimate** leaves out your past auctions whose length is unknown, and reads a length saved as
+  "3" on WoW Forever as 48 hours (it was taken as 3 hours).
+- **Classic Era: prices seen at a neutral auction house** (Booty Bay, Gadgetzan, Everlook) are kept apart from your
+  faction's, so your faction's prices and Sell junk never use them.
+- **Auction House › Prices sorted by a column no longer stutters.** A refresh some minutes after the list was built
+  formatted every item again in one go; now only the rows on screen are updated.
+- **Audit: no green "No flags" from a member's own shared figures.** Until you have two inspects of your own, the
+  sudden-gold check counts as not checked; a jump inside their shared figures is listed as their word.
+- **An "@" in a mail subject or a gear snapshot name** is no longer changed when saved data is tidied.
+- **Kept copies of older gold and gear history** (set aside after several trips to an older version) are merged back
+  when they can be, and deleting set-aside entries (Settings › Data, or `{cmd} data clear`) no longer deletes them.]] },
+    { v = "0.33.0", d = "2026-11-11", from = "0.32.0", text = [[
+No game restart needed: a `/reload` is enough.
+
+### Added
+
+- **Sell junk** (Settings › Auction House › Sell junk, off until you turn it on). Opening a vendor sells what the vendor
+  pays more for than the Auction House would after the cut and the listing deposit the game charges (shared by the
+  stack), cheapest first, then one chat line: "N junk items sold for <coins>", from the money you actually received.
+  Grey items are weighed the same way (a grey that sells well on the Auction House is kept); greys never seen there
+  count as junk unless you turn that off.
+- **Only with fresh prices.** It sells only when a full Auction House scan of your realm and faction finished within
+  the last 12 hours (slider 1–72 h; on Classic Era a scan at a neutral auction house does not count); otherwise it
+  says once a session that it is waiting for a scan. An item whose last Auction House price is older than that scan
+  is kept (its tooltip says "Junk: ?", price too old).
+- **Never sold:** quest items, equipment set items, materials of your profession plan or tracked craft, wishlist
+  items, items bound to you (except greys, even when marked "Always sell"), on Classic Era gear that may be bound to
+  you (the game does not say), items with a random enchantment ("of the Monkey"), items a vendor would still refund,
+  Rare or better unless you allow it, and anything else of unknown value unless you marked it "Always sell". It sells
+  only what was in your bags when the vendor opened: something you buy there stays, and an item you buy back is kept
+  until you reload. Never in combat; hold Shift while opening a vendor to skip it. It stops when the vendor window
+  closes, when you hold an item on the cursor or open a trade, mail or bank window. If the game does not let it sell
+  at a vendor, it says so once and stops trying until you reload. The chat line counts only items that left your
+  bags.
+- **Junk or keep on item tooltips:** "Junk: vendor … vs AH … net", "Keep: AH … net vs vendor …" or "Junk: ?", with the
+  scan's age when the prices are old (can be turned off).
+- **Never sell / Always sell** for one item: right-click it in Auction House › Sell.
+- **What sold this session**: in the Sell junk settings and with `{cmd} ah junk` (a vendor's buyback keeps the last 12).
+- **Auction length for the deposit:** choose the auction length the deposit is counted for (your client's lengths,
+  shortest by default).
+
+### Changed
+
+- **Auction deposits follow the game's new minimum.** Deposits are taken from the game when it says, else from your
+  own posts (for Sell junk leaving out posts that paid the lowest deposit, which may be the game's minimum), and are never assumed
+  higher than the game's minimum deposit. Cheap items the Auction House pays a little more for are no longer counted
+  as worth less there.
+- **Less memory for your gold log and gear ledger.** Older entries of the Gold page's log and of the Gear page's
+  snapshots, ledger and item sources are stored compactly a few seconds after login (spread over many moments, never
+  in combat). Every page shows exactly what it showed before.
+- **Going back to an older version hides your gold and gear history until you update again; nothing is lost.**
+- **Fishing lure buttons** step aside while a vendor window is open (using a lure there would sell it).
+- **Classic Era:** Settings › Audit says that statistics work only on WoW Forever, instead of showing settings that do
+  nothing there.
+- **Saved data:** when more old copies of one record are kept than the limit, the oldest now moves to the set-aside
+  entries (listed in `{cmd} data`, and never removed by the set-aside cleanup rule) instead of being deleted, and
+  copies kept after a failed update are never pushed out by trips to an older version.
+
+### Fixed
+
+- **WoW Forever characters with the same first name:** when the game shows a character's full name only a little
+  after login, a second character with the same first name no longer uses the first one's saved record, and its name
+  is never written onto the other character's record. Each keeps its own pages.
+- **Auction House on WoW Forever:** another player who has the same first name as one of your characters no longer
+  counts as you, so their auctions count as other sellers.
+- **Auction House on WoW Forever:** gear from a full scan no longer shows the note meant for stackable goods.
+- **Auction House › Prices:** the "seen" age of a row is up to date when the list is shown.
+- **Price history:** looks recorded after your computer's clock went back stay in time order and are cleaned up on time.
+- **Gold:** an older, longer auction of the same item no longer changes the auction length shown for your new post.
+- **Archived prices** keep whether a price came from a quick browse, so it never counts as an exact price later.
+- **Enemies whose name shows later:** one journal entry and one count for the sighting (also when the game hid their
+  name at first), a note you wrote is found under their name, and the fishing pole warning comes once for them.
+- **"May flag you" warning:** a target the game hides details of (whether you can attack it, its faction, whether a
+  player controls it) now warns with `?`, and a second player whose name is hidden is warned about too.
+- **Fishing:** an encounter becomes an enemy one when the game shows it later in the same fishing session.
+- **Audit:** sudden-gold checks compare only looks you took yourself, and figures members share never push your own
+  looks out of the list.
+- **`{cmd} data`:** when the set-aside list is full, a new single entry no longer pushes out a whole record that was
+  set aside earlier.]] },
+    { v = "0.32.0", d = "2026-11-10", from = "0.31.0", text = [[
+### Added
+
+- **Prices after your loot in chat.** "You receive loot: [Heavy Leather]x3." now ends with what it is worth:
+  `Vendor` and `AH` (your usual Auction House price on this realm), for the whole stack, with the game's gold,
+  silver and copper coins. Also for items you receive (quest rewards, mail) and items you create. `AH ?` means no
+  price seen yet; bound and grey items show the vendor price only. Settings › Auction House › Loot in chat: turn it
+  off, pick Vendor and AH / Vendor only / AH only, or show it for your group members' loot too.
+- **Coin icons in tooltips.** Prices under item tooltips, in the Auction House and Gold pages' tooltips, on the price
+  graph, the gold graph and in button tooltips now use the game's gold, silver and copper coins instead of "1g 20s".
+  The windows' lists keep the short form.
+
+### Changed
+
+- **Auction House › Prices on WoW Forever:** for a commodity, a note says that only this character's own auctions are
+  known as yours there; your other characters' auctions count as other sellers.
+- **Settings reset** (`{cmd} reset`) now also keeps your tracked craft (with its mailbox and Auction House counts),
+  the weapon the fishing swap button equips and your guild sharing answers, along with every log and list it already
+  kept. The confirmation says so.
+- **WoW Forever characters:** a new character gets its own saved record under its full name, so two characters with
+  the same first name on one realm no longer share gear, gold, skills and auction records. Characters you already play
+  keep everything exactly where it is. If two of your characters already shared one record, it is kept as it was
+  (nothing merged or deleted), each character keeps its own from now on, and `{cmd} data` says which record it is.
+  A character is placed only once the game shows its full name, so a login never mixes two of them up.
+- **Saved data and versions:** after going back to an older version and forward again, what the older version
+  recorded meanwhile is kept whole (listed in `{cmd} data`). Saved data that cannot be updated to a new version is
+  kept whole too instead of being cleared, and one damaged guild entry no longer stops the rest of your guild data
+  from updating. These kept copies no longer pile up: once a few are kept for one record, the oldest goes (noted in
+  `{cmd} data`).
+- **Guild sharing on WoW Forever:** your shared information now goes to the officer who asked under the name Forever
+  finds ("First Surname"), as whispers already do.
+- **Promotions:** a double-click on a "Ready for promotion" row promotes only one rank. Until the guild roster shows
+  the new rank, more clicks on that member (and the right-click rank menu) do nothing and say why; the row reads
+  "rank changed, waiting for the roster".
+- **Audit:** figures a member shared from a different game version are marked "could not be checked" and never raise
+  a flag; shared figures taken at about the same moment as an inspect give way to the inspect.
+- **Classic Era:** the Inspect window no longer shows an Audit button (the game has no statistics there).
+- **`{cmd} probe` cast counts** start at your first probe of the session (run it once, then again after a fight).
+
+### Fixed
+
+- **Sharing with officers stops at once when you say No.** Anything of that category still waiting to be sent is no
+  longer sent.
+- **Shared text shows as plain text.** Names and details members share appear in officers' lists and tooltips exactly
+  as text, also what was received before this version.
+- **Shared statistics are checked more carefully.** Figures a member shares that cannot be checked are marked as such
+  and no longer drive the Audit flags; they stay visible as the member's word.
+- **Long answers to several officers arrive complete.**
+- **Update notices are more reliable**, and guild sharing handles junk messages better.
+- **Enemies first seen in combat are announced:** an enemy listed as `?` while the game hid their side now raises the
+  enemy alert (KoS included) and gets a journal entry as soon as the game shows they are an enemy. While fishing, that
+  encounter becomes an enemy one and the fishing alert sound plays.
+- **"May flag you" warning:** targeting a player the game hides details of (their side, whether you can attack them,
+  or whether they are a player at all) now warns that attacking may flag you for PvP, and helping a player whose side
+  or flag is hidden may too, instead of saying nothing.
+- **Players no longer drop out of view when their name is hidden or shown:** an enemy whose name the game hides or
+  reveals while their nameplate is up stays one row, in view, with KoS and alerts by name once it is readable. They
+  are announced once: one alert and one journal entry, not a second one under their name.
+- **Distances stay current in big fights:** with many enemy nameplates every enemy still gets a fresh distance; one
+  not checked recently shows `? yd` instead of an old number.
+- **A brief hidden read no longer hides an enemy** whose nameplate is up.
+- **Hidden PvP flag shows `PvP: ?`**, never the last "not flagged".
+- **Groups:** a member the game shows as "Unknown" for a moment (loading, battleground start) no longer appears to leave
+  and come back in the group's timeline.
+- **Enemies nearby click-to-target:** a row's target button no longer targets someone else for a moment after that
+  enemy's nameplate disappears.
+- **Unknown distance sorts as close** in the Enemies nearby list, never below an enemy known to be far.
+- **Zone banner:** the latest enemy seen in a zone shows `?` when their name was hidden, instead of "nil".
+- **Auction House prices:** an item's units and auction count from a full read are kept when you browse a search
+  before or after it.
+- **`{cmd} ah <item>`** on an item whose last look showed only bid-only auctions now says so instead of causing an
+  error.
+- **Craft tracker:** a buyout is no longer counted twice when the "You won an auction" message comes after the money
+  leaves.
+- **Your other characters' auctions** on the same realm now count as yours where the Auction House names the seller,
+  so the desk no longer says you were undercut by your own alt or suggests undercutting it.
+- **Price graph:** in Days view, an old day with one absurd listing no longer squashes every other price to the bottom.
+- **Prices detail and the Sell tooltip** say "Sell to a vendor" when a vendor pays more than posting 1c under the
+  cheapest auction would bring.
+- **Gold:** turning "Track my money and trades" off and on again no longer books everything in between as one Vendor
+  transaction, and a window still open when you turn it back on keeps its transactions.
+- **Gold:** turning tracking on after logging in records right away instead of waiting for the next loading screen.
+- **Gold:** repairing and selling at a vendor at the same moment shows the repair under Repairs and the sale under
+  Vendor.
+- **Gold:** auction deposits charged in a separate batch during a multi-listing post all reach that post's listings.
+- **Gold:** auction purchases are labelled correctly: a bid on an auction without buyout is a bid, and WoW Forever
+  buyouts show the item's name.
+- **Gold:** auctions posted on WoW Forever show their duration as 12, 24 or 48 hours, checked against Auction House ›
+  My auctions; an unknown duration shows `?` and is never counted as ended early.
+- **Gold:** the Transactions and Trades lists build faster with many characters and long logs, and the Transactions
+  title says when a character's log only holds its newest entries (the Overview keeps the full totals).
+- **Guild sharing:** an error while saving at logout no longer marks your shared data as "edited outside the game"
+  for officers.
+- **`{cmd} data`:** a login with many unreadable entries no longer pushes the record of a cleared store out of the
+  set-aside list; an old entry that cannot be moved to the archive is kept instead of being lost.
+- **Fishing:** the Stranglethorn Fishing Extravaganza chat reminder comes once per event, also when your own
+  midnight falls between "starts in" and "is on".
+- **Settings no longer stalls** on its first open, on later refreshes or during the daily automatic cleanup.
+- **Auction House › Prices stays smooth** while you browse.
+- **Smoother first seconds after login**, with far less garbage.
+- **The Auction House page does less work on gold changes:** a vendor sale, loot or a quest reward no longer
+  recalculates every Auction desk plan; only your posts and auction letters do.
+- **Lighter guild roster reads** in big guilds, and **lighter in battlegrounds and raids**.]] },
     { v = "0.31.0", d = "2026-11-10", from = "0.30.1", text = [[
 Needs a game restart (new files). Until you restart, a /reload works, but the new look draws without its icons and
 hatching.

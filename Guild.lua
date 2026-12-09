@@ -131,10 +131,40 @@ local REALM_GROUP = { ClassicBetaPvP = true, ClassicBetaPvP2 = true }
 
 local function NormRealm(r) return (tostring(r):gsub("[%s%-]", "")) end
 
-local function MyRealm()
-    local r = (GetNormalizedRealmName and S.Call(GetNormalizedRealmName)) or (GetRealmName and S.Call(GetRealmName)) or ""
-    return NormRealm(r)
+-- A roster read keeps your realm, and a "no" from Guild.SplitNames, for its
+-- own length (owner: the read's coroutine, or the memo itself for a direct
+-- call): each member's name asked the game for them again, several times.
+-- (A field, not a local: this file has no local left.)
+Guild.readMemo = {}
+-- Members whose last online was read in this session (not saved): the first
+-- read of a session asks every offline member, since the saved time may be
+-- from before they played while you were away; later reads ask only on change.
+Guild.rosterAsked = {}
+function Guild.readMemo.On()
+    local memo = Guild.readMemo
+    return memo.owner ~= nil and memo.owner == (coroutine.running() or memo)
 end
+
+-- Your realm, "" while the game gives none (nil, empty or hidden): no name
+-- is ever built with a bare "-" then. A read that comes back empty after the
+-- realm was known (Guild.realmSeen: noted by Guild.Data and Guild.RealmWait,
+-- off this hot path) gives the realm known.
+local function MyRealm()
+    local memo = Guild.readMemo
+    local on = memo.owner ~= nil and memo.On()
+    if on and memo.realm then return memo.realm end
+    local r = (GetNormalizedRealmName and S.Call(GetNormalizedRealmName)) or (GetRealmName and S.Call(GetRealmName)) or ""
+    if r == "" then
+        r = GetRealmName and S.Call(GetRealmName) or ""
+        r = r ~= "" and NormRealm(r) or Guild.realmSeen or ""
+        if on and r ~= "" then memo.realm = r end
+        return r
+    end
+    r = NormRealm(r)
+    if on and r ~= "" then memo.realm = r end
+    return r
+end
+Guild.MyRealm = MyRealm
 
 local function IsRealm(r)
     if type(r) ~= "string" or r == "" then return false end
@@ -152,7 +182,7 @@ function Guild.AskedFromSent(root)
     if not ns.IS_FOREVER or type(root) ~= "table" or type(root.guilds) ~= "table" then return end
     local cutoff = time() - 7 * 86400
     for _, g in pairs(root.guilds) do
-        for _, r in pairs(type(g.recruits) == "table" and g.recruits or {}) do
+        for _, r in pairs(type(g) == "table" and type(g.recruits) == "table" and g.recruits or {}) do
             if type(r) == "table" then
                 if r.status == "inviting" or (r.status == "uninvited" and r.whisper) then
                     r.status = "asked"
@@ -185,12 +215,16 @@ end
 
 -- True on a client whose unit functions split "First Surname" (Forever).
 function Guild.SplitNames()
+    local memo = Guild.readMemo
+    local on = splitNames == nil and memo.owner ~= nil and memo.On()
+    if on and memo.split == false then return false end
     if splitNames == nil then
         local name, second = S.CallMulti(2, UnitFullName or UnitName, "player")
         if type(name) == "string" and type(second) == "string" and second ~= "" and not IsRealm(NormRealm(second)) then
             splitNames = true
         end
     end
+    if on and splitNames == nil then memo.split = false end
     return splitNames == true
 end
 
@@ -206,6 +240,31 @@ function Guild.Normal(name)
     return first .. " " .. rest
 end
 
+-- name .. "-" .. your realm; the name alone while the game gives no realm
+-- (never "Name-"). A bare "-" at the end of name is dropped.
+function Guild.WithRealm(name)
+    if name:byte(-1) == 45 then
+        name = (name:gsub("%-+$", ""))
+        if name == "" then return name end
+    end
+    local r = MyRealm()
+    if r == "" then return name end
+    return name .. "-" .. r
+end
+
+-- A name kept by 0.35.1 or written while the game gave no realm, the way it
+-- is kept now: a bare "-" at the end dropped, and your realm added to a name
+-- without one once the game gives it ("Shiney Zapdos-" ->
+-- "Shiney Zapdos-Realm"). A name with a realm is left as it is. nil for "".
+function Guild.Canon(full)
+    if type(full) ~= "string" then return nil end
+    local base = (full:gsub("%-+$", ""))
+    if base == "" then return nil end
+    local _, realm = Guild.Split(base)
+    if realm then return base end
+    return Guild.WithRealm(base)
+end
+
 -- "Name-Realm" from a name and an optional realm (a typed name, a system
 -- message, or UnitName's two values).
 function Guild.FullName(name, realm)
@@ -213,14 +272,20 @@ function Guild.FullName(name, realm)
     if type(realm) == "string" and realm ~= "" then
         local r = NormRealm(realm)
         -- Forever: the second value is the surname.
-        if Guild.SplitNames() and not IsRealm(r) then return name .. " " .. realm .. "-" .. MyRealm() end
+        if Guild.SplitNames() and not IsRealm(r) then
+            local me = MyRealm()
+            if me == "" then return name .. " " .. realm end
+            return name .. " " .. realm .. "-" .. me
+        end
         knownRealms[r] = true
         return name .. "-" .. r
     end
     name = Guild.Normal(name)
     local _, suffix = Guild.Split(name)
     if suffix and IsRealm(suffix) then return name end
-    return name .. "-" .. MyRealm()
+    local me = MyRealm()
+    if me == "" then return name end
+    return name .. "-" .. me
 end
 local FullName = Guild.FullName
 
@@ -231,7 +296,11 @@ function Guild.FromFull(full)
     NoteServerName(full)
     full = Guild.Normal(full)
     local _, realm = Guild.Split(full)
-    if not realm or not IsRealm(realm) and not knownRealms[realm] then return full .. "-" .. MyRealm() end
+    if not realm or not IsRealm(realm) and not knownRealms[realm] then
+        local me = MyRealm()
+        if me == "" then return full end
+        return full .. "-" .. me
+    end
     return full
 end
 local FromFull = Guild.FromFull
@@ -246,7 +315,9 @@ function Guild.Short(full) return type(full) == "string" and Guild.Split(full) o
 
 -- What to type after /w or /ginvite: the name alone on your own realm (and,
 -- on Forever, your realm group: "First Surname-Realm" is not found there).
+-- Never ends in a bare "-" (a name kept while the game gave no realm).
 local function Target(full)
+    if type(full) == "string" and full:byte(-1) == 45 then full = (full:gsub("%-+$", "")) end
     local name, realm = Guild.Split(full)
     if realm == MyRealm() or (Guild.SplitNames() and IsRealm(realm)) then return name end
     return full
@@ -261,9 +332,13 @@ function Guild.Mine()
     return name, rankName, type(rankIndex) == "number" and rankIndex or nil
 end
 
+-- nil while the game gives no realm: nothing is written under "Guild-"
+-- (Guild.Data is nil then, as out of a guild).
 function Guild.Key()
     local name = Guild.Mine()
-    return name and (name .. "-" .. MyRealm()) or nil
+    local realm = name and MyRealm()
+    if not realm or realm == "" then return nil end
+    return name .. "-" .. realm
 end
 
 local settled = {}   -- [guild key] = true once this session's leftover "inviting" were cleared
@@ -272,23 +347,35 @@ local settled = {}   -- [guild key] = true once this session's leftover "invitin
 local waiting = {}
 
 -- This guild's saved data (nil when you are not in a guild).
-function Guild.Data()
+-- stepped: the first call after a login packs settled records in steps (the
+-- roster read's job, Guild.PackAll); every other caller passes nothing.
+function Guild.Data(stepped)
     local key = Guild.Key()
     if not key then return nil end
     local root = db().guild
     if type(root) ~= "table" then root = {} db().guild = root end
     root.guilds = root.guilds or {}
+    -- Once a session per guild: the one 0.35.1 kept as "Guild-" joins it.
+    local first = not settled[key]
+    if first then Guild.MoveGuild(root, key) end
     local g = root.guilds[key]
     if not g then
-        g = { members = {}, log = {}, recruits = {}, cold = {}, dict = {}, rules = {}, ranks = {}, namesV = 2, chatV = 2 }
+        g = { members = {}, log = {}, recruits = {}, cold = {}, dict = {}, rules = {}, ranks = {}, namesV = 2, chatV = 2,
+            realmV = 1 }
         root.guilds[key] = g
     end
     if type(g.cold) ~= "table" then g.cold = {} end
     if type(g.dict) ~= "table" then g.dict = {} end
+    -- When delivery was first tracked here (written once, never moved):
+    -- whispers from before have no echo on record, which says nothing.
+    if type(g.sentSince) ~= "number" then g.sentSince = time() end
     if g.namesV ~= 2 then Guild.MigrateNames(g) end
     if (g.chatV or 0) < 2 then Guild.BackfillOpeners(g) end
-    if not settled[key] then
+    if first then
         settled[key] = true
+        Guild.realmSeen = Guild.realmSeen or MyRealm()
+        if type(g.recruits) ~= "table" then g.recruits = {} end
+        if g.realmV ~= 1 or Guild.OldGuild(root, key) then Guild.RepairLater(g, key) end
         -- A delayed invite whose opener went out still waits for its click;
         -- an opener still queued when the game closed or reloaded never went
         -- (the Outbox queue lives in memory only).
@@ -297,7 +384,7 @@ function Guild.Data()
                 if r.whisper and not r.unsent then waiting[full] = { at = 0, why = "reload", since = 0 } else r.status = "uninvited" end
             end
         end
-        Guild.PackAll(g)
+        Guild.PackAll(g, nil, stepped)
     end
     return g, key
 end
@@ -328,7 +415,7 @@ local function Step(i) if i % 64 == 0 then ns.Data.Step() end end
 local WEAK_K, WEAK_V = { __mode = "k" }, { __mode = "v" }
 local SAME = "W"        -- a text equal to the opener (no tag starts with W)
 local B_D = ("d"):byte()
-local LINE_KEY = { t = true, me = true, text = true, c = true }
+local LINE_KEY = { t = true, me = true, text = true, c = true, ok = true }
 -- One table: this file is near Lua 5.1's 200 locals.
 local Cold = {
     AFTER = 3 * 86400,      -- a record untouched this long is settled
@@ -347,9 +434,13 @@ local Cold = {
 
 -- The order of the fields in a cold string: what the lists, the recruiter
 -- stats, re-invite days and the shared seal read first, then the rest.
+-- Fields added later go at the end, and a string ends at the last one set
+-- (older versions read the fields they know and ignore the rest): sentOk
+-- (added after 0.34.0: when the game echoed the opener).
 Guild.COLD_FIELDS = { "status", "t", "invited", "by", "level", "classFile", "replied", "ignoring",
     "name", "race", "zone", "src", "first", "invites", "seq", "ack", "guid", "saidNo", "noFrom",
-    "whisper", "echo", "echoT", "unsent", "last", "chat" }
+    "whisper", "echo", "echoT", "unsent", "last", "chat", "sentOk" }
+Cold.FIRST_ADDED = 26   -- the first field an older version does not know
 for i, k in ipairs(Guild.COLD_FIELDS) do Cold.at[k] = i end
 Cold.COUNT, Cold.ECHO, Cold.CHAT = #Guild.COLD_FIELDS, Cold.at.echo, Cold.at.chat
 
@@ -361,6 +452,7 @@ end
 Cold.hotPattern = "^" .. Captures(8)                -- the first eight fields in one call
 Cold.statPattern = "^([^|]*)|[^|]*|([^|]*)|([^|]*)|[^|]*|[^|]*|([^|]*)"   -- status, invited, by, replied
 Cold.allPattern = "^" .. Captures(Cold.COUNT) .. "$"
+Cold.basePattern = "^" .. Captures(Cold.FIRST_ADDED - 1) .. "$"       -- a string without the added fields
 
 local function PackChat(chat, whisper)
     if chat == nil then return "" end
@@ -370,10 +462,12 @@ local function PackChat(chat, whisper)
     for i, line in ipairs(chat) do
         if type(line) ~= "table" then return nil end
         for k in pairs(line) do if not LINE_KEY[k] then return nil end end
-        local t, me, c = St.PackValue(line.t), St.PackValue(line.me), St.PackValue(line.c)
+        local t, me, c, ok = St.PackValue(line.t), St.PackValue(line.me), St.PackValue(line.c), St.PackValue(line.ok)
         local text = (whisper ~= nil and line.text == whisper) and SAME or St.PackValue(line.text)
-        if not (t and me and c and text) then return nil end
-        lines[i] = t .. ";" .. me .. ";" .. text .. ";" .. c
+        if not (t and me and c and text and ok) then return nil end
+        -- ok (the game echoed it) is a fifth part only when set: older
+        -- versions read the first four.
+        lines[i] = t .. ";" .. me .. ";" .. text .. ";" .. c .. (ok ~= "" and (";" .. ok) or "")
     end
     if #lines ~= keys then return nil end     -- holes or other keys: left as it is
     return "#" .. table.concat(lines, "~")
@@ -386,7 +480,8 @@ local function UnpackChat(s, whisper)
     for _, raw in ipairs(St.SplitList(s:sub(2), "~")) do
         local f = St.SplitList(raw, ";")
         chat[#chat + 1] = { t = St.UnpackValue(f[1] or ""), me = St.UnpackValue(f[2] or ""),
-            text = f[3] == SAME and whisper or St.UnpackValue(f[3] or ""), c = St.UnpackValue(f[4] or "") }
+            text = f[3] == SAME and whisper or St.UnpackValue(f[3] or ""), c = St.UnpackValue(f[4] or ""),
+            ok = St.UnpackValue(f[5] or "") }
     end
     return chat
 end
@@ -403,6 +498,7 @@ end
 -- The raw (still tagged) fields of a cold string, one call.
 function Cold.Fields(s)
     local f = { s:match(Cold.allPattern) }
+    if #f == 0 then f = { s:match(Cold.basePattern) } end
     if #f == 0 then f = St.SplitList(s, "|") end
     return f
 end
@@ -620,8 +716,22 @@ function Cold.LiveIndex(g)
     local c, now, ver = Cold.lix, GetTime(), ns.Data.Version("guild")
     if c and c.g == g and (c.ver == ver or now - c.at < 2) then return c.map end
     local map = {}
-    for full, r in pairs(g.recruits) do
-        if r.invited then Cold.AddShort(map, full) end
+    if ns.Data.InJob() then
+        -- In the background (the warm-up): over a copy of the names, pausing
+        -- every few dozen (a few thousand live records took 3 ms in one go).
+        -- A record changed meanwhile is found by its own name, and the version
+        -- read before the walk makes the next call build it again.
+        local names = {}
+        for full in pairs(g.recruits) do names[#names + 1] = full end
+        for i, full in ipairs(names) do
+            Step(i)
+            local r = g.recruits[full]
+            if r and r.invited then Cold.AddShort(map, full) end
+        end
+    else
+        for full, r in pairs(g.recruits) do
+            if r.invited then Cold.AddShort(map, full) end
+        end
     end
     Cold.lix = { g = g, ver = ver, at = now, map = map }
     return map
@@ -749,10 +859,12 @@ end
 
 -- The cold string of a plain record, or nil when a field cannot be packed
 -- (the record is left as it is). add: new texts may go in the dictionary.
+-- Cold.DROPS: live-only fields left out (noT: Guild.SaidNo's time before).
+Cold.DROPS = { noT = true }
 function Cold.Pack(g, r, add)
     local rec = Cold.info[r] and Cold.info[r].d or r
     for k in pairs(rec) do
-        if not Cold.at[k] then return nil end
+        if not Cold.at[k] and not Cold.DROPS[k] then return nil end
     end
     local values = {}
     for i, k in ipairs(Guild.COLD_FIELDS) do
@@ -769,7 +881,10 @@ function Cold.Pack(g, r, add)
         if not packed then return nil end
         values[i] = packed
     end
-    return table.concat(values, "|", 1, Cold.COUNT)
+    -- Without the added fields the string is what older versions wrote.
+    local last = Cold.COUNT
+    while last >= Cold.FIRST_ADDED and values[last] == "" do last = last - 1 end
+    return table.concat(values, "|", 1, last)
 end
 
 -- add: texts may be added to the dictionary (default on).
@@ -780,13 +895,18 @@ function Guild.PackRecruit(r, g, add)
 end
 
 -- Once per session per guild: settled live records become cold strings.
--- Returns how many were packed now.
-function Guild.PackAll(g, now)
+-- Returns how many were packed now. stepped (inside a background job): it
+-- pauses every Cold.PACK_STEP records (Data.Step; a big recruit list was
+-- thousands of instructions in one go). The names are taken first in one
+-- pass (no pause inside pairs()), and a record is looked at again after a
+-- pause: one changed meanwhile and no longer settled stays live.
+Cold.PACK_STEP = 64
+function Guild.PackAll(g, now, stepped)
     if type(g.cold) ~= "table" then g.cold = {} end
     if type(g.dict) ~= "table" then g.dict = {} end
     local cutoff = (now or time()) - Cold.AFTER
     local names, counts = {}, {}
-    for full, r in pairs(g.recruits) do
+    local function Consider(full, r)
         if type(r) == "table" and Cold.Settled(full, r, cutoff) then
             names[#names + 1] = full
             for k in pairs(Cold.text) do
@@ -795,10 +915,30 @@ function Guild.PackAll(g, now)
             end
         end
     end
+    local STEP = Cold.PACK_STEP
+    if stepped then
+        local all, m = {}, 0
+        for full in pairs(g.recruits) do m = m + 1 all[m] = full end
+        for i = 1, m do
+            if i % STEP == 0 then ns.Data.Step() end
+            local full = all[i]
+            Consider(full, g.recruits[full])
+        end
+    else
+        for full, r in pairs(g.recruits) do Consider(full, r) end
+    end
     Cold.Seed(g, counts)
     local n = 0
-    for _, full in ipairs(names) do
-        local s = Cold.Pack(g, g.recruits[full], false)
+    for i, full in ipairs(names) do
+        local r = g.recruits[full]
+        local s
+        if stepped then
+            if i % STEP == 0 then ns.Data.Step() end
+            r = g.recruits[full]
+            if type(r) == "table" and Cold.Settled(full, r, cutoff) then s = Cold.Pack(g, r, false) end
+        else
+            s = Cold.Pack(g, r, false)
+        end
         if s then
             g.recruits[full] = nil
             Cold.Set(g, full, s)
@@ -901,8 +1041,19 @@ function Guild.StripOldOpeners(cutoff, apply, keep)
     local root = db().guild
     local n = 0
     local w, e, et, u, c = Cold.at.whisper, Cold.at.echo, Cold.at.echoT, Cold.at.unsent, Cold.CHAT
-    for gkey, g in pairs(type(root) == "table" and type(root.guilds) == "table" and root.guilds or {}) do
-        for full, r in pairs(type(g.recruits) == "table" and g.recruits or {}) do
+    -- The keys first, each record read after its pause: the walk runs in the
+    -- background (Cleanup), and a record removed or thousands added while it
+    -- waits would break a pairs() walk ("invalid key to 'next'").
+    local gkeys = {}
+    for gkey in pairs(type(root) == "table" and type(root.guilds) == "table" and root.guilds or {}) do gkeys[#gkeys + 1] = gkey end
+    for _, gkey in ipairs(gkeys) do
+        local g = type(root.guilds) == "table" and root.guilds[gkey]
+        local names, coldNames = {}, {}
+        for full in pairs(type(g) == "table" and type(g.recruits) == "table" and g.recruits or {}) do names[#names + 1] = full end
+        for full in pairs(type(g) == "table" and type(g.cold) == "table" and g.cold or {}) do coldNames[#coldNames + 1] = full end
+        for _, full in ipairs(names) do
+            ns.Data.Step()   -- each record is changed whole between pauses
+            local r = type(g.recruits) == "table" and g.recruits[full]
             if type(r) == "table" and not KEEP_TEXT[r.status] and not r.unread
                 and math.max(tonumber(r.t) or 0, tonumber(r.invited) or 0) < cutoff
                 and (r.chat or r.whisper or r.echo or r.unsent) and not Answered(r) then
@@ -917,10 +1068,12 @@ function Guild.StripOldOpeners(cutoff, apply, keep)
             end
         end
         -- Cold records: the text fields are blanked in the string, nothing is made live.
-        -- (Assigning an existing key during the walk is allowed.)
-        for full, s in pairs(type(g.cold) == "table" and g.cold or {}) do
+        for _, full in ipairs(coldNames) do
+            ns.Data.Step()
+            -- Read after the pause: what it holds now is what is written back.
+            local s = type(g.cold) == "table" and g.cold[full]
             local f = type(s) == "string" and Cold.Fields(s) or {}
-            if #f == Cold.COUNT then
+            if #f >= Cold.FIRST_ADDED - 1 then
                 local status = St.UnpackValue(f[1])
                 if not KEEP_TEXT[status] and math.max(tonumber(St.UnpackValue(f[2])) or 0, tonumber(St.UnpackValue(f[3])) or 0) < cutoff
                     and (f[w] ~= "" or f[e] ~= "" or f[u] ~= "" or f[c] ~= "") and not Cold.ChatAnswered(f[c]) then
@@ -1010,31 +1163,355 @@ function Guild.MigrateNames(g)
         if r.by == oldMe then r.by = me end
         r.name = Guild.Short(canon)
         local into = merged[canon]
-        if not into then
-            merged[canon] = r
-        else
-            local keep, other = into, r
-            local rk, ok = STATUS_RANK[r.status] or 0, STATUS_RANK[into.status] or 0
-            if rk > ok or (rk == ok and (r.t or 0) > (into.t or 0)) then keep, other = r, into end
-            keep.invites = (keep.invites or 0) + (other.invites or 0)
-            keep.first = math.min(keep.first or keep.t or 0, other.first or other.t or 0)
-            keep.invited = math.max(keep.invited or 0, other.invited or 0)
-            keep.replied = keep.replied or other.replied
-            keep.unread = ((keep.unread or 0) + (other.unread or 0) > 0) and ((keep.unread or 0) + (other.unread or 0)) or nil
-            ns.Data.Bump("guild.replies")
-            for _, f in ipairs({ "classFile", "level", "race", "zone", "whisper", "src" }) do
-                if keep[f] == nil then keep[f] = other[f] end
-            end
-            if other.chat then
-                keep.chat = keep.chat or {}
-                for _, line in ipairs(other.chat) do keep.chat[#keep.chat + 1] = line end
-                table.sort(keep.chat, function(x, y) return (x.t or 0) < (y.t or 0) end)
-            end
-            merged[canon] = keep
-        end
+        merged[canon] = into and Cold.MergeRecruit(into, r) or r
     end
     g.recruits = merged
     g.namesV = 2
+end
+
+-- Two records of one player as one: the one further along (the later one at
+-- the same step) is kept, with both invites and chats, the first contact,
+-- the last invite, and any field only the other has. Returns the one kept.
+function Cold.MergeRecruit(into, r)
+    local keep, other = into, r
+    local rk, ok = STATUS_RANK[r.status] or 0, STATUS_RANK[into.status] or 0
+    if rk > ok or (rk == ok and (r.t or 0) > (into.t or 0)) then keep, other = r, into end
+    keep.invites = (keep.invites or 0) + (other.invites or 0)
+    keep.first = math.min(keep.first or keep.t or 0, other.first or other.t or 0)
+    keep.invited = math.max(keep.invited or 0, other.invited or 0)
+    keep.replied = keep.replied or other.replied
+    keep.unread = ((keep.unread or 0) + (other.unread or 0) > 0) and ((keep.unread or 0) + (other.unread or 0)) or nil
+    ns.Data.Bump("guild.replies")
+    for _, f in ipairs({ "classFile", "level", "race", "zone", "whisper", "src" }) do
+        if keep[f] == nil then keep[f] = other[f] end
+    end
+    if other.chat then
+        keep.chat = keep.chat or {}
+        for _, line in ipairs(other.chat) do keep.chat[#keep.chat + 1] = line end
+        table.sort(keep.chat, function(x, y) return (x.t or 0) < (y.t or 0) end)
+    end
+    -- Anything else only the other one has (a reply time, an echo, a no).
+    for k, v in pairs(other) do
+        if keep[k] == nil and k ~= "unread" then keep[k] = v end
+    end
+    return keep
+end
+
+---------------------------------------------------------------------------
+-- Names ending in a bare "-" (0.35.1, while the game gave no realm)
+---------------------------------------------------------------------------
+-- 0.35.1 wrote "Shiney Zapdos-" for a name built while the game gave no
+-- realm, and the guild's own key as "Brave Souls-". With the realm known,
+-- once per saved guild (realmV): each such name gets the realm, and a guild
+-- or a player kept under both names becomes one, nothing dropped (players as
+-- Guild.MigrateNames merges them, the newer record's fields first, counts
+-- added up). Running it again changes nothing: no name ends in "-" after it.
+function Cold.Broken(s) return type(s) == "string" and s:byte(-1) == 45 end
+
+-- other's fields into into where into has none (nested tables alike).
+function Cold.Fill(into, other)
+    for k, v in pairs(other) do
+        if into[k] == nil then
+            into[k] = v
+        elseif type(into[k]) == "table" and type(v) == "table" then
+            Cold.Fill(into[k], v)
+        end
+    end
+    return into
+end
+
+-- A merge that keeps the record with the later `field` and fills it from the other.
+function Cold.NewerOf(field)
+    return function(a, b)
+        if (tonumber(b[field]) or 0) > (tonumber(a[field]) or 0) then a, b = b, a end
+        return Cold.Fill(a, b)
+    end
+end
+
+-- Guild chat counts (GuildActivity): the lines of both added up.
+function Cold.MergeChat(a, b)
+    a.n = (tonumber(a.n) or 0) + (tonumber(b.n) or 0)
+    if b.first and (not a.first or b.first < a.first) then a.first = b.first end
+    if b.last and (not a.last or b.last > a.last) then a.last = b.last end
+    for _, f in ipairs({ "d", "c", "on" }) do
+        if type(b[f]) == "table" then
+            a[f] = type(a[f]) == "table" and a[f] or {}
+            for k, v in pairs(b[f]) do
+                if type(v) == "number" and type(a[f][k]) == "number" then
+                    a[f][k] = a[f][k] + v
+                elseif a[f][k] == nil then
+                    a[f][k] = v
+                end
+            end
+        end
+    end
+    return Cold.Fill(a, b)
+end
+
+-- Moves map["X-"] to map[Guild.Canon("X-")]; both there: merge(kept, moved).
+function Cold.RekeyMap(map, merge)
+    if type(map) ~= "table" then return end
+    local bad = {}
+    for k in pairs(map) do if Cold.Broken(k) then bad[#bad + 1] = k end end
+    for _, k in ipairs(bad) do
+        local c = Guild.Canon(k)
+        local v, into = map[k], c and map[c]
+        if c and c ~= k and (into == nil or (type(into) == "table" and type(v) == "table")) then
+            map[k] = nil
+            map[c] = into == nil and v or merge(into, v)
+        end
+    end
+end
+
+-- Who invited, who said no, the short name: names inside a record.
+function Cold.FixFields(r)
+    if Cold.Broken(r.by) then r.by = Guild.Canon(r.by) end
+    if Cold.Broken(r.noFrom) then r.noFrom = Guild.Canon(r.noFrom) end
+    if Cold.Broken(r.name) then r.name = (r.name:gsub("%-+$", "")) end
+end
+
+-- The player's record under `full` made live (from g.cold), or nil.
+function Cold.LiveFor(g, full)
+    local r = g.recruits[full]
+    if r == nil and type(g.cold[full]) == "string" then
+        r = Cold.Decode(g.cold[full], g)
+        g.recruits[full] = r
+        Cold.Set(g, full, nil)
+    end
+    return r
+end
+
+function Guild.RepairNames(g)
+    -- The dictionary: a recruiter's name is kept there once for all their records.
+    local dictFixed = false
+    for i, text in ipairs(type(g.dict) == "table" and g.dict or {}) do
+        if Cold.Broken(text) then g.dict[i], dictFixed = Guild.Canon(text) or text, true end
+    end
+    if dictFixed then Cold.dix[g], Cold.views[g], Cold.state[g], Cold.lix = nil, nil, nil, nil end
+    -- Cold records under such a name, or with one inside: live (packed again
+    -- at a later login).
+    for i, full in ipairs(Cold.Names(g)) do
+        Step(i)
+        local s = g.cold[full]
+        if type(s) == "string" and (Cold.Broken(full) or s:byte(-1) == 45 or s:find("-|", 1, true)) then
+            Cold.LiveFor(g, full)
+        end
+    end
+    local live, bad = {}, {}
+    for full in pairs(g.recruits) do live[#live + 1] = full end
+    for i, full in ipairs(live) do
+        Step(i)
+        local r = g.recruits[full]
+        if type(r) == "table" then Cold.FixFields(r) end
+        if r ~= nil and Cold.Broken(full) then bad[#bad + 1] = full end
+    end
+    for i, full in ipairs(bad) do
+        Step(i)
+        local c, r = Guild.Canon(full), g.recruits[full]
+        if c and c ~= full and r ~= nil then
+            g.recruits[full] = nil
+            local into = Cold.LiveFor(g, c)
+            g.recruits[c] = into and Cold.MergeRecruit(into, r) or r
+        end
+    end
+    Cold.RekeyMap(g.members, Cold.NewerOf("lastOnline"))
+    Cold.RekeyMap(g.chat, Cold.MergeChat)
+    Cold.RekeyMap(g.shared, Cold.NewerOf("t"))
+    for i, e in ipairs(type(g.log) == "table" and g.log or {}) do
+        Step(i)
+        if type(e) == "table" then
+            if Cold.Broken(e.n) then e.n = Guild.Canon(e.n) end
+            if Cold.Broken(e.by) then e.by = Guild.Canon(e.by) end
+        end
+    end
+    -- (An entry read from the game meanwhile may move the others along: one
+    -- is written back only where it still is.)
+    local events = type(g.events) == "table" and g.events or {}
+    for i = 1, #events do
+        Step(i)
+        local s = events[i]
+        if type(s) == "string" and s:find("-|", 1, true) then
+            local e = Guild.Event(s)
+            if Cold.Broken(e.a) or Cold.Broken(e.b) then
+                if Cold.Broken(e.a) then e.a = Guild.Canon(e.a) end
+                if Cold.Broken(e.b) then e.b = Guild.Canon(e.b) end
+                if events[i] == s then events[i] = Guild.PackEvent(e) or s end
+            end
+        end
+    end
+    g.realmV = 1
+    Cold.ver[g] = (Cold.ver[g] or 0) + 1
+    ns.Data.Bump("guild.replies")
+end
+
+-- The repair at the first Data() after the update, often at login: in the
+-- background, in steps (Data.Step), never in one frame. A long recruiting
+-- run took 80 ms for 100,000 cold records with nothing to repair, and a few
+-- hundred ms with names to repair; merging the guild 0.35.1 kept as
+-- "Brave Souls-" took 170 ms at 10,000 cold records a side and 1.4 s at
+-- 100,000. The merge comes first, then the names. g.realmV is set only once
+-- both are done (a session that ends first goes on at the next login; run
+-- again, it changes nothing). Each record, map entry and log is changed
+-- within one step, so the rest of the addon never sees one half moved; the
+-- roster read waits meanwhile (Guild.realmRepair), so members still under
+-- their "-" name are never taken for members who left.
+function Guild.RepairLater(g, key)
+    Guild.realmRepair = key
+    ns.Data.Background("guild:realm:" .. tostring(key), function()
+        local root = db().guild
+        if Guild.OldGuild(root, key) then Guild.RepairGuild(root, key) end
+        if g.realmV ~= 1 then
+            Guild.RepairNames(g)
+            Guild.Changed()
+        end
+    end, nil, { early = true, done = function() if Guild.realmRepair == key then Guild.realmRepair = nil end end })
+end
+
+-- A pause point every few records (a merge is a decode and a few tables).
+function Cold.Fine(i) if i % 16 == 0 then ns.Data.Step() end end
+function Cold.NoPause() end
+
+-- The key 0.35.1 kept this guild under ("Brave Souls-" for
+-- "Brave Souls-Realm"), when a guild is saved there, and that guild.
+function Guild.OldGuild(root, key)
+    local guilds = type(root) == "table" and root.guilds
+    local badKey = type(guilds) == "table" and type(key) == "string" and key:match("^(.*%-)[^%-]*$")
+    local old = badKey and badKey ~= key and guilds[badKey]
+    if type(old) ~= "table" then return nil end
+    return badKey, old
+end
+
+-- No guild under the full key yet: the old one is moved there at once (one
+-- assignment; its names are repaired by Guild.RepairLater).
+function Guild.MoveGuild(root, key)
+    local badKey, old = Guild.OldGuild(root, key)
+    if not badKey or type(root.guilds[key]) == "table" then return end
+    root.guilds[badKey] = nil
+    old.realmV = nil
+    root.guilds[key] = old
+end
+
+-- One of the logs (g.log, g.events) of both copies in time order, the old
+-- one's entries in among the guild's own. The game's event log answers with
+-- the same entries under either key, and a roster change may be logged under
+-- both: an old entry the guild already holds (keyOf: kind and names, "-"
+-- names read with the realm; ReadEventLog's tolerance) is left out. pause(i)
+-- at each entry.
+function Cold.MergeLog(own, add, keyOf, now, pause)
+    local At, held = Guild.EventTime, Guild.EventIndex(now)
+    for i, e in ipairs(own) do
+        pause(i)
+        local k = keyOf(e)
+        if k then held.Add(k, At(e)) end
+    end
+    local list, i, j = {}, 1, 1
+    while i <= #own or j <= #add do
+        pause(i + j)
+        if j > #add or (i <= #own and At(own[i]) <= At(add[j])) then
+            list[#list + 1] = own[i]
+            i = i + 1
+        else
+            local e = add[j]
+            local k = keyOf(e)
+            if not (k and held.Has(k, At(e))) then list[#list + 1] = e end
+            j = j + 1
+        end
+    end
+    return list
+end
+
+-- The guild kept as "Brave Souls-" by 0.35.1 joins "Brave Souls-Realm"
+-- (key): moved when there is no such guild yet, else merged into it, in
+-- steps inside a job (Guild.RepairLater). The old guild stays under its key
+-- until the merge is done, and each part leaves it in the same step it joins
+-- the guild: a player, a member, a chat count, a whole log. A session that
+-- ends midway leaves everything in exactly one of the two, and the next
+-- login goes on with what is left; nothing is lost or counted twice.
+function Guild.RepairGuild(root, key)
+    local badKey, old = Guild.OldGuild(root, key)
+    if not badKey then return end
+    local g = root.guilds[key]
+    if type(g) ~= "table" then return Guild.MoveGuild(root, key) end
+    g.realmV = nil      -- the names merged in are looked at again
+    g.recruits = type(g.recruits) == "table" and g.recruits or {}
+    g.cold = type(g.cold) == "table" and g.cold or {}
+    old.recruits = type(old.recruits) == "table" and old.recruits or {}
+    old.cold = type(old.cold) == "table" and old.cold or {}
+    -- Players: a cold one read with the old guild's own dictionary (kept to
+    -- the end), merged live.
+    local names = {}
+    for full in pairs(old.recruits) do names[#names + 1] = full end
+    for full in pairs(old.cold) do if old.recruits[full] == nil then names[#names + 1] = full end end
+    for i, full in ipairs(names) do
+        Cold.Fine(i)
+        local r = old.recruits[full]
+        if r == nil and type(old.cold[full]) == "string" then r = Cold.Decode(old.cold[full], old) end
+        if type(r) == "table" then
+            local into = Cold.LiveFor(g, full)
+            g.recruits[full] = into and Cold.MergeRecruit(into, r) or r
+        end
+        old.recruits[full], old.cold[full] = nil, nil
+    end
+    for _, f in ipairs({ "members", "chat", "shared" }) do
+        local from = old[f]
+        if type(from) == "table" then
+            g[f] = type(g[f]) == "table" and g[f] or {}
+            local merge = f == "chat" and Cold.MergeChat or Cold.NewerOf(f == "members" and "lastOnline" or "t")
+            local keys = {}
+            for k in pairs(from) do keys[#keys + 1] = k end
+            for i, k in ipairs(keys) do
+                Cold.Fine(i)
+                local v, into = from[k], g[f][k]
+                if into == nil then
+                    g[f][k] = v
+                elseif type(into) == "table" and type(v) == "table" then
+                    g[f][k] = merge(into, v)
+                end
+                from[k] = nil
+            end
+        end
+    end
+    local function Name(s) return Cold.Broken(s) and (Guild.Canon(s) or s) or s end
+    local Key = Guild.EventKey
+    local keyOf = {
+        log = function(e)
+            if type(e) ~= "table" or type(e.k) ~= "string" then return nil end
+            return Key(e.k, Name(e.n), Name(e.by)) .. "\1" .. tostring(e.from or "") .. "\1" .. tostring(e.to or "")
+        end,
+        events = function(s)
+            local e = Guild.Event(s)
+            if type(e) ~= "table" or type(e.k) ~= "string" then return nil end
+            return Key(e.k, Name(e.a), Name(e.b))
+        end,
+    }
+    local now = time()
+    for _, f in ipairs({ "log", "events" }) do
+        local add = old[f]
+        if type(add) == "table" and #add > 0 then
+            g[f] = type(g[f]) == "table" and g[f] or {}
+            -- Built in steps, written in one: an entry the guild's log gained
+            -- meanwhile has it built again (the last try without pauses).
+            for try = 1, 4 do
+                local own = g[f]
+                local n0, last0 = #own, own[#own]
+                local list = Cold.MergeLog(own, add, keyOf[f], now, try < 4 and Cold.Fine or Cold.NoPause)
+                if g[f] == own and #own == n0 and own[n0] == last0 then
+                    for n = 1, #list do own[n] = list[n] end
+                    old[f] = nil
+                    break
+                end
+            end
+        end
+    end
+    -- The rest in one step, the old key last.
+    for _, f in ipairs({ "eventsSince", "sentSince" }) do
+        if tonumber(old[f]) and (not tonumber(g[f]) or old[f] < g[f]) then g[f] = old[f] end
+    end
+    for _, f in ipairs({ "recruits", "cold", "dict", "members", "chat", "shared", "log", "events", "realmV" }) do old[f] = nil end
+    Cold.Fill(g, old)
+    root.guilds[badKey] = nil
+    g.realmV = nil
+    Cold.ver[g] = (Cold.ver[g] or 0) + 1
 end
 
 ---------------------------------------------------------------------------
@@ -1384,8 +1861,6 @@ function Guild.Candidates()
     return out
 end
 
-function Guild.Candidate(full) return candidates[full] end
-
 -- After a guild action (invite, status, forget, /who): the cached lists are
 -- rebuilt and only the guild windows redraw. ns.Refresh would redraw every
 -- module and the settings page, a visible hitch on each recruit click.
@@ -1431,6 +1906,19 @@ local function OpenerLost(full)
     end
 end
 
+-- The game echoed an opener (Outbox onEcho): the one proof it went out.
+-- Also an opener counted as dropped by the throttle that went out after all.
+function Cold.OpenerEchoed(full)
+    return function(e)
+        local r = Recruit(full)
+        if r and (r.whisper == e.text or r.unsent == e.text) then
+            r.sentOk = time()
+            ns.Data.Bump("guild.replies")
+            Guild.Changed()
+        end
+    end
+end
+
 -- A queued opener still goes unless the recruit was forgotten or skipped,
 -- sent it by hand meanwhile, or the invite did not land (declined, in a
 -- guild, not found).
@@ -1445,7 +1933,7 @@ local inInvite = false   -- Guild.Invite redraws once itself
 OpenerSent = function(full, text)
     local r = Recruit(full)
     if not r then return end
-    r.whisper, r.unsent = text, nil
+    r.whisper, r.unsent, r.sentOk = text, nil, nil      -- goes out now: its own echo marks it
     -- Kept now, not from the game's echo (its name form may differ); the
     -- echo of this one line is skipped once when it comes.
     local now = time()
@@ -1567,7 +2055,7 @@ end
 
 local function QueueOpener(full, target, text, delayed)
     return Outbox.Whisper(text, target, {
-        queue = true, label = Guild.Short(full), onLost = OpenerLost(full),
+        queue = true, label = Guild.Short(full), onLost = OpenerLost(full), onEcho = Cold.OpenerEchoed(full),
         still = function() return OpenerWanted(full, text) end,
         -- The invite waits for this (delayed invite, or the same-click invite
         -- did not go); MarkReady does nothing once it went.
@@ -1676,7 +2164,8 @@ function Guild.CheckLines()
     return lines
 end
 
-local function PrintCheck()
+-- "/talod guild check": the report of the last hour in the shared report window.
+function Guild.ShowCheck()
     local lines = Guild.CheckLines()
     if ns.Probe and ns.Probe.ShowText then
         ns.Probe.ShowText(table.concat(lines, "\n"))
@@ -1742,6 +2231,10 @@ function Guild.Invite(full, info, noWhisper)
         ns.Print("your guild rank cannot invite players.")
         return false
     end
+    if Guild.RealmWait() then return false end
+    -- A name found while the game gave no realm gets it now (one record per player).
+    info = info or candidates[full]
+    full = Guild.Canon(full) or full
     if MemberOfMine(full) then
         ns.Print(Guild.Short(full) .. " is already in your guild.")
         return false
@@ -1774,7 +2267,7 @@ function Guild.Invite(full, info, noWhisper)
     -- "inviting": the opener is out or queued, the invite still to send.
     -- invited is set now so their reply is kept; it moves to the invite's time.
     r.invited, r.t, r.status = now, now, "inviting"
-    r.whisper, r.unsent = nil, text
+    r.whisper, r.unsent, r.sentOk = nil, text, nil      -- a new opener: the last one's echo is not its
     r.by = MyCharName()
     r.first = r.first or now
     inInvite = true
@@ -1837,7 +2330,7 @@ function Guild.AskOnly(full, info, old, target, noWhisper)
     local now = time()
     local r = Recruit(full, true, info)
     r.invited, r.t, r.status, r.ack = now, now, "asked", nil
-    r.whisper, r.unsent = nil, text
+    r.whisper, r.unsent, r.sentOk = nil, text, nil      -- a new opener: the last one's echo is not its
     r.by = MyCharName()
     r.first = r.first or now
     inInvite = true
@@ -1884,10 +2377,11 @@ function Guild.SendOpener(full)
     if Outbox.Hold() > 0 then return false, "held" end
     -- Still in the queue: this click sends it now instead.
     Outbox.Unqueue(target, text)
-    local ok, why = Outbox.Whisper(text, target, { label = Guild.Short(full), onLost = OpenerLost(full) })
+    local ok, why = Outbox.Whisper(text, target, { label = Guild.Short(full), onLost = OpenerLost(full),
+        onEcho = Cold.OpenerEchoed(full) })
     if not ok then return false, why end
     local now = time()
-    r.whisper, r.unsent = text, nil
+    r.whisper, r.unsent, r.sentOk = text, nil, nil      -- goes out now: its own echo marks it
     AddLine(r, text, true, now)
     r.echo, r.echoT = text, now
     -- Delayed invite: they are back to click INVITE_DELAY after this one.
@@ -1916,23 +2410,83 @@ end
 
 -- The Replies tab's "Said no": they turned you down in a whisper. Never
 -- offered again (like a skip): a delayed invite waiting for its click and a
--- queued opener are dropped. on = false takes it back to the status before
--- ("inviting" becomes "not invited": its wait is gone, a click invites).
-function Guild.SaidNo(full, on)
+-- queued opener are dropped. on = false takes it back to the status and time
+-- (r.t) before; what was dropped is not sent or queued again, since nothing
+-- is ever sent on its own ("inviting" becomes "not invited": its wait is
+-- gone, a click invites). The time before is kept in noT while the record is
+-- live; a record packed cold leaves noT out and takes the time of the undo.
+-- auto: marked from a clear no in their whisper (Guild.AutoNo), not by you.
+-- saidNo keeps its shape (a time): negative for an auto mark, so a version
+-- that does not know the difference still reads "said no".
+function Guild.SaidNo(full, on, auto)
     local r = Recruit(full)
     if not r then return false end
+    -- The invite a no took off the queue, this session (undo puts it back).
+    Cold.droppedWait = Cold.droppedWait or {}
     if on == false then
         if not r.saidNo then return false end
         local before = r.noFrom
-        r.status = (before == nil or before == "inviting") and "uninvited" or before
-        r.t, r.saidNo, r.noFrom = time(), nil, nil
+        local w = Cold.droppedWait[full]
+        Cold.droppedWait[full] = nil
+        if before == "inviting" then
+            -- Back to the exact status: the invite waits for its click again
+            -- (as after a /reload when the opener is out), else not invited.
+            if not w and r.whisper and not r.unsent then w = { at = 0, why = "reload", since = 0 } end
+            if w then waiting[full] = w else before = "uninvited" end
+        end
+        r.status = before or "uninvited"
+        r.t, r.saidNo, r.noFrom, r.noT = tonumber(r.noT) or time(), nil, nil, nil
     elseif not r.saidNo then
-        r.noFrom = r.status
-        r.status, r.t, r.saidNo = "skipped", time(), time()
+        r.noFrom, r.noT = r.status, r.t
+        r.status, r.t, r.saidNo = "skipped", time(), auto and -time() or time()
+        Cold.droppedWait[full] = waiting[full]
         waiting[full] = nil
     end
     Guild.Changed()
     return true
+end
+
+-- Marked declined from a clear no in their whisper (not by you).
+function Guild.AutoNo(r)
+    return r ~= nil and type(r.saidNo) == "number" and r.saidNo < 0
+end
+
+-- A block: its locals end with it (Lua 5.1 allows 200 in the file's chunk).
+do
+    -- Statuses a clear no may close: whispered, no invite sent or confirmed
+    -- (r.invites counts invites that went out, r.ack the game's "You have invited").
+    local AUTO_NO_FROM = { asked = true, uninvited = true, inviting = true }
+
+    -- A clear no just came in (Guild.LineKind "declined"): with guildAutoNo on,
+    -- the player is marked declined (auto). Only for their first reply to
+    -- your opener, with nothing typed by you since (a "nope" to your own
+    -- follow-up question is a reply). A bare "no" / "nope" counts only when
+    -- the opener's last question asks whether they want to join (the default
+    -- "Want an invite?"); after any other question ("Are you in a guild?")
+    -- "no" may mean yes, so it stays a reply (Guild.AsksToJoin). Never when they
+    -- were invited or joined, are in your guild, were marked already, or
+    -- said anything that sounded like a yes before. Sends nothing; runs only
+    -- from their whisper.
+    function Guild.MarkClearNo(r, full)
+        if db().guildAutoNo == false or r.saidNo or r.ack or (tonumber(r.invites) or 0) > 0 or not AUTO_NO_FROM[r.status] then return false end
+        if MemberOfMine(full) then return false end
+        local chat = r.chat or {}
+        local n = #chat
+        local line, opener = chat[n], chat[n - 1]
+        if not line or line.me or not opener or not opener.me or type(r.whisper) ~= "string"
+            or not Guild.SameWhisper(r.whisper, opener.text) then
+            return false
+        end
+        if Guild.LineKind(r, n, full) ~= "declined" then return false end
+        -- "no" / "im good" answer the opener's last question: a no only when
+        -- that asks about joining ("How are you?" "im good" is a reply).
+        if (Guild.BareNo(line.text) or Guild.FineNo(line.text)) and not Guild.AsksToJoin(r.whisper) then return false end
+        for i = 1, n - 1 do
+            local c = chat[i]
+            if not c.me and (Guild.LineKind(r, i, full) == "invite" or Guild.YesForNo(c.text)) then return false end
+        end
+        return Guild.SaidNo(full, true, true)
+    end
 end
 
 -- Drops a recruit record, so the player can show up as a candidate again.
@@ -2116,6 +2670,156 @@ function Guild.NextWho()
     return true, text, from, to, zone, step, steps
 end
 
+-- TALOD's own /who keeps the game's who window shut, narrowly: only the
+-- Social window (FriendsFrame), only when it was shut before our search,
+-- only when it opens with its Who tab showing in the same moment as our
+-- answer (WHO_LIST_UPDATE), and only out of combat, with the game's
+-- HideUIPanel for a registered UI panel (never a plain Hide), one frame
+-- later (never inside the game's own show). A window opened any other way (a
+-- key, a click, a /who you type, before our answer or after it) is never
+-- closed: such a show ends the hold. The hold ends at our answer's first
+-- frame, or HOLD_MAX seconds after the search (a dropped /who). The group
+-- finder (PVEFrame, LFGParentFrame) is never touched (its taint matters most).
+-- The game's "send /who results to the window" switch is left as it is:
+-- off, small answers go to chat, where TALOD cannot read them.
+-- No send origin is used: whether C_FriendList.SendWho's origin argument
+-- keeps the window shut is not known on either client, and unknown is never
+-- relied on. [VERIFY] in game, Social window shut: /run C_FriendList.SendWho(
+-- "1-10", Enum.SocialWhoOrigin and Enum.SocialWhoOrigin.Unknown); if no
+-- window opens on either client, this hold is not needed for that call.
+-- [VERIFY] on Forever: which window shows /who results (Guild.WhoFramesNote
+-- in /talod probe). If the game shows them in the group finder
+-- (LFGParentFrame) instead, that window is left open.
+-- A block: its locals end with it (Lua 5.1 allows 200 in the file's chunk).
+do
+    local WHO_FRAME = "FriendsFrame"
+    local WHO_TAB = "WhoFrame"      -- its Who tab: closed only while that tab shows
+    local HOLD_MAX = 2              -- seconds after our search with no answer: the hold is over
+    local GRACE = 0.3               -- a window shown this close to our answer opened for it
+    local quiet                     -- { t, before, answered, shownAt, done, foreign }
+    local last                      -- the last search's quiet, for the probe
+    local hooked = false
+    local ours = false              -- inside our own send
+    local sendHooked = false
+    local otherAt                   -- GetTime() of the last /who that was not ours
+    local OTHER_BEFORE = 5          -- one sent this long before ours may still be unanswered
+
+    -- Any other /who (the player typed one; the /who command goes through the
+    -- same game function) sent shortly before ours or while ours waits: the
+    -- answer that comes may be its, and an answer names no search, so it is
+    -- never taken as ours (not read, its window never closed). Ours waits
+    -- until its own answer comes or WHO_WAIT runs out, whatever the window
+    -- does (already open, or opened by you: the window hold is over, the
+    -- search is not).
+    local function OnAnySend()
+        if ours then return end
+        otherAt = GetTime()
+        if quiet and not quiet.answered and GetTime() - quiet.t <= WHO_WAIT then quiet.foreign = otherAt end
+    end
+    local function HookSends()
+        if sendHooked or type(hooksecurefunc) ~= "function" then return end
+        sendHooked = true
+        if type(C_FriendList) == "table" and type(C_FriendList.SendWho) == "function" then
+            pcall(hooksecurefunc, C_FriendList, "SendWho", OnAnySend)
+        elseif type(SendWho) == "function" then
+            pcall(hooksecurefunc, "SendWho", OnAnySend)
+        end
+    end
+    local waiter                    -- a private frame: the close runs on its next OnUpdate
+
+    local function InCombat()
+        return (InCombatLockdown and InCombatLockdown()) or ns.InCombat()
+    end
+
+    local function Held()
+        if not quiet or quiet.done then return false end
+        local now = GetTime()
+        if now - quiet.t > HOLD_MAX then return false end
+        return not quiet.answered or now - quiet.answered <= GRACE
+    end
+
+    local function Done(q, note)
+        q.done = true
+        if note then q.note = note end
+        if waiter then waiter:SetScript("OnUpdate", nil) end
+    end
+
+    -- One frame after the window showed: close it only when it opened for
+    -- our answer, with its Who tab showing, out of combat, through the panel
+    -- manager. Anything unsure leaves it open.
+    local function Decide()
+        local q = quiet
+        if waiter then waiter:SetScript("OnUpdate", nil) end
+        if not q or q.done or not q.shownAt then return end
+        local f, tab = _G[WHO_FRAME], _G[WHO_TAB]
+        if not (q.answered and math.abs(q.shownAt - q.answered) <= GRACE) then
+            return Done(q, "opened by you, left open")
+        end
+        if type(f) ~= "table" or not f:IsShown() then return Done(q, "opened, already shut") end
+        if not (type(tab) == "table" and type(tab.IsShown) == "function" and tab:IsShown()) then
+            return Done(q, "opened on another tab, left open")
+        end
+        if InCombat() then return Done(q, "opened, left open (combat)") end
+        if not (type(HideUIPanel) == "function" and type(UIPanelWindows) == "table" and UIPanelWindows[WHO_FRAME]) then
+            return Done(q, "opened, left open (not a UI panel here)")
+        end
+        pcall(HideUIPanel, f)
+        Done(q, f:IsShown() and "opened, the game kept it open" or "opened, closed again")
+    end
+
+    local function OnFrameShow()
+        if not Held() or quiet.before or quiet.shownAt then return end
+        quiet.shownAt = GetTime()
+        if InCombat() then return Done(quiet, "opened, left open (combat)") end
+        waiter = waiter or CreateFrame("Frame")
+        waiter:SetScript("OnUpdate", Decide)
+    end
+
+    -- Sends our /who with the window held shut. Returns pcall's result.
+    function Guild.QuietWho(send, text)
+        quiet = { t = GetTime(), before = true }
+        last = quiet
+        local f = _G[WHO_FRAME]
+        if type(f) == "table" and type(f.IsShown) == "function" then
+            quiet.before = f:IsShown() and true or false
+            if not hooked and type(f.HookScript) == "function" then
+                hooked = true
+                f:HookScript("OnShow", OnFrameShow)
+            end
+        end
+        if quiet.before then Done(quiet, "already open, left alone") end
+        HookSends()
+        if otherAt and GetTime() - otherAt <= OTHER_BEFORE then quiet.foreign = otherAt end
+        ours = true
+        local ok = pcall(send, text)
+        ours = false
+        HookSends()
+        if not ok then quiet = nil end
+        return ok
+    end
+
+    -- Another search was sent since ours (its answer may be the one that came).
+    function Guild.QuietWhoForeign() return quiet ~= nil and quiet.foreign ~= nil end
+
+    -- Our answer came (WHO_LIST_UPDATE, and it fits our search): the window
+    -- the game opens for it shows in this same moment; after that the hold is
+    -- over. With another search sent since ours, it is never taken as ours.
+    function Guild.QuietWhoAnswered()
+        if quiet and not quiet.answered and not quiet.foreign then quiet.answered = GetTime() end
+    end
+
+    -- Hooked from the start, so a /who sent before our first one is seen.
+    HookSends()
+
+    -- For /talod probe: what happened to the window during the last TALOD /who.
+    function Guild.WhoFramesNote()
+        if not last then return "Guild /who window: no Recruit /who this session." end
+        local exists = type(_G[WHO_FRAME]) == "table"
+        return "Guild /who window, last Recruit /who: " .. WHO_FRAME .. " "
+            .. (last.note or (last.shownAt and "opened") or "did not open") .. (exists and "" or " (it does not exist here)")
+    end
+end
+
 -- Called only from a click or a typed command (the game also requires a
 -- key press or click for /who).
 function Guild.Who()
@@ -2130,13 +2834,13 @@ function Guild.Who()
     end
     if Guild.WhoWait() > 0 then return false end
     local _, text, from, to, zone, step = Guild.NextWho()
-    if not pcall(send, text) then
+    if not Guild.QuietWho(send, text) then
         ns.Print("the game did not accept the /who search.")
         return false
     end
     lastWho = GetTime()
     local lo, hi = Guild.LevelRange()
-    whoPending = { t = GetTime(), text = text, from = from, to = to, split = step ~= nil,
+    whoPending = { t = GetTime(), text = text, from = from, to = to, split = step ~= nil, zone = zone,
         key = lo .. ":" .. hi .. ":" .. tostring(zone) }
     whoStatus = "searching " .. from .. "-" .. to .. (zone and (" in " .. zone) or "") .. "..."
     Guild.Changed()
@@ -2183,16 +2887,58 @@ local function ReadLook(p)
     Guild.Changed()
 end
 
+-- Whether a /who answer fits the search we sent: every row a level in its
+-- range (and its zone when one was asked), or for a look-up the one name. An
+-- answer with an unreadable level does not fit. No rows: nil (nothing to tell).
+function Guild.WhoFits(p, rows)
+    if #rows == 0 then return nil end
+    for _, row in ipairs(rows) do
+        if p.look then
+            if type(row[1]) == "string" and (FromFull(row[1]) == p.full
+                or Guild.Short(FromFull(row[1])):lower() == Guild.Short(p.full):lower()) then return true end
+        else
+            local level, zone = row[3], row[6]
+            -- A level the game hides tells nothing (that row is skipped when read).
+            if type(level) == "number" and (level < (p.from or 0) or level > (p.to or 1000)) then return false end
+            -- The game matches a zone search by part of the name; a row with
+            -- no readable zone is judged by its level alone.
+            if p.zone and type(zone) == "string" and zone ~= "" then
+                local a, b = zone:lower(), tostring(p.zone):lower()
+                if not (a:find(b, 1, true) or b:find(a, 1, true)) then return false end
+            end
+        end
+    end
+    return not p.look
+end
+
+-- A /who answer while ours waits. Taken as ours only when no other /who was
+-- sent shortly before ours or since, and when it fits our search; otherwise
+-- it is left alone: not read as recruits, its window never closed (another
+-- search sent: ours is given up, a click searches again).
 local function ReadWho()
     if not whoPending or GetTime() - whoPending.t > WHO_WAIT then return end
-    if whoPending.look then return ReadLook(whoPending) end
+    if Guild.QuietWhoForeign() then
+        whoStatus = "your own /who ran at the same time: nothing read, search again"
+        whoPending = nil
+        Guild.Changed()
+        return
+    end
     local _, count, info = WhoAPI()
     local n = count and S.Call(count) or 0
+    local rows = {}
+    for i = 1, n do rows[i] = { WhoRow(info, i) } end
+    local fits = Guild.WhoFits(whoPending, rows)
+    if fits == false then return end
+    -- No rows tell nothing; with no other search sent since ours, it is ours.
+    Guild.QuietWhoAnswered()
+    if whoPending.look then return ReadLook(whoPending) end
     local added, guilded = 0, 0
     local now = GetTime()
     for i = 1, n do
-        local name, guild, level, race, classFile, zone = WhoRow(info, i)
-        if type(name) == "string" and name ~= "" and type(guild) == "string" then
+        local name, guild, level, race, classFile, zone = unpack(rows[i], 1, 6)
+        -- A row whose level the game hides is skipped (unknown is never
+        -- taken as a fit); the readable ones are read.
+        if level ~= nil and type(name) == "string" and name ~= "" and type(guild) == "string" then
             local full = FromFull(name)
             if guild == "" then
                 local cand = candidates[full] or { full = full, first = now, nilReads = 2 }
@@ -2379,7 +3125,9 @@ end
 local MAX_CHAT = 60
 
 -- The recruit record of a player you invited, from a chat name.
-local function InvitedRecruit(name)
+-- whisper: the name is a whisper's sender (a bare name is then of your own
+-- realm: a whisper from another realm always carries it).
+local function InvitedRecruit(name, whisper)
     name = S.Value(name)
     if type(name) ~= "string" or name == "" then return nil end
     local full = FromFull(name)
@@ -2391,6 +3139,16 @@ local function InvitedRecruit(name)
     local g = Guild.Data()
     if not g then return nil end
     local foundFull = Cold.FindShort(g, Guild.Short(full))
+    -- Classic Era: the same name on another realm is another player (a
+    -- battleground whisper): only a record of the same realm is theirs.
+    -- A name without a realm (a system line, your own realm group) is not
+    -- told apart by realm.
+    if foundFull and not ns.IS_FOREVER then
+        local _, a = Guild.Split(name)
+        if (not a or a == "") and whisper then a = MyRealm() end
+        local _, b = Guild.Split(foundFull)
+        if a and a ~= "" and NormRealm(a):lower() ~= NormRealm(b or ""):lower() then return nil end
+    end
     local found = foundFull and Recruit(foundFull)
     if found and found.invited then return found, foundFull end
     return nil
@@ -2398,12 +3156,23 @@ end
 Guild.InvitedRecruit = InvitedRecruit
 
 local HIDDEN_TEXT = "(text hidden by the game, see the chat window)"
+-- What tells an auto-reply, this session only (one local: the file's chunk
+-- is near Lua 5.1's 200). same: a longer text -> { [full] = true, n = players };
+-- shorter texts ("sure", "who is this") are said alike by real people.
+-- Timing never decides alone: fast[line] marks only a line of sameMin+
+-- characters within quick seconds of your OPENER's echo (GetTime: the saved
+-- times are whole seconds) that is their first line after it (people type
+-- short; crossed or batched lines after a typed reply stay unread).
+-- lastOut[full] = that echo, cleared by any other line. counted[line] = true
+-- when the line was counted unread as it came, false when it came as auto.
+local autoSeen = { same = {}, sameMin = 20, quick = 1, lastOut = {}, fast = setmetatable({}, { __mode = "k" }),
+    counted = setmetatable({}, { __mode = "k" }) }
 
 -- Adds a line to a recruit's conversation. Only the echo of the opening
 -- whisper (kept when sent, its text) is skipped: the same short reply typed
 -- twice is two lines. seq counts every line, so the window sees a new one
 -- even when the list is full.
-function AddLine(r, text, me, t)
+function AddLine(r, text, me, t, ok)
     r.chat = r.chat or {}
     t = t or time()
     if me and r.echo then
@@ -2413,7 +3182,7 @@ function AddLine(r, text, me, t)
             return false
         end
     end
-    r.chat[#r.chat + 1] = { t = t, me = me or nil, text = text, c = ns.Store.Me() }
+    r.chat[#r.chat + 1] = { t = t, me = me or nil, text = text, c = ns.Store.Me(), ok = ok or nil }
     r.seq = (r.seq or 0) + 1
     ns.Data.Bump("guild.replies")
     return true
@@ -2428,7 +3197,16 @@ local lastLine = {}
 -- me: true for your whisper to them. A line the game hides (secret text)
 -- is kept as a note, so a reply is never lost without a trace.
 function Guild.AddChat(name, text, me, lineID, guid)
-    local r, full = InvitedRecruit(name)
+    -- A whisper whose sender the game hides cannot be tied to anyone (a
+    -- secret is never compared): it is dropped, and its time kept so a
+    -- "no reply yet" is not said as if nothing came (Guild.HiddenSenderSince).
+    -- [VERIFY] on Forever whether CHAT_MSG_WHISPER's sender is ever secret.
+    if not me and type(name) ~= "nil" and type(S.Value(name)) ~= "string" then
+        Cold.hiddenSenderAt = time()
+        ns.Data.Bump("guild.replies")
+        return
+    end
+    local r, full = InvitedRecruit(name, true)
     if not r then return end
     if not me then
         lineID, guid = S.Value(lineID), S.Value(guid)
@@ -2449,7 +3227,23 @@ function Guild.AddChat(name, text, me, lineID, guid)
         end
         if #list == 0 then outgoing[full] = nil end
     end
-    if not AddLine(r, text, me) then return end
+    if not me and text ~= HIDDEN_TEXT and #text >= autoSeen.sameMin then
+        -- The same longer text from several players: an addon's auto-reply.
+        local seen = autoSeen.same[text] or { n = 0 }
+        autoSeen.same[text] = seen
+        if not seen[full] then seen[full], seen.n = true, seen.n + 1 end
+    end
+    local now = GetTime()
+    local out = autoSeen.lastOut
+    -- Your opener's echo starts the watch for an instant canned answer; any
+    -- other line (a reply you typed, their first answer) ends it.
+    local openerAt = not me and out[full]
+    out[full] = me and r.whisper ~= nil and Guild.SameWhisper(r.whisper, text) and now or nil
+    -- Your line comes from the game's echo: it went out (ok).
+    if not AddLine(r, text, me, nil, me) then return end
+    if openerAt and now - openerAt <= autoSeen.quick and text ~= HIDDEN_TEXT and #text >= autoSeen.sameMin then
+        autoSeen.fast[r.chat[#r.chat]] = true
+    end
     while #r.chat > MAX_CHAT do table.remove(r.chat, 1) end
     r.last = time()
     if me then
@@ -2457,8 +3251,18 @@ function Guild.AddChat(name, text, me, lineID, guid)
         r.ignoring = nil
     else
         r.replied = time()
-        r.unread = (r.unread or 0) + 1
+        -- An auto-reply (AFK, an addon's answer) is never unread.
+        local line = r.chat[#r.chat]
+        local kind = Guild.LineKind(r, #r.chat, full)
+        autoSeen.counted[line] = kind ~= "auto"
+        if autoSeen.counted[line] then r.unread = (r.unread or 0) + 1 end
         r.ignoring = nil
+        -- A change of mind after a clear no: a reply that is no no, not-now
+        -- or auto-reply takes the auto mark off (never a no you marked).
+        if Guild.AutoNo(r) and kind ~= "declined" and kind ~= "softno" and kind ~= "auto" then
+            Guild.SaidNo(full, false)
+        end
+        Guild.MarkClearNo(r, full)
     end
     ns.Data.Changed("guild")
     if ns.GuildUI and ns.GuildUI.OnChat then ns.GuildUI.OnChat(full, me) end
@@ -2539,6 +3343,396 @@ function Guild.ChatFind(r, needle)
     for i = #chat, 1, -1 do
         local text = chat[i].text
         if type(text) == "string" and text:lower():find(needle, 1, true) then return chat[i] end
+    end
+end
+
+---------------------------------------------------------------------------
+-- What a reply is, a guess from its words (shown as a guess; nothing is
+-- deleted and every line stays in the conversation). Worked out when asked,
+-- from the line and the record: no field is added to the saved lines, so
+-- packed conversations keep their shape. The notice must never miss a real
+-- yes, so when unsure a reply is relevant. Only two narrow kinds are left out:
+--   auto: clearly canned. A <tag> / [tag] header, the game's own away / busy
+--     text, the same text of 20+ characters from 2+ players (this session),
+--     or a 20+ character answer within a second of your opener's echo that
+--     is their first line after it (this session; never by timing alone).
+--     Never unread.
+--   declined: a certain no (Guild.NoLevel: the whole line a plain no or a
+--     strong phrase such as "not interested", and nothing that could be a
+--     yes or a question). Unread, no notice by default; with guildAutoNo the
+--     player is marked declined (auto) when it is their first reply to your
+--     opener (Guild.MarkClearNo), which one click puts back.
+--   softno: not now ("maybe later", "too busy"). Unread, no notice by
+--     default, nothing marked: they can be asked again.
+-- Everything else is relevant; its kind is only a label:
+--   invite: sounds like a yes (yes, sure, inv, join, count me in, ty...).
+--   question: a "?" or a question word first.
+--   hidden: the game hid the text: unknown always counts.
+--   reply: anything else.
+---------------------------------------------------------------------------
+-- A block: its locals end with it (Lua 5.1 allows 200 in the file's chunk).
+do
+    local function Words(text)
+        return " " .. (text:lower():gsub("'", ""):gsub("[^%w]+", " ")) .. " "
+    end
+    -- The whole line, plain: "No, thanks!" -> "no thanks".
+    local function Whole(text)
+        return (Words(text):gsub("%s+", " "):match("^%s*(.-)%s*$"))
+    end
+
+    local function HasAny(plain, list)
+        for _, w in ipairs(list) do if plain:find(" " .. w .. " ", 1, true) then return true end end
+        return false
+    end
+
+    local YES_WORDS = { "yes", "yess", "yeah", "yea", "yep", "yup", "ya", "y", "sure", "ok", "okay", "k", "kk",
+        "invite", "inv", "please", "pls", "plz", "join", "ty", "thx", "thanks", "alright", "down", "bet",
+        "absolutely", "definitely", "gladly" }
+    -- A yes-phrase wins over a no-word ("no problem", "count me in").
+    local YES_PHRASES = { "why not", "sounds good", "of course", "go ahead", "invite me", "inv me", "im in", "i am in",
+        "count me in", "sign me up", "lets go", "no problem", "id like to", "i would like to", "id love to",
+        "would love to", "love to join" }
+    -- Taken out before the no-words: "sure, im not in a guild" has no "not".
+    local NOT_NO = { "not in a guild", "not in guild", "no guild", "not guilded" }
+    local NO_WORDS = { "no", "nah", "nope", "not", "pass", "dont", "later", "busy", "already" }
+    -- Declined: the whole line (Whole) is one of these, nothing else in it.
+    local DECLINE_LINES = {}
+    for _, s in ipairs({ "no", "nope", "nah", "no thanks", "no thank you", "no thx", "no ty", "nah thanks",
+        "not interested", "im good", "i am good", "already in a guild", "already have a guild", "stop" }) do
+        DECLINE_LINES[s] = true
+    end
+    -- The game's own away / busy texts (its default messages, and its
+    -- "<name> is Away From Keyboard: ..." form).
+    local AWAY_LINES = { ["away from keyboard"] = true, ["do not disturb"] = true }
+    local AWAY_FORMS = { " is away from keyboard:", " does not wish to be disturbed:" }
+    local QUESTION_FIRST = { "what", "whats", "who", "whos", "where", "when", "why", "how", "which", "is", "are", "do", "does",
+        "can", "could", "would", "will" }
+
+    -- Clearly canned from its text alone: a tag header or the game's away text.
+    local function Canned(text)
+        if text:match("^%s*<[^>]+>") or text:match("^%s*%[[^%]]+%]") then return true end
+        if AWAY_LINES[Whole(text)] then return true end
+        local low = text:lower()
+        for _, form in ipairs(AWAY_FORMS) do
+            local at = low:find(form, 1, true)
+            if at and at <= 40 then return true end
+        end
+        return false
+    end
+
+    -- Sounds like a yes (a label only): a yes-phrase, or a yes-word without a
+    -- no-word ("not sure" and "maybe later" are no yes).
+    function Guild.SoundsLikeYes(text)
+        if type(text) ~= "string" then return false end
+        if DECLINE_LINES[Whole(text)] then return false end
+        local plain = Words(text)
+        if HasAny(plain, YES_PHRASES) then return true end
+        for _, p in ipairs(NOT_NO) do plain = plain:gsub(" " .. p .. " ", " ") end
+        if HasAny(plain, NO_WORDS) then return false end
+        return HasAny(plain, YES_WORDS)
+    end
+
+    -- How sure a reply is a no: "no" (certain), "soft" (not now), or nil
+    -- (anything else, which is relevant). A line is only ever a certain no
+    -- when nothing in it could be a yes, a question or hidden text, so a real
+    -- yes is never taken for a no; when unsure it is relevant. The rules, in
+    -- order, on the lowercased line without UI codes, smileys and punctuation:
+    --   1. hidden or censored text, or 2. a "?": relevant.
+    --   thanks / thx / ty count for neither a yes nor a no.
+    --   3. anything that could be a yes (sure, yes, ok, inv me, count me in, im
+    --      in, go ahead, and all of Guild.SoundsLikeYes: why not, sounds good,
+    --      sign me up, id like to...; "interested" after "not" is none):
+    --      relevant ("no problem inv", "i have a guild but id like to join").
+    --   An alt offered ("no thanks, but my alt is free") is never a no.
+    --   4. only as the whole line: a plain no (thanks / sorry / lol left aside:
+    --      "nah im good", "no thanks", "not interested", "i have a guild"), or a
+    --      strong phrase ("not interested", "dont want to join", "already in a
+    --      guild", "no thank you") with nothing more than "i" / "im" / "sorry" /
+    --      a no-word around it: certain no.
+    --   A strong phrase with more after it is never certain: with "but" /
+    --      "though" / "unless" / "if" it is relevant, else a soft no.
+    --   5. not now ("maybe later", "not right now", "too busy", "not on this
+    --      character") with a not / no / busy / later: soft no (re-askable).
+    local NO_FILLER = { thank = true, thanks = true, thx = true, ty = true, tyvm = true, sorry = true, lol = true, friend = true }
+    -- The whole line after an optional leading no-word (apostrophes dropped).
+    local WHOLE_NO = {}
+    for _, s in ipairs({ "pass", "ill pass", "im good", "im good for now", "not interested", "no interest",
+        "not looking", "not looking for a guild", "im in a guild", "im already in a guild", "i have a guild",
+        "already have a guild", "already in a guild", "no thank you", "no thanks", "no thank", "no thx", "no ty",
+        "n", "nothanks", "nothank", "nothx", "noty" }) do
+        WHOLE_NO[s] = true
+    end
+    local STRONG_NO = { "decline", "not interested", "not joining", "dont want to join", "do not want to join",
+        "already have a guild", "already in a guild", "i have a guild", "no thanks", "no thank" }
+    local SOFT_NO = { "not ready", "just yet", "maybe later", "not right now", "not now", "probably not", "too busy",
+        "for now", "later" }
+    local YES_PLAIN = { sure = true, yep = true, yup = true, ok = true, okay = true }
+    local YES_SAID = { "inv me", "inv pls", "inv please", "inv plz", "invite me", "invite pls", "invite please",
+        "invite plz", "ill join", "count me in", "im down", "im in", "go ahead", "love one", "love to" }
+
+    local function NoWord(w)
+        return w == "nope" or w:match("^n+o+$") ~= nil or w:match("^nah+$") ~= nil
+    end
+
+    -- The line as words: lowercase, UI codes ("|cff..", "|Hlink|h") and
+    -- smileys out, only letters, apostrophes and single spaces left.
+    local function NoWords(text)
+        local t = text:lower():gsub("|%l[^|]*", " "):gsub("[:;]%-?[%(%)dp]", " "):gsub("<3", " ")
+            :gsub("%f[%w]b%)", " "):gsub("[^a-z' ]+", " "):gsub("%s+", " ")
+        return (t:match("^%s*(.-)%s*$"))
+    end
+
+    local function Said(padded, list)
+        for _, p in ipairs(list) do if padded:find(" " .. p .. " ", 1, true) then return true end end
+        return false
+    end
+
+    -- Rule 3: a yes said in the line (on the words, apostrophes kept out).
+    local function SaysYes(words, padded)
+        if words == "inv" or words == "invite" then return true end
+        if Said(padded, YES_SAID) then return true end
+        local prev
+        for w in words:gmatch("%S+") do
+            if YES_PLAIN[w] or w:match("^yes+$") or w:match("^yea+h?$") or w:match("^ya+$") then return true end
+            if w == "interested" and prev ~= "not" then return true end
+            prev = w
+        end
+        return false
+    end
+
+    local function WholeNo(core)
+        if core == "" then return false end
+        if WHOLE_NO[core] or (not core:find(" ", 1, true) and NoWord(core)) then return true end
+        local first, rest = core:match("^(%S+) (.+)$")
+        return first ~= nil and NoWord(first) and (WHOLE_NO[rest] or (not rest:find(" ", 1, true) and NoWord(rest))) or false
+    end
+
+    -- A strong phrase is certain only as the whole line: before it nothing
+    -- but these (and no-words / thanks), after it only these.
+    local STRONG_LEAD = { i = true, im = true, am = true, me = true, just = true, already = true, really = true,
+        sadly = true, unfortunately = true, actually = true }
+    local STRONG_TRAIL = { already = true, you = true, u = true, anyway = true }
+    local function StrongWhole(words)
+        local padded = " " .. words .. " "
+        for _, p in ipairs(STRONG_NO) do
+            local s, e = padded:find(" " .. p .. " ", 1, true)
+            if s then
+                local ok = true
+                for w in padded:sub(1, s):gmatch("%S+") do
+                    if not (STRONG_LEAD[w] or NO_FILLER[w] or NoWord(w)) then ok = false break end
+                end
+                for w in padded:sub(e):gmatch("%S+") do
+                    if not ok then break end
+                    if not (STRONG_TRAIL[w] or NO_FILLER[w]) then ok = false end
+                end
+                if ok then return true end
+            end
+        end
+        return false
+    end
+    -- Words that leave a no open ("i have a guild but ..."): relevant.
+    local NO_OPEN = { "but", "though", "tho", "unless", "however", "if", "except", "although" }
+
+    -- Rule 3's yes: the narrow list or the label's broader one (SoundsLikeYes),
+    -- with thanks / thx / ty left out: they count for neither a yes nor a no
+    -- ("im good for now, thanks" is a no; "thank you for the invite" a yes).
+    local THANKS = { thanks = true, thank = true, thx = true, ty = true, tyvm = true, tysm = true }
+    local function AnyYes(words)
+        local kept = {}
+        for w in words:gmatch("%S+") do if not THANKS[w] then kept[#kept + 1] = w end end
+        local plain = table.concat(kept, " ")
+        if plain == "" then return false end
+        return SaysYes(plain, " " .. plain .. " ") or Guild.SoundsLikeYes(plain)
+    end
+
+    -- Could the line be a yes, for the no check (thanks / thx / ty aside)?
+    function Guild.YesForNo(text)
+        if type(text) ~= "string" then return false end
+        return AnyYes((NoWords(text):gsub("'", "")))
+    end
+
+    -- Whether an opener's last question asks if they want to join (invite,
+    -- join, interested, want): a bare "no" then answers it as a no.
+    local JOIN_WORDS = { "invite", "inv", "join", "interested", "want", "wanna" }
+    function Guild.AsksToJoin(opener)
+        if type(opener) ~= "string" then return false end
+        local low = opener:lower()
+        local last = low:match("^.*()%?")
+        if not last then return true end      -- no question: "no" is a plain no
+        local q = low:sub(1, last - 1)
+        q = q:match("[^%.!%?]*$") or q
+        local padded = " " .. q:gsub("[^%w]+", " ") .. " "
+        return Said(padded, JOIN_WORDS)
+    end
+
+    function Guild.NoLevel(text)
+        if type(text) ~= "string" or text == "" or text == HIDDEN_TEXT then return nil end
+        local low = text:lower()
+        if low:find("|h", 1, true) or low:find("censored", 1, true) or low:find("?", 1, true) then return nil end
+        local words = NoWords(text):gsub("'", "")
+        local padded = " " .. words .. " "
+        -- Any yes ("interested" after "not" is none): never a no.
+        if AnyYes(words) then return nil end
+        -- An alt offered ("no thanks, but my alt is free"): not a no to the guild.
+        if Said(padded, { "alt", "alts" }) then return nil end
+        local kept = {}
+        for w in words:gmatch("%S+") do if not NO_FILLER[w] then kept[#kept + 1] = w end end
+        if WholeNo(table.concat(kept, " ")) or StrongWhole(words) then return "no" end
+        -- A strong phrase with more after it: at most not now, and relevant
+        -- when anything in it leaves it open ("i have a guild but ...").
+        if Said(padded, STRONG_NO) then
+            if Said(padded, NO_OPEN) then return nil end
+            return "soft"
+        end
+        if Said(padded, SOFT_NO) or padded:find(" not on this char", 1, true) then
+            for w in words:gmatch("%S+") do
+                if w == "not" or w == "no" or w == "busy" or w == "later" then return "soft" end
+            end
+        end
+        return nil
+    end
+
+    -- "im good" (thanks / no-words aside, "for now" allowed): a no only as
+    -- the answer to a question about joining; after "How are you?" it is how
+    -- they are.
+    local FINE = { ["im good"] = true, ["i am good"] = true, ["im good for now"] = true, ["i am good for now"] = true,
+        ["im fine"] = true, ["i am fine"] = true, ["all good"] = true }
+    function Guild.FineNo(text)
+        if type(text) ~= "string" then return false end
+        local kept = {}
+        for w in NoWords(text):gsub("'", ""):gmatch("%S+") do
+            if not (NO_FILLER[w] or NoWord(w)) then kept[#kept + 1] = w end
+        end
+        return FINE[table.concat(kept, " ")] == true
+    end
+
+    -- Only no-words ("no", "nope", "nah", "n"; sorry / lol aside): an answer
+    -- to a question that could mean yes ("Are you in a guild?" "no").
+    function Guild.BareNo(text)
+        if type(text) ~= "string" then return false end
+        local any = false
+        for w in NoWords(text):gsub("'", ""):gmatch("%S+") do
+            if w ~= "sorry" and w ~= "lol" then
+                if not (w == "n" or NoWord(w)) then return false end
+                any = true
+            end
+        end
+        return any
+    end
+
+    local function Asks(text)
+        if text:find("?", 1, true) then return true end
+        local first = Words(text):match("^ (%w+) ")
+        for _, w in ipairs(QUESTION_FIRST) do if first == w then return true end end
+        return false
+    end
+
+    -- r.chat[i]'s kind (see above), nil for your own lines.
+    function Guild.LineKind(r, i, full)
+        local line = r and r.chat and r.chat[i]
+        if not line or line.me then return nil end
+        local text = line.text
+        if type(text) ~= "string" or text == HIDDEN_TEXT then return "hidden" end
+        -- A censored text (the game's link in place of the words): unknown,
+        -- never an auto-reply. A line with any other link is never a no (NoLevel).
+        if text:lower():find("censored", 1, true) then return "hidden" end
+        if Canned(text) then return "auto" end
+        local seen = #text >= autoSeen.sameMin and autoSeen.same[text]
+        if seen and seen.n >= 2 then return "auto" end
+        -- Marked in AddChat only when long, instant and their first line after the opener.
+        if autoSeen.fast[line] then return "auto" end
+        local no = Guild.NoLevel(text)
+        if no == "no" then return "declined" end
+        if no == "soft" then return "softno" end
+        if Guild.SoundsLikeYes(text) then return "invite" end
+        if Asks(text) then return "question" end
+        return "reply"
+    end
+
+    -- The kind of their newest line that is not an auto-reply; "auto" when every
+    -- line of theirs is one; nil without a line of theirs.
+    function Guild.LastReplyKind(r, full)
+        local chat = r and r.chat or {}
+        local any
+        for i = #chat, 1, -1 do
+            local k = Guild.LineKind(r, i, full)
+            if k and k ~= "auto" then return k end
+            any = any or k
+        end
+        return any
+    end
+
+    -- Their unread lines, newest first (indices into r.chat): the newest
+    -- r.unread lines of theirs that were counted unread when they came (this
+    -- session) or, from before a /reload, are no auto-reply. A counted line
+    -- that turned auto later still takes its place, so the walk never reaches
+    -- a line already read.
+    function Guild.UnreadLines(r, full)
+        local out, left = {}, r and tonumber(r.unread) or 0
+        local chat = r and r.chat or {}
+        for i = #chat, 1, -1 do
+            if left <= 0 then break end
+            local line = chat[i]
+            if not line.me then
+                local counted = autoSeen.counted[line]
+                if counted == nil then counted = Guild.LineKind(r, i, full) ~= "auto" end
+                if counted then out[#out + 1], left = i, left - 1 end
+            end
+        end
+        return out
+    end
+
+    -- A player the notice leaves alone: joined, declined, never offered again,
+    -- said no, or in your guild already.
+    local function NoticeSettled(full, r)
+        return r.status == "joined" or r.status == "declined" or r.status == "skipped" or r.saidNo
+            or MemberOfMine(full) and true or false
+    end
+
+    -- What the reply notice counts (setting guildNoticeKinds). Hidden counts
+    -- in every setting.
+    local NOTICE_COUNTS = {
+        asks = { invite = true, question = true, hidden = true, reply = true },   -- every reply but auto, no's and not-nows
+        all = { invite = true, question = true, hidden = true, reply = true, declined = true, softno = true },
+        invites = { invite = true, hidden = true },
+    }
+    Guild.NOTICE_COUNTS = NOTICE_COUNTS
+
+    -- The unread replies the notice counts: { invite, question, hidden, reply,
+    -- declined = players with an unread line of that kind (a player counts
+    -- under every kind they have, so no kind outranks a hidden line), total
+    -- (players with an unread line of a kind the setting counts), first (the
+    -- player with the newest counted line), newest (its time), players
+    -- ([full] = their newest counted line, the line table) }.
+    function Guild.ReplySummary()
+        local g = Guild.Data()
+        local mode = NOTICE_COUNTS[db().guildNoticeKinds] and db().guildNoticeKinds or "asks"
+        local empty = { invite = 0, question = 0, hidden = 0, reply = 0, declined = 0, softno = 0, total = 0, newest = 0, players = {} }
+        if not g then return empty end
+        return ns.Data.Memo("guild:replySummary", ns.Data.Key("guild.replies") .. "|" .. tostring(g) .. "|" .. mode, function()
+            local out = { invite = 0, question = 0, hidden = 0, reply = 0, declined = 0, softno = 0, total = 0, newest = 0, players = {} }
+            local counts = NOTICE_COUNTS[mode]
+            for full, r in pairs(g.recruits) do
+                if (r.unread or 0) > 0 and not NoticeSettled(full, r) then
+                    local chat, has, newestLine = r.chat or {}, {}, nil
+                    for _, i in ipairs(Guild.UnreadLines(r, full)) do
+                        local k = Guild.LineKind(r, i, full)
+                        if k and k ~= "auto" then
+                            has[k] = true
+                            if counts[k] and not newestLine then newestLine = chat[i] end
+                        end
+                    end
+                    for k in pairs(has) do out[k] = out[k] + 1 end
+                    if newestLine then
+                        out.total = out.total + 1
+                        out.players[full] = newestLine
+                        local t = tonumber(newestLine.t) or 0
+                        if t >= out.newest then out.newest, out.first = t, full end
+                    end
+                end
+            end
+            return out
+        end, RECRUITS_MAX_AGE)
     end
 end
 
@@ -2636,6 +3830,8 @@ function Guild.Reply(full, text)
         entry = { text = text, t = GetTime() }
         outgoing[full] = outgoing[full] or {}
         table.insert(outgoing[full], entry)
+        -- Answering means you read them.
+        Guild.MarkRead(full)
         Guild.Changed()
     end
     return ok, why
@@ -2643,18 +3839,70 @@ end
 
 -- Your whispers to this player not in the conversation yet, oldest first:
 -- { text, state = "queued" (waiting for the pace) | "sending" (sent, no echo
--- yet) | "lost" (the throttle dropped it) | "ignoring" (they ignore you) |
--- "notfound" (not online) }.
+-- yet) | "unconfirmed" (no echo within Outbox.ECHO_WAIT: it may not have
+-- reached them) | "lost" (the throttle dropped it) | "ignoring" (they ignore
+-- you) | "notfound" (not online), t (GetTime sent) }.
 function Guild.Outgoing(full)
     local out = {}
     if type(full) ~= "string" then return out end
+    local now = GetTime()
     for _, e in ipairs(outgoing[full] or {}) do
-        out[#out + 1] = { text = e.text, state = e.lost and (e.why or "lost") or "sending" }
+        local state = e.lost and (e.why or "lost") or (now - e.t >= (Outbox.ECHO_WAIT or 30) and "unconfirmed") or "sending"
+        out[#out + 1] = { text = e.text, state = state, t = e.t }
     end
     for _, text in ipairs(Outbox.QueuedFor(Target(full))) do
         out[#out + 1] = { text = text, state = "queued" }
     end
     return out
+end
+
+-- Did your whisper reach the game? The echo (CHAT_MSG_WHISPER_INFORM) is
+-- the only proof: "sent", at (time of the echo, or of the line when the
+-- echo made it) | "sending", sent (within Outbox.ECHO_WAIT, no echo yet) |
+-- "unconfirmed", sent (no echo: never shown as sent) | nil (no whisper, or
+-- sent before delivery was tracked: nothing known either way).
+-- sent: when it went out (nil when not known).
+-- Outbox.ECHO_WAIT is read with a fallback: an Outbox.lua from before it
+-- (a /reload in the middle of an update) has none.
+function Guild.DeliveryTracked(t)
+    local g = Guild.Data()
+    local since = g and tonumber(g.sentSince)
+    return type(t) == "number" and since ~= nil and t >= since
+end
+
+function Guild.LineDelivery(r, line)
+    if type(r) ~= "table" or type(line) ~= "table" or not line.me then return nil end
+    if line.ok then return "sent", line.t end
+    -- The opener's line is kept when it went out; its echo marks the record
+    -- (an echo from before this line went out belongs to an earlier opener).
+    if r.whisper ~= nil and line.text == r.whisper then
+        local ok = tonumber(r.sentOk)
+        if ok and ok >= (tonumber(line.t) or 0) then return "sent", ok end
+    end
+    if not Guild.DeliveryTracked(line.t) then return nil end
+    if time() - line.t < (Outbox.ECHO_WAIT or 30) then return "sending", line.t end
+    return "unconfirmed", line.t
+end
+
+-- The opener's delivery (see LineDelivery).
+function Guild.Delivery(r)
+    if type(r) ~= "table" or r.whisper == nil then return nil end
+    local chat = r.chat or {}
+    for i = #chat, 1, -1 do
+        local line = chat[i]
+        if type(line) == "table" and line.me and line.text == r.whisper then return Guild.LineDelivery(r, line) end
+    end
+    local sent, ok = tonumber(r.echoT), tonumber(r.sentOk)
+    if ok and ok >= (sent or 0) then return "sent", ok end
+    if not Guild.DeliveryTracked(sent) then return nil end
+    if time() - sent < (Outbox.ECHO_WAIT or 30) then return "sending", sent end
+    return "unconfirmed", sent
+end
+
+-- A whisper with a hidden sender came at or after `t` (time()), this session.
+function Guild.HiddenSenderSince(t)
+    local at = Cold.hiddenSenderAt
+    return at ~= nil and type(t) == "number" and at >= t
 end
 
 -- Called only from a click: one party invite to one player.
@@ -2715,7 +3963,7 @@ function Guild.LookUp(full, localOnly)
     if not send then return nil, "noapi" end
     if whoPending and GetTime() - whoPending.t <= WHO_WAIT then return nil, "pending" end
     if Guild.WhoWait() > 0 then return nil, "wait" end
-    if not pcall(send, 'n-"' .. Target(full) .. '"') then return nil, "failed" end
+    if not Guild.QuietWho(send, 'n-"' .. Target(full) .. '"') then return nil, "failed" end
     lastWho = GetTime()
     whoPending = { t = GetTime(), look = true, full = full }
     return "who"
@@ -2804,7 +4052,7 @@ end
 -- A secret name or text is shown.
 local function FilterWhisper(_, event, text, name)
     if not db().guildHideChat then return false end
-    local r = InvitedRecruit(name)
+    local r = InvitedRecruit(name, true)
     text = S.Value(text)
     if not r or type(text) ~= "string" then return false end
     if event == "CHAT_MSG_WHISPER_INFORM" then return text == r.whisper end
@@ -2885,65 +4133,176 @@ end
 -- incomplete, so a half-loaded roster never logs members as gone. The second
 -- return is whether anything the window shows changed (big guilds send
 -- roster updates every few seconds; redrawing on each one lags).
-function Guild.ReadRoster()
-    local g = Guild.Data()
+-- The read, as columns reused from read to read (filled before any use, never
+-- kept): a table per member every 2 s was most of a big guild's roster garbage.
+local rows = { n = 0 }
+for _, k in ipairs({ "full", "rankName", "rank", "level", "zone", "note", "online", "offline", "classFile" }) do rows[k] = {} end
+
+-- In the background (the tick's "guild:roster" job, out of combat) it pauses
+-- every Calls.ROSTER_STEP members (Data.Step): a big guild's whole read was
+-- several ms in one frame, at every roster update. It goes in three parts:
+-- 1. It copies the roster. A roster update meanwhile ends it with nil (read
+--    again), so a read never mixes two rosters; so does a copy that spanned
+--    frames and then finds a name twice or a different count (the roster
+--    sorted again under it). Last online is asked only of a member offline
+--    now who was online, new, missing or without one at the last read: the
+--    game gives it in whole hours, and the time kept from then still holds.
+-- 2. It compares the copy with the record, in steps, and writes nothing.
+-- 3. It writes the rows that differ and the members gone in one go, in one
+--    frame, so nothing ever sees a record half written.
+-- Called directly, or with whole (updates kept restarting it), the copy is
+-- taken in one go.
+Calls.ROSTER_STEP, Calls.ROSTER_RESTARTS, Calls.rosterGen = 24, 3, 0
+-- Its share of a frame (ms): it starts in the first frames after a login,
+-- beside the login's own work there, so it keeps well under Data's 2 ms.
+Calls.ROSTER_MS = 0.5
+-- Its helpers in a block of their own (this file has no top-level local left).
+do
+local ReadRosterSteps
+function Guild.ReadRoster(whole)
+    local memo = Guild.readMemo
+    local owner = coroutine.running() or memo
+    memo.owner, memo.realm, memo.split = owner, nil, nil
+    -- A direct call is guarded so an error leaves no memo behind; a read in a
+    -- job is not (it pauses, and Lua 5.1 cannot pause inside pcall): the job's
+    -- next read sets the memo afresh.
+    local done, ok, changed = true, nil, nil
+    if owner == memo then
+        done, ok, changed = pcall(ReadRosterSteps, whole)
+    else
+        ok, changed = ReadRosterSteps(whole)
+    end
+    if memo.owner == owner then memo.owner, memo.realm, memo.split = nil, nil, nil end
+    if not done then error(ok, 0) end
+    return ok, changed
+end
+
+-- One row written to its member (part 3); returns whether anything the
+-- window shows changed.
+local function WriteRow(g, R, i, m, now, first, ranksStable)
+    local full = R.full[i]
+    local rowRank, rowRankName, rowLevel, rowZone, rowNote, rowOnline, rowOffline, rowClass =
+        R.rank[i], R.rankName[i], R.level[i], R.zone[i], R.note[i], R.online[i], R.offline[i], R.classFile[i]
+    local changed = false
+    if not m then
+        m = { since = now, before = first or nil }
+        g.members[full] = m
+        changed = true
+        if not first then
+            Log(g, "join", full, nil, rowRankName)
+            local r = Recruit(full)
+            if r and r.status ~= "joined" then r.status, r.t = "joined", now end
+        end
+    else
+        if m.missing then m.missing, changed = nil, true end
+        local level = type(rowLevel) == "number" and rowLevel > 0 and rowLevel or m.level
+        if m.rank ~= rowRank or m.level ~= level or m.zone ~= (rowZone or m.zone) or m.note ~= rowNote
+            or m.online ~= rowOnline or m.rankName ~= (rowRankName or m.rankName) then
+            changed = true
+        end
+        if ranksStable and type(m.rank) == "number" and m.rank ~= rowRank then
+            local kind = rowRank < m.rank and "promote" or "demote"
+            local h = Hint(full, { promote = true, demote = true })
+            Log(g, kind, full, m.rankName, rowRankName, h and h.by)
+            m.rankSince = now
+        end
+    end
+    m.rank, m.rankName, m.classFile = rowRank, rowRankName or m.rankName, rowClass or m.classFile
+    m.level = type(rowLevel) == "number" and rowLevel > 0 and rowLevel or m.level
+    m.zone, m.note, m.online = rowZone or m.zone, rowNote, rowOnline
+    if rowOnline then
+        m.lastOnline = now
+    elseif rowOffline then
+        m.lastOnline = now - rowOffline
+        Guild.rosterAsked[full] = true
+    end
+    return changed
+end
+
+-- True when WriteRow would leave m as it is (and return false).
+local function RowSame(R, i, m)
+    if not m or m.missing or R.online[i] or R.offline[i] then return false end
+    local rowLevel, rowRankName, rowClass = R.level[i], R.rankName[i], R.classFile[i]
+    local level = type(rowLevel) == "number" and rowLevel > 0 and rowLevel or m.level
+    return m.rank == R.rank[i] and m.level == level and m.zone == (R.zone[i] or m.zone) and m.note == R.note[i]
+        and m.online == false and m.rankName == (rowRankName or m.rankName) and m.classFile == (rowClass or m.classFile)
+end
+
+ReadRosterSteps = function(whole)
+    local g = Guild.Data(not whole)
     if not g then return false end
+    -- Saved names still being repaired (Guild.RepairLater): read again after.
+    if Guild.realmRepair then return nil end
     local total = S.Call(GetNumGuildMembers)
     if type(total) ~= "number" or total <= 0 then return false end
-    local rows = {}
+    local gen = Calls.rosterGen
+    local Step, STEP = ns.Data.Step, Calls.ROSTER_STEP
+    local Value = S.Value
+    local R = rows
+    local members = g.members
+    local seen, spanned, dup = {}, false, false
+    -- 1. The copy.
     for i = 1, total do
-        local name, rankName, rankIndex, level, _, zone, note, _, online, _, classFile = S.CallMulti(11, GetGuildRosterInfo, i)
+        if not whole and i % STEP == 0 then
+            if Step() then spanned = true end
+            if Calls.rosterGen ~= gen then return nil end
+        end
+        -- One protected call into locals; only the fields read go through the secret check.
+        local ok, name, rankName, rankIndex, level, _, zone, note, _, online, _, classFile = pcall(GetGuildRosterInfo, i)
+        if not ok then return false end
+        name, rankIndex = Value(name), Value(rankIndex)
         if type(name) ~= "string" or name == "" or type(rankIndex) ~= "number" then return false end
+        online = Value(online)
+        local full = FromFull(name)
+        if seen[full] then
+            if spanned then return nil end
+            dup = true
+        end
+        seen[full] = true
         local offline
-        if not online then offline = OfflineSeconds(S.CallMulti(4, GetGuildRosterLastOnline, i)) end
-        rows[i] = { full = FromFull(name), rankName = rankName, rank = rankIndex, level = level, zone = zone,
-            note = note, online = online and true or false, offline = offline, classFile = classFile }
+        if not online then
+            local m = members[full]
+            if not m or m.online ~= false or m.missing or not m.lastOnline or not Guild.rosterAsked[full] then
+                offline = OfflineSeconds(S.CallMulti(4, GetGuildRosterLastOnline, i))
+            end
+        end
+        R.full[i], R.rankName[i], R.rank[i], R.level[i] = full, Value(rankName), rankIndex, Value(level)
+        R.zone[i], R.note[i], R.online[i], R.offline[i] = Value(zone), Value(note), online and true or false, offline
+        R.classFile[i] = Value(classFile)
     end
+    -- Past this read's end: nothing kept from a bigger roster before.
+    for i = total + 1, R.n do
+        R.full[i], R.rankName[i], R.rank[i], R.level[i], R.zone[i], R.note[i], R.online[i], R.offline[i], R.classFile[i] =
+            nil, nil, nil, nil, nil, nil, nil, nil, nil
+    end
+    R.n = total
+    if spanned and S.Call(GetNumGuildMembers) ~= total then return nil end
 
+    -- 2. The comparison: the rows to write (every row when a name came twice:
+    -- written in order, the last one wins), and the rank names; nothing written.
+    local write, nw, ranks = {}, 0, {}
+    for i = 1, total do
+        if i % STEP == 0 then Step() end
+        if dup or not RowSame(R, i, members[R.full[i]]) then nw = nw + 1 write[nw] = i end
+        local rowRankName = R.rankName[i]
+        if type(rowRankName) == "string" then ranks[R.rank[i]] = rowRankName end
+    end
+    -- The record swapped under the pauses (another guild, a reset): read again.
+    if Guild.Data() ~= g or g.members ~= members then return nil end
+
+    -- 3. The commit, in one go.
     local now = time()
     local numRanks = GuildControlGetNumRanks and S.Call(GuildControlGetNumRanks) or nil
     local ranksStable = g.numRanks == nil or numRanks == nil or numRanks == g.numRanks
     g.numRanks = numRanks or g.numRanks
     local first = g.baseline == nil
-    local seen, changed = {}, first or #rows ~= (g.count or 0)
-    for _, row in ipairs(rows) do
-        local full = row.full
-        seen[full] = true
-        local m = g.members[full]
-        if not m then
-            m = { since = now, before = first or nil }
-            g.members[full] = m
-            changed = true
-            if not first then
-                Log(g, "join", full, nil, row.rankName)
-                local r = Recruit(full)
-                if r and r.status ~= "joined" then r.status, r.t = "joined", now end
-            end
-        else
-            if m.missing then m.missing, changed = nil, true end
-            local level = type(row.level) == "number" and row.level > 0 and row.level or m.level
-            if m.rank ~= row.rank or m.level ~= level or m.zone ~= (row.zone or m.zone) or m.note ~= row.note
-                or m.online ~= row.online or m.rankName ~= (row.rankName or m.rankName) then
-                changed = true
-            end
-            if ranksStable and type(m.rank) == "number" and m.rank ~= row.rank then
-                local kind = row.rank < m.rank and "promote" or "demote"
-                local h = Hint(full, { promote = true, demote = true })
-                Log(g, kind, full, m.rankName, row.rankName, h and h.by)
-                m.rankSince = now
-            end
-        end
-        m.rank, m.rankName, m.classFile = row.rank, row.rankName or m.rankName, row.classFile or m.classFile
-        m.level = type(row.level) == "number" and row.level > 0 and row.level or m.level
-        m.zone, m.note, m.online = row.zone or m.zone, row.note, row.online
-        if row.online then
-            m.lastOnline = now
-        elseif row.offline then
-            m.lastOnline = now - row.offline
-        end
-        if type(row.rankName) == "string" then g.ranks[row.rank] = row.rankName end
+    local changed = first or total ~= (g.count or 0)
+    for k = 1, nw do
+        local i = write[k]
+        if WriteRow(g, R, i, members[R.full[i]], now, first, ranksStable) then changed = true end
     end
-    for full, m in pairs(g.members) do
+    for rank, name in pairs(ranks) do g.ranks[rank] = name end
+    for full, m in pairs(members) do
         if not seen[full] then
             changed = true
             if not m.missing then
@@ -2951,13 +4310,14 @@ function Guild.ReadRoster()
             elseif now - m.missing >= LEAVE_CONFIRM then
                 local h = Hint(full, { kick = true, leave = true })
                 Log(g, h and h.kind == "kick" and "kick" or "leave", full, m.rankName, nil, h and h.by)
-                g.members[full] = nil
+                members[full] = nil
             end
         end
     end
     g.baseline = g.baseline or now
     g.lastRead, g.count = now, total
     return true, changed
+end
 end
 
 -- Days since a member was online: 0 when online now, nil when unknown.
@@ -3028,6 +4388,28 @@ local function Tolerance(age)
     return 86400 + age * 0.1
 end
 
+-- Entries already kept, by kind and names (Guild.EventKey), to tell whether
+-- one more is the same entry seen again: a time within the tolerance of one
+-- of them. ReadEventLog merges each read of the game's log with it, and
+-- Guild.RepairGuild the two copies of a guild kept under two keys.
+function Guild.EventKey(k, a, b) return k .. "\1" .. (a or "") .. "\1" .. (b or "") end
+
+function Guild.EventIndex(now)
+    local times, ix = {}, {}
+    function ix.Add(key, t)
+        local list = times[key]
+        if not list then list = {} times[key] = list end
+        list[#list + 1] = t
+    end
+    function ix.Has(key, t)
+        for _, t2 in ipairs(times[key] or {}) do
+            if math.abs(t2 - t) <= Tolerance(math.max(0, now - math.min(t2, t))) then return true end
+        end
+        return false
+    end
+    return ix
+end
+
 -- Each entry of g.events is one string, "t|k|a|b|rank" (Store.PackList):
 -- a busy guild's log holds thousands, and a table per entry cost four
 -- times the memory. Read through Guild.Event / Guild.Events (tables from
@@ -3082,7 +4464,7 @@ function Guild.DropOldEvents(cutoff, apply, keep)
             if keep then
                 for i = 1, old do
                     local s = list[i]
-                    keep(gkey, type(s) == "string" and s or Guild.PackEvent(s))
+                    keep(gkey, type(s) == "string" and s or Guild.PackEvent(s) or s)
                 end
             end
             local j = 0
@@ -3115,17 +4497,10 @@ function Guild.ReadEventLog()
     -- The entries a new one is compared with (the last 400), decoded once and
     -- grouped by kind and names: the game answers every window open with its
     -- whole log, and a scan of all 400 per game entry cost ~30 ms a read.
-    local recent = {}
-    local function Same(k, a, b) return k .. "\1" .. a .. "\1" .. (b or "") end
-    local function Remember(e)
-        local key = Same(e.k, e.a or "", e.b)
-        local list = recent[key]
-        if not list then list = {} recent[key] = list end
-        list[#list + 1] = e.t
-    end
+    local recent, Key = Guild.EventIndex(now), Guild.EventKey
     for j = math.max(1, #g.events - 400), #g.events do
         local e = Guild.Event(g.events[j])
-        if type(e) == "table" and type(e.k) == "string" and type(e.t) == "number" then Remember(e) end
+        if type(e) == "table" and type(e.k) == "string" and type(e.t) == "number" then recent.Add(Key(e.k, e.a, e.b), e.t) end
     end
     local first = #g.events + 1
     for i = 1, n do
@@ -3133,13 +4508,9 @@ function Guild.ReadEventLog()
         if type(k) == "string" and type(p1) == "string" and p1 ~= "" then
             local t = now - (OfflineSeconds(y, mo, d, h) or 0)
             local a, b = FullName(p1), (type(p2) == "string" and p2 ~= "") and FullName(p2) or nil
-            local dup = false
-            for _, t2 in ipairs(recent[Same(k, a, b)] or {}) do
-                if math.abs(t2 - t) <= Tolerance(math.max(0, now - math.min(t2, t))) then dup = true break end
-            end
-            if not dup then
+            if not recent.Has(Key(k, a, b), t) then
                 local e = { t = t, k = k, a = a, b = b, rank = type(rank) == "string" and rank or nil }
-                Remember(e)
+                recent.Add(Key(k, a, b), t)
                 g.events[#g.events + 1] = Guild.PackEvent(e)
                 added = added + 1
             end
@@ -3545,6 +4916,37 @@ local function RefusedText(full, refusal)
     return "the game blocked the rank change of " .. Guild.Short(full) .. " (it takes it only from a click)."
 end
 
+-- A rank change the game took but the roster does not show yet. Until it
+-- does, the saved rank is stale: a second click (a double-click on a list
+-- row) would promote from the old rank again, one rank too far. So the member
+-- waits until a roster read shows a new rank, or RANK_WAIT seconds pass with
+-- none (the game did not do it after all). Session only; nothing is queued.
+-- (A do block: Guild.lua's main chunk is at Lua's 200-locals limit.)
+do
+    local RANK_WAIT = 30
+    local rankWait = {}   -- [full] = { from = rank at the click, at = GetTime() }
+
+    -- True while a rank change of this member waits for the roster.
+    function Guild.RankPending(full)
+        local w = rankWait[full]
+        if not w then return false end
+        local g = Guild.Data()
+        local m = g and g.members[full]
+        if not m or m.rank ~= w.from or GetTime() - w.at >= RANK_WAIT then
+            rankWait[full] = nil
+            return false
+        end
+        return true
+    end
+
+    -- After the game took a rank call for this member.
+    function Guild.RankSent(full)
+        local g = Guild.Data()
+        local m = g and g.members[full]
+        rankWait[full] = { from = m and m.rank, at = GetTime() }
+    end
+end
+
 -- Called only from a click: one member, up one rank.
 function Guild.Promote(full)
     local g = Guild.Data()
@@ -3552,6 +4954,10 @@ function Guild.Promote(full)
     if not m then return false end
     if not Guild.Can("promote") then
         ns.Print("your guild rank cannot promote members.")
+        return false
+    end
+    if Guild.RankPending(full) then
+        ns.Print(Guild.Short(full) .. "'s last rank change is not in the guild roster yet: nothing sent. Click again once it shows.")
         return false
     end
     local _, _, myRank = Guild.Mine()
@@ -3571,6 +4977,7 @@ function Guild.Promote(full)
         return false
     end
     -- The roster update that follows logs the change.
+    Guild.RankSent(full)
     Guild.RequestRoster()
     return true
 end
@@ -3626,6 +5033,7 @@ function Guild.RankChoices(full)
             elseif m.missing then c.why = "missing from the last roster read"
             elseif m.rank <= myRank then c.why = "their rank is not below yours"
             elseif rank <= myRank then c.why = rank == 0 and "the guild master's rank" or "not below your rank"
+            elseif Guild.RankPending(full) then c.why = "the last rank change is not in the roster yet"
             elseif rank < m.rank and not Guild.Can("promote") then c.why = "your rank cannot promote"
             elseif rank > m.rank and not Guild.Can("demote") then c.why = "your rank cannot demote"
             elseif math.abs(rank - m.rank) > 1 and not Fn(nil, nil, "SetGuildMemberRank") then
@@ -3679,6 +5087,7 @@ function Guild.SetRank(full, target)
         ns.Print(refusal and RefusedText(full, refusal) or ("the game did not accept moving " .. Guild.Short(full) .. " to " .. c.name .. "."))
         return false
     end
+    Guild.RankSent(full)
     Guild.RequestRoster()
     return true
 end
@@ -3735,6 +5144,26 @@ function Guild.HandsFreePresses() return presses end
 local SOURCE_NAME = { mouse = "world clicks", key = "your move keys", bind = "the recruit key binding" }
 local function SourceName(source) return SOURCE_NAME[source] or tostring(source) end
 Guild.SourceName = SourceName
+
+-- While the game gives no realm, nothing is recruited: the names would be
+-- wrong (0.35.1 whispered "Shiney Zapdos-", which reaches nobody) and there is
+-- no guild record to keep them in (Guild.Key). One message for the whole
+-- wait, however many presses; it is said again only after the realm came
+-- and went. Returns why (nil: the realm is known).
+Guild.REALM_WAIT = "Recruiting is waiting for the game to give your realm; names would be wrong without it. "
+    .. "Nothing was sent. The recruit key, Next whisper and Hands Free work again as soon as it does."
+function Guild.RealmWait()
+    local r = MyRealm()
+    if r ~= "" then
+        Guild.realmSeen, Guild.realmTold = r, nil
+        return nil
+    end
+    if not Guild.realmTold then
+        Guild.realmTold = true
+        ns.Print(Guild.REALM_WAIT)
+    end
+    return Guild.REALM_WAIT
+end
 
 -- Why a step does nothing right now (nil: it may act). Hands Free's inputs
 -- need its toggle; the key binding ("bind") is always on. The invite
@@ -3807,6 +5236,8 @@ local function Allowed(source, kind) return not leftAlone[source .. ":" .. kind]
 local function Step(source)
     local blocked = Guild.StepBlocked(source)
     if blocked then return nil, blocked end
+    local wait = Guild.RealmWait()
+    if wait then return nil, wait end
     local now = GetTime()
     -- Hands Free's own inputs come fast (every click, every step you walk):
     -- one step a second at most, counted from the last step that did
@@ -3934,8 +5365,6 @@ local function WatchedStep(source)
     return nil, (what == "who" and "/who" or (what .. " " .. Guild.Short(x))) .. " blocked by the game (" .. tostring(blockedBy) .. ")"
 end
 
-function Guild.HandsFreeStep(source) return WatchedStep(source or "mouse") end
-
 -- On the tick: did the last hands-free /who get its answer? None within
 -- WHO_ANSWER = the game dropped it. The button's wait is given back at once
 -- (your own /who click must never wait on a search that did not happen).
@@ -3987,7 +5416,8 @@ do
         local what, x = WatchedStep(source)
         Trace(source == "bind" and "binding" or source, source, Result(what, x))
         if not what then Guild.Changed() end
-        Feedback(tostring(Result(what, x)))
+        -- Waiting for the realm: its one message was said; no line per press.
+        if x ~= Guild.REALM_WAIT then Feedback(tostring(Result(what, x))) end
         return what, x
     end
 
@@ -3995,7 +5425,28 @@ do
     stepButton:SetSize(1, 1)
     stepButton:SetAlpha(0)
     stepButton:EnableMouse(false)
-    stepButton:SetScript("OnClick", function() Guild.RecruitStep("bind") end)
+    -- A click binding sends the key's down and up: one step, on the up only
+    -- (a held key never steps again).
+    if stepButton.RegisterForClicks then pcall(stepButton.RegisterForClicks, stepButton, "LeftButtonUp") end
+    stepButton:SetScript("OnClick", function(_, _, down)
+        if down == true then return end
+        Guild.RecruitStep("bind")
+    end)
+    -- The game's Key Bindings entry (Bindings.xml, runOnUp) asks this on the
+    -- key's down and up: true only for the down of a fresh press. A held key
+    -- never steps again, even if the game repeats its down: the hold ends
+    -- with the up, or HOLD seconds after the last down (an up that was lost).
+    local HOLD = 0.5
+    function stepButton:KeyDown(keystate)
+        local now = GetTime()
+        if keystate == "up" then
+            self.heldAt = nil
+            return false
+        end
+        local held = self.heldAt
+        self.heldAt = now
+        return not (held and now - held < HOLD)
+    end
     _G["BINDING_HEADER_" .. ns.SLASH_KEY] = ns.NAME
     _G["BINDING_NAME_" .. ns.BINDING_STEP] = "Next recruit step (" .. (Guild.WhisperFirst and "whisper or /who" or "invite, /who or whisper") .. ")"
 end
@@ -4227,11 +5678,27 @@ local function Tick()
         if #list == 0 then outgoing[full] = nil end
     end
     if due then Guild.Changed() end
-    if rosterDirty and now - lastRosterRead >= ROSTER_READ_GAP then
+    -- The read runs in the background in steps (a big roster is several ms),
+    -- out of combat (Data's jobs wait for it to end). Updates that keep
+    -- restarting it: after Calls.ROSTER_RESTARTS in a row it copies the
+    -- roster in one go.
+    if rosterDirty and now - lastRosterRead >= ROSTER_READ_GAP and not ns.InCombat()
+        and not ns.Data.Pending("guild:roster") and not Guild.realmRepair then
         rosterDirty = false
         lastRosterRead = now
-        local ok, changed = Guild.ReadRoster()
-        if ok and changed then ns.Data.Changed("guild") end
+        local whole = (Calls.rosterRestarts or 0) >= Calls.ROSTER_RESTARTS
+        -- Not in a guild: nothing to read, and no job queued beside the login's own.
+        if Guild.Key() then ns.Data.Background("guild:roster", function()
+            local ok, changed = Guild.ReadRoster(whole)
+            if ok == nil then
+                -- The roster changed under it: read again.
+                rosterDirty = true
+                Calls.rosterRestarts = (Calls.rosterRestarts or 0) + 1
+            else
+                Calls.rosterRestarts = nil
+                if ok and changed then ns.Data.Changed("guild") end
+            end
+        end, nil, { early = true, budget = Calls.ROSTER_MS }) end
     end
 end
 
@@ -4243,11 +5710,11 @@ local function OnEvent(event, ...)
         return
     end
     if event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
-        rosterDirty = true
+        rosterDirty, Calls.rosterGen = true, Calls.rosterGen + 1
     elseif event == "PLAYER_ENTERING_WORLD" then
         local isLogin, isReload = ...
         if isLogin or isReload then Guild.RequestRoster() end
-        rosterDirty = true
+        rosterDirty, Calls.rosterGen = true, Calls.rosterGen + 1
     elseif event == "WHO_LIST_UPDATE" then
         ReadWho()
     elseif event == "CHAT_MSG_SYSTEM" then
@@ -4305,13 +5772,30 @@ local function Slash(command, rest)
         if not name then
             ns.Print("target a player or give a name: " .. ns.Cmd.Text("guild") .. " invite <name>")
         else
-            Guild.Invite(FullName(name), info)
+            local full = FullName(name)
+            local r = Guild.Recruit(full)
+            local UI = ns.GuildUI
+            if Guild.WhisperFirst and r and UI and UI.NeedsCommand(r) and Guild.Mine() and Guild.Can("invite")
+                and time() - (tonumber(r.t) or 0) < (db().guildReinviteDays or 7) * 86400 then
+                -- Already asked: the row's own action decides. Only once your
+                -- message went out is what is left the /ginvite you type (with
+                -- their conversation); otherwise nothing is sent from here.
+                local a = UI.InvitedAction and UI.InvitedAction(full)
+                if a and a.kind == "copy" and not r.unsent then
+                    a.run()
+                else
+                    ns.Print(Guild.Short(full) .. ": your message has not gone out yet, so there is no /ginvite to type. "
+                        .. "Recruit > Invited has its Send message button.")
+                end
+            else
+                Guild.Invite(full, info)
+            end
         end
     elseif arg == "pace" then
         if more:lower() == "reset" then Outbox.ResetBurst() end
         Outbox.Status()
     elseif arg == "check" then
-        PrintCheck()
+        Guild.ShowCheck()
     elseif arg == "roster" then
         Guild.RequestRoster()
         if ns.GuildUI then ns.GuildUI.Show("roster") end
@@ -4340,6 +5824,8 @@ ns.RegisterModule("Guild", {
         guildColorGuilded = true,
         guildMiniShown = false,
         guildReplyNotice = true,
+        guildNoticeKinds = "asks",     -- what the reply notice counts (Guild.NOTICE_COUNTS)
+        guildAutoNo = true,            -- a clear no in a whisper marks the player declined (auto); one click puts back
         guildReinviteDays = 7,
         guildInactiveDays = 30,
         -- Rank APIs the game forbade to addons on this build: { build, promote, demote, setRank }.

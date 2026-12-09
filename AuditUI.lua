@@ -13,6 +13,7 @@ ns.AuditUI = UI
 local PAD = 12
 local frame
 local views = {}
+UI.views = views            -- the tests read the lists
 -- scope: guild / flagged / everyone; detail: ledger / history.
 local state = { scope = "guild", detail = "ledger", noStats = true, showReviewed = false, membersOnly = false }
 
@@ -423,7 +424,7 @@ local function BuildHistory(parent)
                 cols = { col(Audit.V(s, "acquired"), d("acquired")), col(Audit.V(s, "peak"), d("peak")),
                     col(ob, (not reset and oa and ob) and (ob - oa) or nil) },
                 tooltip = function(owner)
-                    local lines = { date("%Y-%m-%d %H:%M", s.t), (SOURCE[s.src] or "?") .. Muted(", client " .. tostring(s.build)) }
+                    local lines = { date("%Y-%m-%d %H:%M", s.t), (SOURCE[s.src] or "?") .. Muted(", client " .. (ns.GuildSync and ns.GuildSync.Plain(s.build, 40) or tostring(s.build))) }
                     if s.seen then lines[#lines + 1] = Muted("Unchanged up to " .. ShortDate(s.seen)) end
                     for _, key in ipairs(Audit.SOURCE_KEYS) do
                         local dd = d(key)
@@ -463,7 +464,7 @@ local function BuildDetail(parent)
         self.switch:Select(state.detail)
         local full = Audit.selected
         local c = full and Audit.Record(full)
-        local snap = Audit.Latest(c)
+        local snap = c and (Audit.Current(c) or Audit.Latest(c))
         self.ledger:SetShown(snap ~= nil and state.detail == "ledger")
         self.history:SetShown(c ~= nil and state.detail == "history")
         self.empty:SetShown(snap == nil)
@@ -633,8 +634,16 @@ Data.Window(UI, { "audit", "audit.request", "guild" })
 ---------------------------------------------------------------------------
 -- Settings tab
 ---------------------------------------------------------------------------
+-- Classic Era has no statistics: the section keeps its place (routes and
+-- search still land) and says so, without settings that would do nothing.
+local function Unsupported() return not (ns.Audit and ns.Audit.Supported and ns.Audit.Supported()) end
+
 local function ReadingGroup(parent, y)
     local W = ns.Options.Widgets
+    if Unsupported() then
+        return W.Paragraph(parent, y, "This game client has no statistics to read, so Audit and its settings work only on WoW Forever.",
+            "GameFontHighlightSmall")
+    end
     y = W.Paragraph(parent, y, "Keeps the game's statistics for you, players you inspect and guild members who share theirs: "
         .. "gold acquired, most gold owned, gold by source, auctions, quests, kills, professions. Flags records whose counters do "
         .. "not add up the way played gold does. A flag is a reason to look, not proof. Type |cffffffff" .. ns.Cmd.Text("audit") .. "|r for the window.",
@@ -646,6 +655,7 @@ end
 
 local function FlagsGroup(parent, y)
     local W = ns.Options.Widgets
+    if Unsupported() then return W.Paragraph(parent, y, "Not used on this client.", "GameFontHighlightSmall") end
     y = W.Fine(parent, y)
     y = W.Slider(parent, y, "auditGapGold", "Peak above recorded income", 5, 500, 5, "%d gold",
         "Most gold ever owned above total gold acquired: gold reached them the counters did not count.")

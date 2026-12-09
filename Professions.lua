@@ -292,15 +292,9 @@ function Prof.PriceText(id)
     return "no price"
 end
 
+-- The shared formatter (Core.lua): text in windows, coins in tooltips.
 function Prof.Money(copper)
-    copper = math.floor((copper or 0) + 0.5)
-    if copper <= 0 then return "0c" end
-    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
-    local parts = {}
-    if g > 0 then parts[#parts + 1] = g .. "g" end
-    if s > 0 then parts[#parts + 1] = s .. "s" end
-    if c > 0 and g == 0 then parts[#parts + 1] = c .. "c" end
-    return table.concat(parts, " ")
+    return ns.Money(copper or 0)
 end
 
 -- What one unit of a product brings when you sell it: the Auction House

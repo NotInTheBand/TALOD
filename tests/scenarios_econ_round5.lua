@@ -581,3 +581,26 @@ scenarios.econ_r5_old_ladder_cost = function()
     cost, info = P.BuyCost(WOOL, 20)
     check(cost == 200 and info.stale, "old ladder: marked: " .. tostring(cost) .. " " .. tostring(info.src) .. " " .. tostring(info.age))
 end
+
+-- Auditor (saved-data-8 leftover): a browse-only price (not checked per unit)
+-- keeps that mark when the cleanup moves the entry to the archive, so it
+-- never comes back as an exact look.
+scenarios.econ_r5_archived_browse_mark = function()
+    local ns = setup()
+    local Pr = ns.Prices
+    Pr.Record(LINEN, 90, 20, noon(ns, 400), 2, "Linen Cloth", true)
+    check(Pr.Entry(LINEN).b, "a browse-only look")
+    local kept = {}
+    ns.Cleanup.rules.priceUnseen.run(time() - 180 * 86400, true, function(k, v) kept[k] = v end)
+    local key = Pr.RealmKey() .. "/" .. LINEN
+    check(kept[key] and Pr.Entry(LINEN) == nil, "archived")
+    ns.Archive = ns.Archive or {}
+    local A = ns.Archive
+    local loaded, lookup = A.Loaded, A.Lookup
+    A.Loaded = function() return true end
+    A.Lookup = function(rule, k) if rule == "priceUnseen" and k == key then return { kept[key] } end return {} end
+    local looks = Pr.History(LINEN, "looks")
+    A.Loaded, A.Lookup = loaded, lookup
+    local last = looks[#looks]
+    check(last and last.p == 90 and last.b, "comes back browse-only: " .. tostring(last and last.b))
+end

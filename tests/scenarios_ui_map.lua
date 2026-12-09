@@ -99,7 +99,7 @@ scenarios.ui_map_routes = function()
             check(page.module ~= nil or page.key == "home", mp.key .. ": module named")
         end
     end
-    check(i == #Nav.PAGES and i == 13, "13 pages")
+    check(i == #Nav.PAGES and i == 14, "14 pages")
     for _, page in ipairs(Nav.PAGES) do
         check(ns.Style.GLYPHS and page.glyph, page.key .. ": glyph")
         local known = false
@@ -109,7 +109,7 @@ scenarios.ui_map_routes = function()
     -- Modules per the build contract.
     local MODULES = { enemies = "EnemiesUI", fishing = "FishingUI", groups = "GroupsUI", gear = "GearUI",
         prof = "ProfessionsUI", gold = "EconomyUI", ah = "MarketUI", recruit = "RecruitUI", members = "MembersUI",
-        audit = "AuditUI", settings = "Options", about = "AboutUI" }
+        audit = "AuditUI", settings = "Options", about = "AboutUI", loot = "LootUI" }
     for key, m in pairs(MODULES) do check(Nav.Page(key).module == m, key .. " module " .. m) end
 
     -- Sections: the 13 of the Settings page.
@@ -146,6 +146,10 @@ scenarios.ui_map_go = function()
     local Nav = ns.Nav
     MOCK.prints = {}
     for _, page in ipairs(Nav.PAGES) do
+      -- A page whose module is a new file (Loot until a restart) opens nothing and is left out.
+      if page.optional and not ns[page.module] then
+        check(not Nav.Go(page.key) and Nav.Hidden(page), "optional page without its module: " .. page.key)
+      else
         check(Nav.Go(page.key), "go " .. page.key)
         for _, tab in ipairs(page.tabs) do
             check(Nav.Go(page.key, tab.key), "go " .. page.key .. "/" .. tab.key)
@@ -161,6 +165,7 @@ scenarios.ui_map_go = function()
         for _, v in ipairs(page.views or {}) do
             check(Nav.Go(page.key, nil, v), "go " .. page.key .. "#" .. v)
         end
+      end
     end
     check(Nav.Go("about", "commands") and ns.AboutUI.IsShown("commands"), "about/commands opens the Commands tab")
     -- Labels work as well as keys; the page alone opens its last tab.
@@ -220,7 +225,9 @@ scenarios.ui_map_home = function()
     local home = TALODMainMenu
     check(home and home:IsShown(), "Home opens")
     for key, line in pairs(home.lineByKey) do
-        check(line:IsShown() and (line.status:GetText() or "") ~= "", "line " .. key .. " shows")
+        if not (line.page.optional and not ns[line.page.module]) then
+            check(line:IsShown() and (line.status:GetText() or "") ~= "", "line " .. key .. " shows")
+        end
     end
     check(plain(home.lineByKey.enemies.status:GetText()):find("PvP off", 1, true), "enemy line: flag")
     check(plain(home.lineByKey.gold.status:GetText()):find("Today", 1, true), "gold line")
@@ -479,8 +486,11 @@ local function OneHome(iface)
     local GUILD = { recruit = ns.RecruitUI, members = ns.MembersUI }
     -- Classic Era only: the client's invite needs a second click there.
     -- Statistics are shared only where the client has them (Audit).
-    local MAY_BE_ABSENT = { guildDelayedInvite = ns.Guild.WhisperFirst and true or false,
-        ["guildShare.stats"] = not (ns.Audit and ns.Audit.Supported and ns.Audit.Supported()) }
+    -- Classic Era has no statistics: Settings › Audit holds a note there, no rows.
+    local noStats = not (ns.Audit and ns.Audit.Supported and ns.Audit.Supported())
+    local MAY_BE_ABSENT = { guildDelayedInvite = ns.Guild.WhisperFirst and true or false, ["guildShare.stats"] = noStats,
+        auditOnInspect = noStats, auditGapGold = noStats, auditOtherGold = noStats, auditOtherShare = noStats,
+        auditJumpGold = noStats, auditLevelRule = noStats }
     local function AtHome(where, home)
         return where == home or where == home:match("^([^#]*)")
     end

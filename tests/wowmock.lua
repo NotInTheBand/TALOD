@@ -20,7 +20,11 @@ MOCK = {
 ---------------------------------------------------------------------------
 local secretMeta = {
     __index = function() error("attempt to index a secret value", 2) end,
-    __concat = function() error("attempt to concatenate a secret value", 2) end,
+    -- MOCK.secretConcat: as on the newer engine, joining a secret gives a secret.
+    __concat = function()
+        if MOCK.secretConcat then return MOCK.Secret("") end
+        error("attempt to concatenate a secret value", 2)
+    end,
     __lt = function() error("attempt to compare a secret value", 2) end,
     __le = function() error("attempt to compare a secret value", 2) end,
     __call = function() error("attempt to call a secret value", 2) end,
@@ -33,6 +37,11 @@ function MOCK.Secret(v)
     return s
 end
 local function isSecret(v) return type(v) == "table" and secrets[v] ~= nil end
+-- For the mock's own sinks and the tests: a secret's value, and whether it was one.
+function MOCK.Reveal(v)
+    if isSecret(v) then return secrets[v], true end
+    return v, false
+end
 
 function MOCK.EnableSecrets()
     issecretvalue = function(v) return isSecret(v) end
@@ -117,17 +126,72 @@ function Widget:GetWidth() return self._width end
 function Widget:GetHeight() return self._height end
 function Widget:SetAlpha(a) self._alpha = a end
 function Widget:GetAlpha() return self._alpha end
-function Widget:SetText(t) self._text = t end
+-- MOCK.textTakesSecrets: a font string draws a secret (as 12.x widgets may);
+-- it keeps what it shows for the tests, and _secretText says it was hidden.
+-- Without it, or with MOCK.refuse.text, it raises an error on a secret.
+local function Unwrapped(n, ...)
+    local args, hidden = { ... }, false
+    for i = 1, n do
+        if isSecret(args[i]) then args[i], hidden = secrets[args[i]], true end
+    end
+    return args, hidden
+end
+function Widget:SetText(t)
+    if type(t) == "table" and isSecret(t) then
+        if not MOCK.textTakesSecrets or (MOCK.refuse and MOCK.refuse.text) then error("FontString:SetText(): secret refused", 2) end
+        self._text, self._secretText = secrets[t], true
+        return
+    end
+    -- (A nil written to a missing key grows the table in 5.1: only clear one that is set.)
+    self._text = t
+    if self._secretText then self._secretText = nil end
+end
 function Widget:GetText() return self._text end
-function Widget:SetFormattedText(fmt, ...) self._text = string.format(fmt, ...) end
+function Widget:SetFormattedText(fmt, ...)
+    if MOCK.textTakesSecrets then
+        local n = select("#", ...)
+        local args, hidden = Unwrapped(n, ...)
+        if hidden and MOCK.refuse and MOCK.refuse.text then error("FontString:SetFormattedText(): secret refused", 2) end
+        self._text, self._secretText = string.format(fmt, unpack(args, 1, n)), hidden or nil
+        return
+    end
+    self._text = string.format(fmt, ...)
+    if self._secretText then self._secretText = nil end
+end
 function Widget:GetStringHeight() return 14 end
 function Widget:GetStringWidth() return 100 end
 function Widget:SetTextColor(r, g, b, a) self._color = { r, g, b, a } end
 function Widget:GetTextColor() local c = self._color or { 1, 1, 1 } return c[1], c[2], c[3], c[4] or 1 end
 -- Colours kept so tests can read them back (the look's tones).
 function Widget:SetColorTexture(r, g, b, a) self._colorTex = { r, g, b, a or 1 } self._texture = nil end
-function Widget:SetVertexColor(r, g, b, a) self._vertex = { r, g, b, a or 1 } end
-function Widget:SetStatusBarColor(r, g, b, a) self._barColor = { r, g, b, a or 1 } end
+-- MOCK.colorTakesSecrets: a colour from secret parts is drawn (_colorSecret
+-- says so). Without it, or with MOCK.refuse.color, a secret part raises an
+-- error (as the text does). No table for a plain colour (the frame's garbage).
+local function Plain(v) if isSecret(v) then return secrets[v] end return v end
+local function SecretColor(self, r, g, b, a)
+    if not (isSecret(r) or isSecret(g) or isSecret(b) or isSecret(a)) then
+        if MOCK.colorTakesSecrets then self._colorSecret = false end
+        return r, g, b, a
+    end
+    if not MOCK.colorTakesSecrets or (MOCK.refuse and MOCK.refuse.color) then
+        error("SetStatusBarColor(): secret refused", 3)
+    end
+    self._colorSecret = true
+    return Plain(r), Plain(g), Plain(b), Plain(a)
+end
+function Widget:SetVertexColor(r, g, b, a)
+    r, g, b, a = SecretColor(self, r, g, b, a)
+    self._vertex = { r, g, b, a or 1 }
+end
+function Widget:SetStatusBarColor(r, g, b, a)
+    r, g, b, a = SecretColor(self, r, g, b, a)
+    self._barColor = { r, g, b, a or 1 }
+end
+-- 12.x status bars run a duration object themselves; MOCK.refuse.timer: refused.
+function Widget:SetTimerDuration(d, interpolation, direction)
+    if MOCK.refuse and MOCK.refuse.timer then error("StatusBar:SetTimerDuration(): refused", 2) end
+    self._timer = { d, interpolation, direction }
+end
 function Widget:SetFontObject(font) self._fontObject = font end
 function Widget:GetFont() return "Fonts\\FRIZQT__.TTF", 14, "" end
 function Widget:SetFont(file, size, flags) self._fontSize = size end
@@ -140,7 +204,7 @@ function Widget:CreateTexture(name) return NewWidget("Texture", name, self) end
 function Widget:SetTexture(path)
     self._texture = path
     self._colorTex = nil
-    if type(path) == "string" and MOCK.missingFiles and MOCK.missingFiles[path] then return false end
+    if path ~= nil and MOCK.missingFiles and MOCK.missingFiles[path] then return false end
     return true
 end
 function Widget:GetTexture() return self._texture end
@@ -165,9 +229,18 @@ function Widget:GetCenter()
 end
 function Widget:SetChecked(v) self._checked = v and true or false end
 function Widget:GetChecked() return self._checked end
-function Widget:SetMinMaxValues(a, b) self._min, self._max = a, b end
+-- MOCK.barsTakeSecrets: a status bar draws a secret value (as 12.x widgets
+-- may); off, a secret makes it raise an error as before.
+function Widget:SetMinMaxValues(a, b)
+    if MOCK.barsTakeSecrets then
+        if isSecret(a) then a = secrets[a] end
+        if isSecret(b) then b = secrets[b] end
+    end
+    self._min, self._max = a, b
+end
 function Widget:GetMinMaxValues() return self._min, self._max end
 function Widget:SetValue(v)
+    if MOCK.barsTakeSecrets and isSecret(v) then v = secrets[v] end
     v = math.max(self._min, math.min(self._max, v))
     self._value = v
     self:Fire("OnValueChanged", v, true)
@@ -222,6 +295,42 @@ UIParent._width, UIParent._height = 1920, 1080
 WorldFrame = NewWidget("Frame", "WorldFrame")
 TargetFrame = NewWidget("Frame", "TargetFrame", UIParent)
 GameTooltip = NewWidget("GameTooltip", "GameTooltip", UIParent)
+-- Its lines as the game keeps them: GameTooltipTextLeftN / TextRightN.
+GameTooltip._lines = 0
+local function TipLine(tip, n)
+    local name = tip:GetName()
+    local left, right = _G[name .. "TextLeft" .. n], _G[name .. "TextRight" .. n]
+    if not left then
+        left, right = NewWidget("FontString", name .. "TextLeft" .. n, tip), NewWidget("FontString", name .. "TextRight" .. n, tip)
+        _G[name .. "TextLeft" .. n], _G[name .. "TextRight" .. n] = left, right
+    end
+    return left, right
+end
+function GameTooltip:ClearLines()
+    for i = 1, self._lines do
+        local l, r = TipLine(self, i)
+        l._text, r._text, l._secretText, r._secretText = "", "", nil, nil
+    end
+    self._lines = 0
+end
+function GameTooltip:SetOwner(owner) self._owner = owner self:ClearLines() end
+function GameTooltip:NumLines() return self._lines end
+function GameTooltip:SetText(t)
+    self:ClearLines()
+    self._lines = 1
+    self._text = t
+    TipLine(self, 1):SetText(t)
+end
+function GameTooltip:AddLine(t)
+    self._lines = self._lines + 1
+    TipLine(self, self._lines):SetText(t)
+end
+function GameTooltip:AddDoubleLine(a, b)
+    self._lines = self._lines + 1
+    local l, r = TipLine(self, self._lines)
+    l:SetText(a)
+    r:SetText(b)
+end
 SettingsPanel = NewWidget("Frame", "SettingsPanel", UIParent)
 SettingsPanel._shown = false
 MOCK.missingFiles = {}
@@ -258,7 +367,29 @@ end
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 date = os.date
 MOCK.now = os.time()
-time = function(t) if t then return os.time(t) end return MOCK.now end
+-- TALOD_MOCK_CLOCK=HH:MM runs every scenario at that local time of today
+-- (checks for day-boundary flakes: 00:05, 23:55). os.time() follows it.
+do
+    local forced = os.getenv and os.getenv("TALOD_MOCK_CLOCK")
+    local h, m = type(forced) == "string" and forced:match("^(%d+):(%d+)$")
+    if h then
+        local d = os.date("*t")
+        MOCK.now = os.time({ year = d.year, month = d.month, day = d.day, hour = tonumber(h), min = tonumber(m), sec = 0 })
+        local realTime, start, base = os.time, os.time(), MOCK.now
+        os.time = function(t) if t then return realTime(t) end return base + (realTime() - start) end
+        local realDate = os.date
+        date = function(fmt, t) return realDate(fmt, t or time()) end
+        os.date = function(fmt, t) return realDate(fmt, t or os.time()) end
+    end
+end
+time = function(t)
+    if t then return os.time(t) end
+    if MOCK.wallFollow then return math.floor(MOCK.now + MOCK.wallFollow + (MOCK.time - MOCK.wallBase)) end
+    return MOCK.now
+end
+-- time() moves with GetTime() from now on, `phase` seconds into its whole second
+-- (0 <= phase < 1). MOCK.now still shifts it (a clock set back or forward).
+function MOCK.FollowClock(phase) MOCK.wallFollow, MOCK.wallBase = phase or 0, MOCK.time end
 MOCK.class = "WARRIOR"
 function UnitClass(unit) return MOCK.class, MOCK.class end
 MOCK.stealthed = false
@@ -297,7 +428,13 @@ function GetTalentInfo(tab, i) local t = MOCK.talents[i]; return t.name, nil, 1,
 function GetSpellInfo(id) if id == 13958 then return "Master of Deception" end end
 SlashCmdList = {}
 StaticPopupDialogs = {}
-function StaticPopup_Show(which, text1, text2, data) MOCK.popup, MOCK.popupText, MOCK.popupData = which, text1, data end
+function StaticPopup_Show(which, text1, text2, data)
+    MOCK.popup, MOCK.popupText, MOCK.popupText2, MOCK.popupData = which, text1, text2, data
+    -- The text as the game formats it (nil when the format would fail there).
+    local dialog = StaticPopupDialogs[which]
+    local ok, shown = pcall(string.format, dialog and dialog.text or "", text1, text2)
+    MOCK.popupShown = ok and shown or nil
+end
 function MOCK.AcceptPopup()
     local dialog = StaticPopupDialogs[MOCK.popup]
     -- No OnAccept (a Close-only box like the copy box): the button just closes it.
@@ -480,7 +617,21 @@ Settings = {
 -- Items and range
 ---------------------------------------------------------------------------
 local ITEM_RANGE = { [8149] = 5, [9606] = 10, [4559] = 15, [1191] = 20, [13289] = 25, [835] = 30, [18904] = 35, [4945] = 40 }
+-- WoW Forever in combat: the item and interact range checks are refused. The
+-- call does nothing (no error, so pcall says ok) and fires
+-- ADDON_ACTION_BLOCKED inside it; kept in MOCK.blocked, so the scenario fails.
+-- MOCK.rangeCalls counts every call (on Classic Era too).
+MOCK.rangeCalls = { item = 0, interact = 0 }
+local function RangeRefused(name)
+    local forever = (MOCK.iface or 0) >= 16000 and (MOCK.iface or 0) < 20000
+    if not (MOCK.lockdown and forever) then return false end
+    MOCK.blocked[#MOCK.blocked + 1] = name
+    MOCK.FireEvent("ADDON_ACTION_BLOCKED", "TALOD", "UNKNOWN()")
+    return true
+end
 local function inRange(itemID, unit)
+    MOCK.rangeCalls.item = MOCK.rangeCalls.item + 1
+    if RangeRefused("C_Item.IsItemInRange") then return end
     local u = MOCK.units[unit]
     if not u or not u.exists or ITEM_RANGE[itemID] == nil then return nil end
     if MOCK.rangeRestricted then return nil end
@@ -512,7 +663,10 @@ C_Item = {
     GetItemNameByID = function(id) return "Item " .. id end,
     RequestLoadItemDataByID = function() end,
 }
+IsItemInRange = inRange
 function CheckInteractDistance(unit, index)
+    MOCK.rangeCalls.interact = MOCK.rangeCalls.interact + 1
+    if RangeRefused("CheckInteractDistance") then return end
     local u = MOCK.units[unit]
     if not u or not u.exists then return nil end
     if MOCK.rangeRestricted then return nil end
@@ -683,12 +837,24 @@ function MOCK.FireEvent(event, ...)
     end, ...)
 end
 
+function MOCK.Visible(f)
+    local n = 0
+    while f do
+        if f._shown == false then return false end
+        f = f._parent
+        n = n + 1
+        if n > 64 then break end
+    end
+    return true
+end
+
 function MOCK.Tick(seconds)
     MOCK.time = MOCK.time + (seconds or 0.2)
     NoInput(function()
         for _, frame in ipairs(MOCK.frames) do
             local fn = frame._scripts.OnUpdate
-            if fn then fn(frame, seconds or 0.2) end
+            -- As in the game: only a visible frame (shown, and its parents) gets OnUpdate.
+            if fn and MOCK.Visible(frame) then fn(frame, seconds or 0.2) end
         end
         MOCK.RunTimers()
     end)
@@ -704,7 +870,17 @@ end
 function MOCK.LoadAddon(dir, files, addonName)
     local ns = {}
     for _, file in ipairs(files) do
-        local chunk, err = loadfile(dir .. "/" .. file)
+        -- MOCK.sourceEdits[file](text) -> text: a mutation run loads a changed copy (tests only).
+        local chunk, err
+        local editFn = MOCK.sourceEdits and MOCK.sourceEdits[file]
+        if editFn then
+            local fh = assert(io.open(dir .. "/" .. file, "rb"))
+            local text = fh:read("*a")
+            fh:close()
+            chunk, err = loadstring(editFn(text), "@" .. dir .. "/" .. file)
+        else
+            chunk, err = loadfile(dir .. "/" .. file)
+        end
         if not chunk then error("load " .. file .. ": " .. tostring(err)) end
         chunk(addonName, ns)
     end
@@ -733,7 +909,7 @@ function UnitClass(unit)
     return u.class:sub(1, 1) .. u.class:sub(2):lower(), u.class
 end
 function UnitRace(unit)
-    if unit == "player" then return "Human", "Human" end
+    if unit == "player" then return MOCK.race or "Human", MOCK.race or "Human" end
     local race = unitField(unit, "race")
     return race, race
 end
@@ -892,13 +1068,23 @@ function GetInventoryItemID(unit, slot) if unit == "player" then return MOCK.equ
 MOCK.bagLocked, MOCK.cursor = {}, nil
 C_Container.GetContainerItemInfo = function(bag, slot)
     if not (MOCK.bags[bag] and MOCK.bags[bag][slot]) then return nil end
-    return { stackCount = MOCK.bagCounts[bag .. ":" .. slot] or 1, isLocked = MOCK.bagLocked[bag .. ":" .. slot] == true }
+    -- An item held on the cursor keeps its slot locked, as in the game.
+    local held = MOCK.cursor and MOCK.cursor.bag == bag and MOCK.cursor.slot == slot
+    return { stackCount = MOCK.bagCounts[bag .. ":" .. slot] or 1, isLocked = MOCK.bagLocked[bag .. ":" .. slot] == true or held or false }
 end
 C_Container.PickupContainerItem = function(bag, slot)
     if MOCK.cursor or MOCK.bagLocked[bag .. ":" .. slot] then return end
     local link = MOCK.bags[bag] and MOCK.bags[bag][slot]
     if link then MOCK.cursor = { bag = bag, slot = slot, link = link } end
 end
+-- An equipped item picked up: its equipment slot is locked while it is held.
+function PickupInventoryItem(slot)
+    if MOCK.cursor then return end
+    local id = MOCK.equippedIDs[slot]
+    local link = MOCK.equipped and MOCK.equipped[slot] or (id and ("|cffffffff|Hitem:" .. id .. "::::::::|h[Item " .. id .. "]|h|r"))
+    if link then MOCK.cursor = { inv = slot, link = link } end
+end
+function IsInventoryItemLocked(slot) return MOCK.cursor ~= nil and MOCK.cursor.inv == slot end
 function CursorHasItem() return MOCK.cursor ~= nil end
 function ClearCursor() MOCK.cursor = nil end
 function EquipCursorItem(slot)
@@ -910,6 +1096,24 @@ function EquipCursorItem(slot)
     MOCK.equipCalls = (MOCK.equipCalls or 0) + 1
 end
 MOCK.freeSlots = 16
+-- Tooltip data (the modern engine's C_TooltipInfo): the item's name, then
+-- MOCK.tooltipLines[id]; nil for ids in MOCK.tooltipUnreadable.
+MOCK.tooltipLines, MOCK.tooltipUnreadable = {}, {}
+local function TipFor(id)
+    if not id or MOCK.tooltipUnreadable[id] then return nil end
+    local lines = { { leftText = "Item " .. id } }
+    for _, t in ipairs(MOCK.tooltipLines[id] or {}) do lines[#lines + 1] = { leftText = t } end
+    -- The game's own last line of an item with a vendor price (money, no text).
+    lines[#lines + 1] = { type = 11 }
+    return { lines = lines }
+end
+C_TooltipInfo = {
+    GetBagItem = function(bag, slot)
+        local l = MOCK.bags[bag] and MOCK.bags[bag][slot]
+        return TipFor(l and tonumber(l:match("item:(%d+)")))
+    end,
+    GetItemByID = function(id) return TipFor(id) end,
+}
 C_Container.GetContainerNumFreeSlots = function(bag) return bag == 0 and MOCK.freeSlots or 0, 0 end
 
 ---------------------------------------------------------------------------
@@ -953,6 +1157,16 @@ function GetGuildRosterLastOnline(i)
     if not m or m.online or not m.offline then return nil end
     return unpack(m.offline)
 end
+-- Guild's roster read runs as a background job ("guild:roster") from the tick that saw the update:
+-- the frames until it is done.
+function MOCK.RosterSettle()
+    local D = MOCK.ns and MOCK.ns.Data
+    for _ = 1, 400 do
+        if not (D and D.Pending("guild:roster")) then return end
+        MOCK.Tick(0.02)
+    end
+end
+
 function GuildControlGetNumRanks()
     local n = 0
     for _ in pairs(MOCK.guild and MOCK.guild.ranks or {}) do n = n + 1 end
@@ -1015,8 +1229,19 @@ ReportFrame = { InitiateReport = function(_, info, name, where)
     MOCK.reports[#MOCK.reports + 1] = { kind = info.reportType, name = name, lineID = where.lineID, guid = where.guid }
 end }
 function SendChatMessage(text, kind, lang, target)
+    -- A hidden value sent to chat is a fault: counted, never recorded as a line.
+    if type(text) ~= "string" or isSecret(text) then
+        MOCK.chatFaults = (MOCK.chatFaults or 0) + 1
+        return
+    end
     if kind == "WHISPER" then MOCK.whispers[#MOCK.whispers + 1] = { text = text, target = target } end
+    if kind == "PARTY" or kind == "RAID" or kind == "INSTANCE_CHAT" then
+        MOCK.groupLines = MOCK.groupLines or {}
+        MOCK.groupLines[#MOCK.groupLines + 1] = { text = text, channel = kind }
+    end
 end
+-- MOCK.instance = "party" / "raid" / ... while inside one; nil outside.
+function IsInInstance() return MOCK.instance ~= nil, MOCK.instance or "none" end
 -- MOCK.whoResults = { { fullName, fullGuildName, level, filename, area, raceStr }, ... }
 C_FriendList = {
     SendWho = function(text) MOCK.whoQueries[#MOCK.whoQueries + 1] = text end,

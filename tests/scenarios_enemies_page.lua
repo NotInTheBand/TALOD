@@ -241,7 +241,7 @@ scenarios.enemies_census = function()
     -- Header quick switches.
     local f = page(ns)
     f.buttons.panel:Click()
-    check(TALODDB.panelShown == false and plain(f.buttons.panel.label:GetText()) == "Panel hidden", "panel switch")
+    check(TALODDB.panelShown == false and plain(f.buttons.panel.label:GetText()) == "Overview: hidden", "panel switch")
     f.buttons.panel:Click()
     check(TALODDB.panelShown == true, "panel switch back")
     f.buttons.alerts:Click()

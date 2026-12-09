@@ -631,7 +631,7 @@ local function BuildMap(parent)
         b.tex = Style.Texture(b, "ARTWORK")
         b.tex:SetPoint("TOPLEFT", 1, -1)
         b.tex:SetPoint("BOTTOMRIGHT", -1, 1)
-        b:SetScript("OnEnter", function(self) if self.tip then self.tip(self) end end)
+        b:SetScript("OnEnter", function(self) if self.tip then ns.WithCoins(self.tip, self) end end)
         b:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
         v.cells[i] = b
         return b

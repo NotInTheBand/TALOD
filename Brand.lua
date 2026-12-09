@@ -8,8 +8,8 @@
 --   * in the .toc: "## Title", "## SavedVariables" (= DB_NAME) and
 --     "## AddonCompartmentFunc" (= NAME .. "_OnAddonCompartmentClick"),
 --   * tools/build_release.py / .pkgmeta read the folder; the viewers read this file,
---   * Bindings.xml: the binding name (= BINDING_STEP), its header (= NAME:upper()) and
---     the frame it clicks (= FRAME .. "RecruitStep"),
+--   * Bindings.xml: the binding names (= BINDING_STEP, BINDING_OPEN, BINDING_LOOT), the header
+--     (= NAME:upper()) and the frames they click (= FRAME .. "RecruitStep", "OpenButton", "LootButton"),
 --   * the archive addon (ARCHIVE_ADDON below): its folder in the repository, its .toc
 --     file name, "## Dependencies" (= NAME), "## SavedVariables" (= ARCHIVE_DB), and
 --     .pkgmeta's move-folders line.
@@ -57,6 +57,8 @@ ns.PROBE_PREFIX = ns.NAME:sub(1, 16)                            -- /talod probe'
 ns.ARCHIVE_ADDON = ns.NAME .. "_Archive"                        -- load-on-demand archive addon (folder and TOC must match)
 ns.ARCHIVE_DB = ns.NAME .. "ArchiveDB"                          -- its SavedVariables global (its TOC must match)
 ns.BINDING_STEP = ns.NAME:upper() .. "_RECRUIT_STEP"            -- key binding name (Bindings.xml must match)
+ns.BINDING_OPEN = ns.NAME:upper() .. "_OPEN"                    -- "Open <NAME>" key binding (clicks FRAME .. "OpenButton")
+ns.BINDING_LOOT = ns.NAME:upper() .. "_LOOT"                    -- "Loot page" key binding (clicks FRAME .. "LootButton")
 
 -- The saved data. Every module reads it through this, never by its global name.
 function ns.DB() return _G[ns.DB_NAME] end

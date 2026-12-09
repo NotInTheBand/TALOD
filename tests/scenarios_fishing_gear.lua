@@ -316,3 +316,23 @@ scenarios.fishing_gear_pools = function()
     F.Delete("all")
     check(G.PoolTally(1429, "Crystal Lake") == nil, "pools deleted with all fishing data")
 end
+
+-- Review 0.34.1 F6: on Forever, while this character's key is not known yet
+-- (surname unreadable, two namesakes on record), fishing never writes under a
+-- made-up "?" key: the lure memory waits, the session names no character.
+scenarios.fishing_no_unknown_key = function()
+    local db = { chars = { n = 2, ids = { ["Tester Aa-Mockrealm"] = 1, ["Tester Bb-Mockrealm"] = 2 },
+        names = { "Tester Aa-Mockrealm", "Tester Bb-Mockrealm" },
+        info = { { first = 1700000000, full = "Tester Aa-Mockrealm", guid = "Player-1-0AAA" },
+            { first = 1700000000, full = "Tester Bb-Mockrealm", guid = "Player-1-0BBB" } } } }
+    local ns = T.fishingSetup(16001, { db = db })
+    check(ns.Store.CharKey() == nil, "key not known: " .. tostring(ns.Store.CharKey()))
+    ns.FishingGear.RememberLure(6529)
+    local f = TALODDB.fishing
+    check(not (type(f.lastLure) == "table" and f.lastLure["?"]), "no lure under \"?\"")
+    check(ns.FishingGear.LastLure() == nil, "no lure remembered")
+    T.catch({ { 6291, "Raw Brilliant Smallfish", 1 } })
+    local s = ns.Fishing.Session()
+    check(s and s.n == 1, "the cast is still counted")
+    check(s.char ~= "?", "the session names no made-up character: " .. tostring(s.char))
+end

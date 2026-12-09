@@ -1,7 +1,109 @@
 {
-  "version": "0.31.0",
-  "date": "2026-11-10",
+  "version": "0.35.2",
+  "date": "2026-11-29",
   "history": [
+    {
+      "version": "0.35.2",
+      "date": "2026-11-29",
+      "from": "0.35.1",
+      "note": "Hidden health and power drawn on Forever, no refused range checks in fights, refused-call log, recruit whispers wait for the realm"
+    },
+    {
+      "version": "0.35.1",
+      "date": "2026-11-29",
+      "from": "0.35.0",
+      "note": "Overview resize, Forever surnames, click a name to target, hidden health and power in the bar"
+    },
+    {
+      "version": "0.35.0",
+      "date": "2026-11-28",
+      "from": "0.34.10",
+      "note": "Overview: filter tabs on the Enemies panel, with an optional suggested target"
+    },
+    {
+      "version": "0.34.10",
+      "date": "2026-11-22",
+      "from": "0.34.9",
+      "note": "Guild roster read in steps: no hitch at roster updates; Sell junk keeps conjured items, food and drink"
+    },
+    {
+      "version": "0.34.9",
+      "date": "2026-11-16",
+      "from": "0.34.8",
+      "note": "Announce to your group: out of mana where the game hides your mana"
+    },
+    {
+      "version": "0.34.8",
+      "date": "2026-11-15",
+      "from": "0.34.7",
+      "note": "Announce to your group: one line per rest, refusal back-off, raid rule"
+    },
+    {
+      "version": "0.34.7",
+      "date": "2026-11-15",
+      "from": "0.34.6",
+      "note": "Announce to your group: out of mana, drinking, eating"
+    },
+    {
+      "version": "0.34.6",
+      "date": "2026-11-13",
+      "from": "0.34.5",
+      "note": "Gear you could use checks the class"
+    },
+    {
+      "version": "0.34.5",
+      "date": "2026-11-12",
+      "from": "0.34.4",
+      "note": "Lighter login warm-up, update-check holder rule and clean-ask marks, one signature spelling, Recruit /who with the Who window open, 1 silver Forever deposit floor"
+    },
+    {
+      "version": "0.34.4",
+      "date": "2026-11-11",
+      "from": "0.34.3",
+      "note": "Login warm-up margin, background jobs take turns past a pause, update check lost and hidden marks, Loot groups-seen index, Recruit /who and cleanup fixes, Sell junk quest answers"
+    },
+    {
+      "version": "0.34.3",
+      "date": "2026-11-11",
+      "from": "0.34.2",
+      "note": "Sell junk lists, update-check fixes, Recruit fixes, frame budget"
+    },
+    {
+      "version": "0.34.2",
+      "date": "2026-11-11",
+      "from": "0.34.1",
+      "note": "Sell junk: gray and white only, never consumables, ammo, reagents, trade goods, keys, fishing gear or usable gear"
+    },
+    {
+      "version": "0.34.1",
+      "date": "2026-11-11",
+      "from": "0.34.0",
+      "note": "Update check recovery, whisper delivery, audit fixes"
+    },
+    {
+      "version": "0.34.0",
+      "date": "2026-11-11",
+      "from": "0.33.1",
+      "note": "Loot page"
+    },
+    {
+      "version": "0.33.1",
+      "date": "2026-11-11",
+      "from": "0.33.0",
+      "note": "Recruit conversation, reply notice, quiet /who"
+    },
+    {
+      "version": "0.33.0",
+      "date": "2026-11-11",
+      "from": "0.32.0",
+      "note": "Sell junk"
+    },
+    {
+      "version": "0.32.0",
+      "date": "2026-11-10",
+      "from": "0.31.0",
+      "note": "Audit fixes, loot prices in chat, coin icons"
+    },
     {
       "version": "0.31.0",
       "date": "2026-11-10",

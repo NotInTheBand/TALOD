@@ -34,8 +34,8 @@ function Market.ItemInfo(id)
     local name, quality, sell, bind, icon
     local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
     if type(fn) == "function" then
-        local v = { S.CallMulti(14, fn, id) }
-        name, quality, icon, sell, bind = v[1], v[3], v[10], v[11], v[14]
+        local _
+        name, _, quality, _, _, _, _, _, _, icon, sell, _, _, bind = S.CallMulti(14, fn, id)
     end
     local d = DATA().items[id]
     local e = ns.Prices.Entry(id)
@@ -197,26 +197,46 @@ end
 -- Deals tabs ask for every item on each redraw. Callers must not change it.
 -- No looks are kept here (a full scan is thousands of items, up to 31 looks
 -- each): Market.Points(id) decodes one item's.
+-- The memo's name and key are each one string.format: the old concatenation
+-- made a short-lived string of every piece (the entry's address, each number)
+-- on every call, hit or not. The warm-up asks for every item's statistics
+-- several times, and on a big save those strings alone made Lua grow its
+-- string table in the middle of a frame (a rehash of every string, ms long).
+-- An entry is told apart from one that replaced it by a number of its own
+-- (entryNo, weak: an entry that is gone takes its number with it).
+local entryNo, entries = setmetatable({}, { __mode = "k" }), 0
+local function Num(v) return type(v) == "number" and v or -1 end
 function Market.Stats(id)
     local e = ns.Prices.Entry(id)
     if not e then return nil end
+    local no = entryNo[e]
+    if not no then
+        entries = entries + 1
+        no = entries
+        entryNo[e] = no
+    end
     local h = e.h
-    local key = tostring(e) .. ":" .. e.p .. ":" .. e.t .. ":" .. (e.n or "") .. ":" .. (e.a or "") .. ":" .. tostring(e.b or "")
-        .. ":" .. (type(h) == "table" and #h or type(h) == "string" and #h or 0)
-    return ns.Data.Memo("market:stats:" .. id, key, function() return Market.BuildStats(e) end)
+    local key = string.format("%d:%.17g:%.17g:%.17g:%.17g:%d:%d", no, Num(e.p), Num(e.t), Num(e.n), Num(e.a), e.b and 1 or 0,
+        (type(h) == "table" or type(h) == "string") and #h or 0)
+    local name = type(id) == "number" and string.format("market:stats:%.17g", id) or ("market:stats:" .. tostring(id))
+    return ns.Data.Memo(name, key, function() return Market.BuildStats(e) end)
 end
 
 -- Scratch arrays for the walk over every item: the looks as columns and the
--- lists the medians sort. Nothing here yields (no Data.Step between fill and
--- use), so one set serves every build.
-local cols = { t = {}, p = {}, n = {}, a = {}, b = {} }
-local over, under, solid = {}, {}, {}
-local pool = { all = { len = 0 }, exact = { len = 0 }, kept = { len = 0 }, keptExact = { len = 0 }, units = { len = 0 },
-    -- Per kept day: its day key, newest look and the day's true median (the trend's value).
-    keptD = { len = 0 }, keptT = { len = 0 }, keptM = { len = 0 }, keptXD = { len = 0 }, keptXT = { len = 0 }, keptXM = { len = 0 },
-    dayVals = { len = 0 }, dayValsX = { len = 0 }, selLow = { len = 0 }, selMid = { len = 0 },
-    dayUnits = { len = 0 } }
-local markRef = {}
+-- lists the medians sort. A build pauses (Data.Step) every few looks when it
+-- runs in a background job, and another build may run meanwhile (a window's
+-- redraw, another job): each build takes a set of its own from the spares and
+-- gives it back at the end, so a handful of sets serve every build.
+local STEP_LOOKS = 16         -- looks walked between two pauses
+local function NewScratch()
+    return { cols = { t = {}, p = {}, n = {}, a = {}, b = {} }, over = {}, under = {}, solid = {}, markRef = {},
+        pool = { all = { len = 0 }, exact = { len = 0 }, kept = { len = 0 }, keptExact = { len = 0 }, units = { len = 0 },
+            -- Per kept day: its day key, newest look and the day's true median (the trend's value).
+            keptD = { len = 0 }, keptT = { len = 0 }, keptM = { len = 0 }, keptXD = { len = 0 }, keptXT = { len = 0 },
+            keptXM = { len = 0 }, dayVals = { len = 0 }, dayValsX = { len = 0 }, selLow = { len = 0 }, selMid = { len = 0 },
+            dayUnits = { len = 0 } } }
+end
+local spares = { NewScratch() }
 
 local function Clear(list)
     for i = list.len, 1, -1 do list[i] = nil end
@@ -240,6 +260,15 @@ local function MedianOfList(list)
     return lo, (n % 2 == 0) and (lo + list[n / 2 + 1]) / 2 or lo
 end
 
+-- A day's values close when the next day starts: its lowest (the usual
+-- price's value), its newest look and its true median (the trend's).
+local function Close(list, days, times, mids, vals, d, lo, t)
+    Push(list, lo) Push(days, d) Push(times, t)
+    local _, m = MedianOfList(vals)
+    Push(mids, m)
+    Clear(vals)
+end
+
 -- MarkOverpriced over the first n entries of the columns: over[i] / under[i]
 -- for an odd look; returns the usual price of the rest, the yardstick, how
 -- many were marked over, and the median units listed (the thin test).
@@ -248,10 +277,13 @@ end
 -- old price must not outvote three days at the new one.
 -- fromDay: only the days after it give the usual price and the trend's
 -- yardstick (none of them: every day, marked stale).
-local function MarkColumns(T, P, B, N, A, n, fromDay)
+local function MarkColumns(sc, T, P, B, N, A, n, fromDay)
+    local pool, markRef, solid, over, under = sc.pool, sc.markRef, sc.solid, sc.over, sc.under
+    local Step = ns.Data.Step
     local all, exact, kept, keptExact, units = pool.all, pool.exact, pool.kept, pool.keptExact, pool.units
     Clear(all) Clear(exact) Clear(kept) Clear(keptExact) Clear(units)
     for i = 1, n do
+        if i % STEP_LOOKS == 0 then Step() end
         Push(all, P[i])
         if not B[i] then Push(exact, P[i]) end
         if type(N[i]) == "number" and N[i] > 0 then Push(units, N[i]) end
@@ -265,23 +297,19 @@ local function MarkColumns(T, P, B, N, A, n, fromDay)
     markRef.medN, markRef.midN = midN, midN
     local marked = 0
     local base = markRef.base
-    for i = 1, n do solid[i] = base ~= nil and Solid(P[i], N[i], A[i], B[i], markRef) end
+    for i = 1, n do
+        if i % STEP_LOOKS == 0 then Step() end
+        solid[i] = base ~= nil and Solid(P[i], N[i], A[i], B[i], markRef)
+    end
     solid[n + 1] = false
     local DayKey = ns.Prices.DayKey
     local keptD, keptT, keptM, keptXD, keptXT, keptXM = pool.keptD, pool.keptT, pool.keptM, pool.keptXD, pool.keptXT, pool.keptXM
     local dayVals, dayValsX, dayUnits = pool.dayVals, pool.dayValsX, pool.dayUnits
     Clear(keptD) Clear(keptT) Clear(keptM) Clear(keptXD) Clear(keptXT) Clear(keptXM) Clear(dayVals) Clear(dayValsX) Clear(dayUnits)
-    -- A day's values close when the next day starts: its lowest (the usual
-    -- price's value), its newest look and its true median (the trend's).
     local day, low, lastT, dayX, lowX, lastX
-    local function Close(list, days, times, mids, vals, d, lo, t)
-        Push(list, lo) Push(days, d) Push(times, t)
-        local _, m = MedianOfList(vals)
-        Push(mids, m)
-        Clear(vals)
-    end
     local unitDay, unitMax
     for i = 1, n do
+        if i % STEP_LOOKS == 0 then Step() end
         over[i], under[i] = false, false
         -- The usual supply: one value per day too (its most units), so a dump
         -- looked at twelve times in one evening is one day, not twelve looks.
@@ -344,10 +372,16 @@ local function MarkColumns(T, P, B, N, A, n, fromDay)
 end
 
 function Market.BuildStats(e)
-    local c = ns.Prices.LookColumns(e, cols)
+    local sc = spares[#spares]
+    if sc then spares[#spares] = nil else sc = NewScratch() end
+    local pool, markRef, over, under = sc.pool, sc.markRef, sc.over, sc.under
+    -- The latest look as it is now: a look in the same session may change it
+    -- in place while this build is paused.
+    local eP, eT, eN, eA, eB = e.p, e.t, e.n, e.a, e.b
+    local c = ns.Prices.LookColumns(e, sc.cols)
     local T, P, N, A, B = c.t, c.p, c.n, c.a, c.b
     local n = c.count + 1
-    T[n], P[n], N[n], A[n], B[n] = e.t, e.p, e.n, e.a, e.b and true or false
+    T[n], P[n], N[n], A[n], B[n] = eT, eP, eN, eA, eB and true or false
     -- The earlier looks on their own first (the marks are redone for all of them).
     -- Only from enough looks to have marked the odd ones: from two looks the
     -- "usual" could be a 9999g joke listing, and Deals and the desk measure
@@ -362,15 +396,15 @@ function Market.BuildStats(e)
     -- one look).
     -- Recent days only (Market.USUAL_DAYS before the newest look): the window
     -- is measured from the latest look, not the clock, so the memo holds.
-    local fromDay = ns.Prices.DayKey(e.t) - USUAL_DAYS
+    local fromDay = ns.Prices.DayKey(eT) - USUAL_DAYS
     local usualBefore, trendBase, usualN, usualBeforeT, usualBeforeStale
     if n > 1 then
-        local before, _, _, _, mid, beforeT, beforeStale, daysN = MarkColumns(T, P, B, N, A, n - 1, fromDay)
+        local before, _, _, _, mid, beforeT, beforeStale, daysN = MarkColumns(sc, T, P, B, N, A, n - 1, fromDay)
         if n - 1 >= OUTLIER_LOOKS then usualBefore, usualBeforeT, usualBeforeStale = before, beforeT, beforeStale end
         trendBase = mid
         if pool.units.len >= 2 then usualN = daysN end
     end
-    local usual, base, overCount, medN, _, usualT, usualStale = MarkColumns(T, P, B, N, A, n, fromDay)
+    local usual, base, overCount, medN, _, usualT, usualStale = MarkColumns(sc, T, P, B, N, A, n, fromDay)
     local keepExact = markRef.keepExact
     -- The latest look a browse row (its price may not be per unit) while exact
     -- looks exist: it is not "now" against them. No trend, and selling counts
@@ -379,6 +413,7 @@ function Market.BuildStats(e)
     if roughNow then trendBase = nil end
     local low, high, highAll, countN = nil, nil, nil, 0
     for i = 1, n do
+        if i % STEP_LOOKS == 0 then ns.Data.Step() end
         local p = P[i]
         if not over[i] and not under[i] then
             low = (not low or p < low) and p or low
@@ -388,21 +423,23 @@ function Market.BuildStats(e)
         local x = N[i]
         if type(x) == "number" and x > 0 then countN = countN + 1 end
     end
-    local nowN = (type(e.n) == "number" and e.n > 0) and e.n or nil
+    local nowN = (type(eN) == "number" and eN > 0) and eN or nil
+    local overNow, underNow, prev = over[n] or false, under[n] or false, n > 1 and P[n - 1] or nil
+    spares[#spares + 1] = sc
     return {
         -- base / medN / keepExact: the yardstick the looks were marked with (the price graph marks the same way).
         base = base, medN = medN, keepExact = keepExact, countN = countN,
-        p = e.p, t = e.t, n = e.n, a = e.a, looks = n, usual = usual, usualBefore = usualBefore,
+        p = eP, t = eT, n = eN, a = eA, looks = n, usual = usual, usualBefore = usualBefore,
         -- usualT: the newest look behind the usual price (its age when it stands
         -- in for the latest look); *Stale: no kept day within USUAL_DAYS, so it
         -- comes from older days.
         usualT = usualT, usualStale = usualStale, usualBeforeT = usualBeforeT, usualBeforeStale = usualBeforeStale,
         trendBase = trendBase,
-        low = low, high = high, highAll = highAll, over = overCount, overNow = over[n] or false, underNow = under[n] or false,
+        low = low, high = high, highAll = highAll, over = overCount, overNow = overNow, underNow = underNow,
         roughNow = roughNow,
         few = n < OUTLIER_LOOKS,
-        prev = n > 1 and P[n - 1] or nil,
-        trend = (trendBase and trendBase > 0) and (e.p - trendBase) / trendBase or nil,
+        prev = prev,
+        trend = (trendBase and trendBase > 0) and (eP - trendBase) / trendBase or nil,
         -- avgN: the usual units listed (median of the earlier days).
         avgN = usualN, supplyTrend = (usualN and usualN > 0 and nowN) and (nowN - usualN) / usualN or nil,
     }
@@ -604,6 +641,24 @@ local function FinishSales(out)
     return out
 end
 
+-- Source "economy.auctions" (stamp: Economy.AuctionStamp). Declared here, before
+-- MarketUI (it loads before Economy.lua): this watcher must run before the
+-- window's, so a redraw after an auction change already sees the new version.
+local auctionStamp
+ns.Data.Source("economy.auctions", { sig = function()
+    -- Writes without Economy.Changed: the log's length still shows.
+    local n = 0
+    for _, c in pairs(ns.DB().economy or {}) do n = n + (type(c) == "table" and type(c.auctions) == "table" and #c.auctions or 0) end
+    return n
+end })
+ns.Data.Watch("economy", function()
+    local stamp = ns.Economy and ns.Economy.AuctionStamp() or 0
+    if stamp ~= auctionStamp then
+        auctionStamp = stamp
+        ns.Data.Changed("economy.auctions")
+    end
+end)
+
 -- Your auctions of one item, every character (Economy's auction log, closed
 -- by the auction letters): { sold, units, received, perUnit, listed,
 -- expired (expired + cancelled), cancelled, failed, depositLost, ended,
@@ -613,7 +668,7 @@ end
 -- The planner asks for many items in one go: the auction log is indexed by
 -- item ID and name, kept until the economy data changes.
 local function SalesIndex()
-    return ns.Data.Memo("market:sales", ns.Data.Key("economy"), Market.BuildSalesIndex)
+    return ns.Data.Memo("market:sales", ns.Data.Key("economy.auctions"), Market.BuildSalesIndex)
 end
 
 function Market.SalesIndex() return SalesIndex() end
@@ -703,6 +758,13 @@ function Market.SellThroughList()
     return out
 end
 
+-- How many of an item go in one stack (1 when the game does not say).
+local function MaxStack(id)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local n = type(fn) == "function" and select(8, S.CallMulti(8, fn, id)) or nil
+    return type(n) == "number" and n >= 1 and math.floor(n) or 1
+end
+
 -- What one unit really brings when you sell it — the one rule the Market
 -- window, the profession planner and fishing all use:
 --   soulbound or grey: a vendor only;
@@ -714,12 +776,15 @@ end
 -- { p, t, src, net, expected, vendor, rate, sales, unseen (could go to the
 -- AH but never seen there), hard (your auctions of it mostly fail), bound,
 -- over (your last look was overpriced: p is the usual price instead) }.
-function Market.SaleValue(id)
+-- opts.grey: grey items get their Auction House price too (Sell junk weighs
+-- a grey the same way: one that sells well there is kept).
+-- opts.units: how many go up in one listing (default a full stack).
+function Market.SaleValue(id, opts)
     local _, _, quality, sell, bind = Market.ItemInfo(id)
     local d = DATA().items[id]
     local vendor = (type(sell) == "number" and sell > 0 and sell) or (d and d.sell) or 0
     local info = { vendor = vendor, bound = bind == 1 }
-    if bind == 1 or quality == 0 then return vendor, vendor > 0 and "vendor" or nil, info end
+    if bind == 1 or (quality == 0 and not (opts and opts.grey)) then return vendor, vendor > 0 and "vendor" or nil, info end
     local p, t, src = ns.Prices.Get(id)
     local sales = Market.MySales(id)
     info.sales, info.rate, info.hard = sales, sales.rate, sales.hard
@@ -745,9 +810,14 @@ function Market.SaleValue(id)
     -- (info.rateUnknown says so).
     -- Per unit and not rounded (the deposit's share too): callers multiply by
     -- the units and round the total once, as the desk does for a whole stack.
+    -- The deposit's floor is per listing: a unit carries its share of the
+    -- listing it would go up in (opts.units, else a full stack; never more
+    -- than a stack), as Sell junk counts it.
     local r = sales.rate
     if r then
-        local dep = ns.AuctionDesk and ns.AuctionDesk.DepositUnit and ns.AuctionDesk.DepositUnit(id) or 0
+        local stack = MaxStack(id)
+        local units = math.min(math.max(1, math.floor(opts and opts.units or stack)), stack)
+        local dep = ns.AuctionDesk and ns.AuctionDesk.DepositUnit and ns.AuctionDesk.DepositUnit(id, units) or 0
         info.deposit = dep
         info.expected = r * info.net + (1 - r) * (vendor - (dep or 0))
     else
@@ -1069,9 +1139,11 @@ end
 
 -- Market.MarketMovement's turnover / stuck from the looks as columns:
 -- returns turnover (nil: no evidence at all), stuck, units gone. Same pairs,
--- same daily fallback, no tables per look or per day.
+-- same daily fallback, no tables per look or per day. It never pauses
+-- (no Data.Step), so one set of columns serves every call.
+local turnoverCols = { t = {}, p = {}, n = {}, a = {}, b = {} }
 local function MarketTurnover(e)
-    local c = ns.Prices.LookColumns(e, cols)
+    local c = ns.Prices.LookColumns(e, turnoverCols)
     local T, N, P = c.t, c.n, c.p
     local n = c.count + 1
     T[n], N[n], P[n] = e.t, e.n, e.p
@@ -1305,18 +1377,32 @@ function Market.MadeBy(id)
 end
 
 local usedIndex
-function Market.UsedIn(id)
-    if not usedIndex then
-        usedIndex = {}
-        for _, r in pairs(DATA().recipes) do
-            for _, rg in ipairs(r.reagents or {}) do
-                usedIndex[rg[1]] = usedIndex[rg[1]] or {}
-                table.insert(usedIndex[rg[1]], r)
-            end
+-- step (optional): Data.Step, when built ahead in a background job (a walk
+-- over every recipe, some ms in the frame that first showed an item).
+local function BuildUsedIn(step)
+    local index = {}
+    for _, r in pairs(DATA().recipes) do
+        for _, rg in ipairs(r.reagents or {}) do
+            index[rg[1]] = index[rg[1]] or {}
+            table.insert(index[rg[1]], r)
         end
-        for _, list in pairs(usedIndex) do table.sort(list, function(a, b) return a.skill < b.skill end) end
+        if step then step() end
     end
+    for _, list in pairs(index) do
+        table.sort(list, function(a, b) return a.skill < b.skill end)
+        if step then step() end
+    end
+    return index
+end
+function Market.UsedIn(id)
+    if not usedIndex then usedIndex = BuildUsedIn() end
     return usedIndex[id] or {}
+end
+-- Built in steps ahead of the first item shown (Auction House › Prices).
+function Market.WarmUsedIn()
+    if usedIndex then return end
+    local index = BuildUsedIn(ns.Data and ns.Data.Step)
+    usedIndex = usedIndex or index
 end
 
 -- One craft's materials, bought along the price ladders (Professions.BuyCost:
@@ -1608,7 +1694,7 @@ function Market.Deals()
         end
     end
     -- Biggest gain for the money first (the ratio scaled: NumKey keeps two decimals).
-    return ns.Utils.SortBy(out, function(d) return ns.Utils.NumKey(d.gain / math.max(1, d.p) * 1e6, true) end)
+    return ns.Utils.SortBy(out, function(d) return ns.Utils.NumKey(d.gain / math.max(1, d.p) * 1e6, true) end, true)
 end
 Market.DEAL_FACTOR, Market.DEAL_LOOKS, Market.DEAL_MAX_AGE = DEAL_FACTOR, DEAL_LOOKS, DEAL_MAX_AGE
 
@@ -1678,8 +1764,16 @@ end
 -- (1c under its stack: Market.Undercut); the usual price when that look was
 -- overpriced (third return true); your own lowest when only your auctions
 -- were listed (fourth return true). Fifth: the stack size it undercuts (the
--- price to type is the stack's total), nil when priced by the unit.
-function Market.PostPrice(id)
+-- price to type is the stack's total), nil when priced by the unit. Sixth:
+-- the vendor price when it is at least what that post nets after the cut
+-- (sell to a vendor instead), else nil.
+local function VendorOver(id, post)
+    local _, _, _, sell = Market.ItemInfo(id)
+    if type(post) == "number" and type(sell) == "number" and sell > 0 and Market.Net(post) <= sell then return sell end
+    return nil
+end
+
+local function Suggest(id)
     local s = Market.Stats(id)
     if not s then return nil end
     -- An odd look either way (one greedy or one thin throwaway auction) is not
@@ -1697,6 +1791,12 @@ function Market.PostPrice(id)
     local legacy = not (C_AuctionHouse and C_AuctionHouse.PostCommodity)
     local k = (legacy and type(s.n) == "number" and type(s.a) == "number" and s.a > 0 and s.n % s.a == 0) and s.n / s.a or nil
     return Market.Undercut(s.p, k), s, false, nil, k
+end
+
+function Market.PostPrice(id)
+    local post, s, atUsual, onlyMine, stack = Suggest(id)
+    if post == nil then return nil end
+    return post, s, atUsual, onlyMine, stack, VendorOver(id, post)
 end
 
 ---------------------------------------------------------------------------
@@ -1743,4 +1843,2194 @@ ns.Tooltip.AddItemSection("sells", 20, SellsSection)
 
 ns.RegisterModule("Market", {
     defaults = { tooltipPrices = true, tooltipMovement = true, tooltipGraph = true, tooltipGraphAlways = false },
+})
+
+---------------------------------------------------------------------------
+-- Loot in chat: the vendor price and your Auction House price under your
+-- loot lines ("You receive loot: [Heavy Leather]x3." then "  Vendor .. AH .."),
+-- or to their right (setting lootChatPlace). Under it is a line break inside
+-- the same message, never a second chat line, so nothing can come between
+-- the item and its prices. [VERIFY] on both clients that the break shows as
+-- a new line in the default chat frames and in chat addons (the same-line
+-- setting is the fallback; /talod probe names it).
+-- A chat filter on CHAT_MSG_LOOT: it runs once per chat frame per line, so
+-- the result is kept per line id and the other frames reuse it.
+---------------------------------------------------------------------------
+local LootChat = {}
+Market.LootChat = LootChat
+LootChat.stats = { built = 0, hits = 0 }
+
+-- The game's loot lines (its global strings, so every language): which
+-- argument of the format is the item and which the count. Stacks first: the
+-- single form would take "[Item]x3" whole.
+local LOOT_FORMATS = {
+    { "LOOT_ITEM_SELF_MULTIPLE", true, 1, 2 }, { "LOOT_ITEM_PUSHED_SELF_MULTIPLE", true, 1, 2 },
+    { "LOOT_ITEM_CREATED_SELF_MULTIPLE", true, 1, 2 },
+    { "LOOT_ITEM_SELF", true, 1 }, { "LOOT_ITEM_PUSHED_SELF", true, 1 }, { "LOOT_ITEM_CREATED_SELF", true, 1 },
+    { "LOOT_ITEM_MULTIPLE", false, 2, 3 }, { "LOOT_ITEM_PUSHED_MULTIPLE", false, 2, 3 },
+    { "LOOT_ITEM", false, 2 }, { "LOOT_ITEM_PUSHED", false, 2 },
+}
+
+local function Escape(s) return (s:gsub("([%^%$%(%)%.%[%]%*%+%-%?%%])", "%%%1")) end
+
+-- "%s receives loot: %sx%d." -> "^(.+) receives loot: (.+)x(%d+)%.$" and the
+-- format argument each capture holds (positional "%2$s" forms too).
+function LootChat.Pattern(format)
+    if type(format) ~= "string" or format == "" then return nil end
+    local parts, args, i, n = { "^" }, {}, 1, 0
+    while i <= #format do
+        local s, e, pos, kind = format:find("%%(%d*)%$?([sd])", i)
+        if not s then parts[#parts + 1] = Escape(format:sub(i)) break end
+        parts[#parts + 1] = Escape(format:sub(i, s - 1))
+        n = n + 1
+        args[#args + 1] = tonumber(pos) or n
+        parts[#parts + 1] = kind == "d" and "(%d+)" or "(.+)"
+        i = e + 1
+    end
+    parts[#parts + 1] = "$"
+    return table.concat(parts), args
+end
+
+local patterns
+local function Patterns()
+    if patterns then return patterns end
+    patterns = {}
+    for _, f in ipairs(LOOT_FORMATS) do
+        local p, args = LootChat.Pattern(_G[f[1]])
+        -- A client without that line simply has no pattern for it.
+        if p and #args <= 3 then patterns[#patterns + 1] = { p = p, args = args, self = f[2], item = f[3], count = f[4] } end
+    end
+    return patterns
+end
+
+-- The line's item link and count, and whether it is yours; nil when it is no loot line.
+function LootChat.Parse(text)
+    for _, P in ipairs(Patterns()) do
+        local a, b, c = text:match(P.p)
+        if a then
+            local v1, v2, v3
+            local caps = P.args
+            for k = 1, #caps do
+                local val = (k == 1 and a) or (k == 2 and b) or c
+                if caps[k] == 1 then v1 = val elseif caps[k] == 2 then v2 = val else v3 = val end
+            end
+            local item = P.item == 1 and v1 or (P.item == 2 and v2 or v3)
+            local count = P.count and tonumber(P.count == 2 and v2 or v3) or 1
+            return item, count, P.self
+        end
+    end
+end
+
+-- Your usual Auction House price for this realm-faction (Market.Stats),
+-- else the last look's, else Auctionator's (Prices.Get); nil when unknown.
+function LootChat.AHPrice(id)
+    local p, _, src = ns.Prices.Get(id)
+    if not p then return nil end
+    if src == "seen" then
+        local s = Market.Stats(id)
+        if s and s.usual then p = s.usual end
+    end
+    return p
+end
+
+local WHITE = "|cffffffff"
+local function Amount(copper) return copper and (WHITE .. ns.Coins(copper) .. "|r") or ns.UnknownText("?") end
+
+-- What goes to the right of the line, or nil to leave it as it is.
+function LootChat.Suffix(link, count, kind)
+    local id = type(link) == "string" and tonumber(link:match("|Hitem:(%d+)"))
+    if not id then return nil end
+    count = count or 1
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local name, quality, sell, bind
+    if type(fn) == "function" then
+        local ok, n, _, q, _, _, _, _, _, _, _, sp, _, _, b = pcall(fn, id)
+        if ok then name, quality, sell, bind = S.Value(n), S.Value(q), S.Value(sp), S.Value(b) end
+    end
+    local cached = type(name) == "string"
+    if not cached then
+        local d = DATA().items[id]
+        sell = d and d.sell or nil
+    end
+    local muted = ns.Style.HEX.muted
+    local out = {}
+    if kind ~= "ah" then
+        -- An item a vendor will not buy says nothing about vendors.
+        if type(sell) ~= "number" then out[#out + 1] = muted .. "Vendor|r " .. Amount(nil)
+        elseif sell > 0 then out[#out + 1] = muted .. "Vendor|r " .. Amount(sell * count) end
+    end
+    -- Bound on pickup, a quest item or grey: the Auction House is not where it goes.
+    if kind ~= "vendor" and not (cached and (bind == 1 or bind == 4 or quality == 0)) then
+        local p = LootChat.AHPrice(id)
+        out[#out + 1] = muted .. "AH|r " .. Amount(p and p * count)
+    end
+    if #out == 0 then return nil end
+    return "  " .. table.concat(out, "  ")
+end
+
+-- Per line: the chat frames each run the filter, the first one does the work.
+local CACHE = 64
+local cacheKey, cacheVal, cacheAt, cacheSlot, cacheNext, cacheSig = {}, {}, {}, {}, 1, nil
+local function CacheClear()
+    for k in pairs(cacheSlot) do cacheSlot[k] = nil end
+    for i = 1, CACHE do cacheKey[i], cacheVal[i], cacheAt[i] = nil, nil, nil end
+end
+LootChat.ClearCache = CacheClear
+
+local function Build(msg, lineID)
+    local db = ns.DB and ns.DB()
+    if not (db and db.lootChatPrices) then return nil end
+    -- A secret line (12.x chat) is left exactly as it is: never read or joined.
+    if S.IsSecret(msg) or type(msg) ~= "string" then return nil end
+    local kind, group = db.lootChatPriceKind or "both", db.lootChatGroup and true or false
+    local inline = db.lootChatPlace == "inline"
+    local sig = kind .. (group and "+" or "") .. (inline and "=" or "")
+    if sig ~= cacheSig then CacheClear() cacheSig = sig end
+    -- A line without an id is the same line only within the second.
+    local key = S.Value(lineID)
+    local now = GetTime()
+    if type(key) ~= "number" then key = msg end
+    local slot = cacheSlot[key]
+    if slot and (type(key) == "number" or now - cacheAt[slot] <= 1) then
+        LootChat.stats.hits = LootChat.stats.hits + 1
+        return cacheVal[slot] or nil
+    end
+    local out = false
+    if msg:find("|Hitem:", 1, true) then
+        local link, count, mine = LootChat.Parse(msg)
+        if link and (mine or group) then
+            local suffix = LootChat.Suffix(link, count, kind)
+            if suffix then out = msg .. (inline and "" or "\n") .. suffix end
+        end
+    end
+    LootChat.stats.built = LootChat.stats.built + 1
+    slot = cacheNext
+    local old = cacheKey[slot]
+    if old ~= nil and cacheSlot[old] == slot then cacheSlot[old] = nil end
+    cacheKey[slot], cacheVal[slot], cacheAt[slot] = key, out, now
+    cacheSlot[key] = slot
+    cacheNext = slot % CACHE + 1
+    return out or nil
+end
+
+-- The chat filter: (frame, event, text, ...) -> false, new text, the rest.
+-- Any error leaves the line as the game wrote it.
+function LootChat.Filter(_, _, msg, ...)
+    local ok, out = pcall(Build, msg, (select(10, ...)))
+    if ok and out then return false, out, ... end
+    return false
+end
+
+function LootChat.Register()
+    if LootChat.registered then return end
+    local add = (ChatFrameUtil and type(ChatFrameUtil.AddMessageEventFilter) == "function" and ChatFrameUtil.AddMessageEventFilter)
+        or ChatFrame_AddMessageEventFilter
+    if type(add) ~= "function" then return end
+    LootChat.registered = pcall(add, "CHAT_MSG_LOOT", LootChat.Filter)
+end
+
+local KINDS = { { value = "both", label = "Vendor and AH" }, { value = "vendor", label = "Vendor only" }, { value = "ah", label = "AH only" } }
+LootChat.KINDS = KINDS
+local PLACES = { { value = "below", label = "Under the loot line" }, { value = "inline", label = "On the same line" } }
+LootChat.PLACES = PLACES
+
+-- For /talod probe: where the prices go, and what to check.
+function LootChat.ProbeNote()
+    local db = ns.DB and ns.DB()
+    if not (db and db.lootChatPrices) then return "Loot prices in chat: off" end
+    if db.lootChatPlace == "inline" then return "Loot prices in chat: on the same line" end
+    return "Loot prices in chat: under the loot line (check: the prices show on their own line right under the item; "
+        .. "if they run on the same line, choose \"On the same line\")"
+end
+
+local function LootChatGroup(parent, y)
+    local W = ns.Options.Widgets
+    y = W.Checkbox(parent, y, "lootChatPrices", "Show prices after my loot in chat",
+        "The vendor price and your Auction House price under each \"You receive loot\" line (or to its right), for the whole stack. "
+        .. "AH ? = no price seen yet.")
+    y = W.Cycle(parent, y, "lootChatPriceKind", "Prices to show", KINDS)
+    y = W.Cycle(parent, y, "lootChatPlace", "Show loot prices", PLACES)
+    y = W.Fine(parent, y)
+    y = W.Checkbox(parent, y, "lootChatGroup", "Also for group members' loot",
+        "The same prices after the lines about what other players in your group receive.")
+    return y
+end
+ns.Options.AddSection("ah", { groups = { { label = "Loot in chat", build = LootChatGroup } } })
+
+ns.RegisterModule("LootChat", {
+    defaults = { lootChatPrices = true, lootChatPriceKind = "both", lootChatPlace = "below", lootChatGroup = false },
+    init = function() LootChat.Register() end,
+})
+
+---------------------------------------------------------------------------
+-- Sell junk: at a vendor, sell what brings more there than on the Auction
+-- House after the cut and the listing deposit. The one thing the addon does
+-- from an event (MERCHANT_SHOW): off by default, never in combat, skipped
+-- with Shift held while the vendor opens, never an item of unknown value,
+-- and only after a full Auction House scan of this realm-faction within
+-- sellJunkScanHours (older prices could be wrong).
+---------------------------------------------------------------------------
+local Junk = {}
+Market.Junk = Junk
+local Style = ns.Style
+
+-- Auction lengths of each client, shortest first. [VERIFY] Forever's
+-- (12 / 24 / 48 h, the modern house) and Classic Era's (2 / 8 / 24 h).
+local DURATIONS_MODERN, DURATIONS_LEGACY = { 12, 24, 48 }, { 2, 8, 24 }
+-- The lowest deposit of one auction (a listing, whatever its stack):
+-- AuctionDesk's floor, 1 silver on WoW Forever, 1 copper on Classic Era
+-- (its minimum [VERIFY]).
+function Junk.MinDeposit()
+    local Desk = ns.AuctionDesk
+    return Desk and Desk.MinDeposit and Desk.MinDeposit() or 1
+end
+-- Pacing: the server drops sales that come too fast and says nothing, so
+-- a few per tick (4 ticks a second), then a re-count of what is left.
+Junk.SELL_PER_TICK = 2
+Junk.PASS_GAP = 1            -- seconds from the end of a pass to its re-count
+Junk.MAX_GAP = 8             -- the gap grows by half each pass, doubles when nothing changed
+Junk.FLAT_PASSES = 2         -- re-counts in a row with nothing gone: stop
+Junk.MAX_TRIES = 3           -- times one slot is offered to the vendor at most
+Junk.SESSION_MAX = 1000      -- every sale of a session (a few hundred at most in practice)
+
+-- An item on Always sell: what its row, its tooltip, its menu and the junk line say.
+Junk.HAND_WHY = "Sold whatever its kind or quality (a conjured item only once you confirm it, see chat). Applies to every copy. Never from quiver, ammo, soul or profession bags."
+-- The same rule, short enough for a list row (the tooltip and menu carry HAND_WHY).
+Junk.HAND_ROW = "Sold whatever its kind or quality (conjured: once you confirm)"
+
+local function jdb() return ns.DB() end
+local function Num(v) return type(v) == "number" and v == v and v or nil end
+
+-- kept: item ids you bought back this session (never sold again until /reload).
+Junk.state = { merchant = false, refused = false, waitingSaid = false, clashSaid = false, clashChecked = false, kept = {},
+    -- Conjured items on Always sell the player confirmed this session, and those already named in chat this visit.
+    conjuredOk = {}, conjuredSaid = {} }
+Junk.session = {}             -- what Sell junk sold this session: { link, n, copper, at }
+
+-- One paid sale into the session list (oldest dropped past SESSION_MAX);
+-- the Sold list (Auction House › Sell junk) redraws from source "junk".
+function Junk.AddSold(link, n, copper)
+    local s = Junk.session
+    s[#s + 1] = { link = link, n = n, copper = copper, at = time() }
+    while #s > Junk.SESSION_MAX do table.remove(s, 1) end
+    ns.Data.Changed("junk")
+end
+
+function Junk.Durations() return ns.IS_FOREVER and DURATIONS_MODERN or DURATIONS_LEGACY end
+function Junk.DurationIndex()
+    local i = Num(jdb().sellJunkDuration) or 1
+    return math.max(1, math.min(#Junk.Durations(), math.floor(i)))
+end
+function Junk.DurationChoices()
+    local out = {}
+    for i, h in ipairs(Junk.Durations()) do out[i] = { value = i, label = h .. " h" .. (i == 1 and " (shortest)" or "") } end
+    return out
+end
+
+-- The game's item facts: name, quality, max stack, sell price, class, bind
+-- (nil: not in the item cache yet).
+local function Facts(id)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(fn) ~= "function" then return nil end
+    local v = { S.CallMulti(14, fn, id) }
+    if type(v[1]) ~= "string" then return nil end
+    local equip = type(v[9]) == "string" and v[9] ~= "" and v[9] ~= "INVTYPE_NON_EQUIP_IGNORE" and v[9] ~= "INVTYPE_NON_EQUIP"
+    return { name = v[1], quality = Num(v[3]), stack = Num(v[8]) or 1, sell = Num(v[11]), class = Num(v[12]), sub = Num(v[13]),
+        bind = Num(v[14]), slot = type(v[9]) == "string" and v[9] or nil,
+        -- Gear: an equip slot, or a weapon / armor (class 2 / 4) when the slot is not said.
+        gear = equip or Num(v[12]) == 2 or Num(v[12]) == 4 }
+end
+Junk.Facts = Facts
+
+-- Deposit for one auction of `units` (copper) and where it came from: the
+-- game's own figure when it gives one, else the share of the vendor price
+-- learned from your posts (AuctionDesk), else the default share for this
+-- length; none under Junk.MinDeposit() on WoW Forever (1 silver a listing,
+-- whatever its stack: the game's figure is raised to it too), the last two
+-- not under it on Classic Era (whose own figure is taken as it is).
+function Junk.Deposit(id, units, bag, slot, facts)
+    units = math.max(1, math.floor(units or 1))
+    facts = facts or Facts(id)
+    local idx = Junk.DurationIndex()
+    local hours = Junk.Durations()[idx]
+    local AH = C_AuctionHouse
+    if type(AH) == "table" then
+        local v
+        -- [VERIFY] both answer for an item in your bags with the Auction House closed.
+        if facts and (facts.stack or 1) > 1 and type(AH.CalculateCommodityDeposit) == "function" then
+            v = S.Call(AH.CalculateCommodityDeposit, id, idx, units)
+        elseif bag and slot and type(AH.CalculateItemDeposit) == "function" and type(ItemLocation) == "table"
+            and type(ItemLocation.CreateFromBagAndSlot) == "function" then
+            local ok, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, bag, slot)
+            if ok and loc then v = S.Call(AH.CalculateItemDeposit, loc, idx, units) end
+        end
+        if Num(v) and v >= 0 then
+            if ns.IS_FOREVER then v = math.max(v, Junk.MinDeposit()) end
+            return v, "game"
+        end
+    end
+    -- Classic Era: the game counts the deposit only for the item in the
+    -- Auction House's sell slot, so only when that is this item.
+    -- [VERIFY] the duration argument (1 / 2 / 3) on Classic Era.
+    if type(CalculateAuctionDeposit) == "function" and type(GetAuctionSellItemInfo) == "function" then
+        local name, _, _, _, _, _, _, _, _, sellId = S.CallMulti(10, GetAuctionSellItemInfo)
+        if (Num(sellId) and sellId == id) or (not Num(sellId) and facts and name ~= nil and name == facts.name) then
+            local v = S.Call(CalculateAuctionDeposit, idx, units, 1)
+            if Num(v) and v >= 0 then return v, "game" end
+        end
+    end
+    local floor = Junk.MinDeposit()
+    local sell = facts and facts.sell
+    if not sell or sell <= 0 then return floor, "minimum" end
+    local Desk = ns.AuctionDesk
+    local rate, n, hourly, source
+    -- Learned without the posts that may have paid the game's minimum (AuctionDesk).
+    if Desk and Desk.JunkDepositRate then rate, n, hourly = Desk.JunkDepositRate() end
+    if (n or 0) > 0 then
+        rate, source = hourly and hourly * hours or rate, "learned"
+    else
+        local fallback = Desk and Desk.DEPOSIT_FALLBACK or 0.15
+        rate, source = fallback * hours / Junk.Durations()[2], "formula"
+    end
+    return math.max(floor, math.floor(sell * units * rate + 0.5)), source
+end
+
+-- Items the tracked craft or your profession plan uses (kept, whatever they
+-- are worth). The plan is the one the AH helper searches for.
+-- Built in a background job (Sell junk's sort, the tooltip's Data.Later),
+-- where the plan pauses between skill points: a pause cannot cross pcall in
+-- Lua 5.1, so there an error ends the job (and the sale) instead.
+local function TryCall(fn, ...)
+    if ns.Data.InJob() then return true, fn(...) end
+    return pcall(fn, ...)
+end
+function Junk.BuildReagents()
+    local set = {}
+    local Track, P = ns.CraftTrack, ns.Professions
+    local function Walk(node)
+        if not node then return end
+        if node.id then set[node.id] = true end
+        for _, ch in ipairs(node.children or {}) do Walk(ch) end
+    end
+    if Track and Track.Plan then
+        local ok, plan = TryCall(Track.Plan)
+        if ok and plan then
+            Walk(plan.root)
+            for _, rg in ipairs(plan.r and plan.r.reagents or {}) do set[rg[1]] = true end
+        end
+    end
+    if P and P.PlanFor and P.DATA then
+        local prof = jdb().profPlanProf
+        if not prof then
+            local c = (jdb().skills or {})[ns.Gear.CharKey() or ""]
+            for name in pairs(c and c.current or {}) do if P.DATA.ranks[name] then prof = name break end end
+        end
+        if prof then
+            local ok, plan = TryCall(P.PlanFor, nil, prof)
+            if ok and plan then
+                for _, e in ipairs(plan.shopping or {}) do set[e.id] = true end
+                for _, step in ipairs(plan.steps or {}) do
+                    for _, m in ipairs(step.mats or {}) do if m.id then set[m.id] = true end end
+                    for _, pr in ipairs(step.prep or {}) do if pr.item then set[pr.item] = true end end
+                end
+            end
+        end
+    end
+    return set
+end
+-- What changes which items the plan and the tracked craft use: the craft,
+-- your skills and recipes, the prices (a cheaper recipe), the chosen
+-- profession and the planner's settings. Not your bags or money: a sale, a
+-- loot or a vendor visit changes those and the items used stay the same.
+local REAGENT_SOURCES = { "crafttrack", "prices", "skills", "crafts" }
+local function SettingsKey()
+    local d = jdb()
+    local prof = d.profPlanProf
+    local me = ns.Gear and ns.Gear.CharKey and ns.Gear.CharKey() or ""
+    local from = type(d.profPlanFrom) == "table" and d.profPlanFrom[me or ""]
+    local ex = {}
+    for id, on in pairs(type(d.profPlanExcluded) == "table" and d.profPlanExcluded or {}) do
+        if on then ex[#ex + 1] = tostring(id) end
+    end
+    table.sort(ex)
+    return table.concat({ tostring(prof), tostring(me), tostring(d.profPlanPatterns), tostring(d.profPlanResale),
+        tostring(d.profPlanBags), tostring(prof and type(d.profPlanTargets) == "table" and d.profPlanTargets[prof]),
+        tostring(prof and type(from) == "table" and from[prof]), table.concat(ex, ",") }, "|")
+end
+function Junk.ReagentKey() return ns.Data.Key(REAGENT_SOURCES) .. "|" .. SettingsKey() end
+-- The list for the current key, built here when it must be (inside a job it pauses).
+function Junk.Reagents()
+    return ns.Data.Memo("junk:reagents", Junk.ReagentKey(), Junk.BuildReagents)
+end
+-- Never built in the frame: the list for the current key, else nil and the
+-- last one built (or nil) while a background job builds it; done() once it lands.
+function Junk.ReagentsLater(done)
+    -- The kept-ids set (built once a session) goes with it, off the hover's frame too.
+    local function Build() Junk.KeepIds() return Junk.BuildReagents() end
+    return ns.Data.Later("junk:reagents", Junk.ReagentKey(), Build, nil, done and function() done() end)
+end
+
+-- Item ids in any of your equipment sets.
+function Junk.SetItems()
+    local set, E = {}, C_EquipmentSet
+    if type(E) ~= "table" or type(E.GetEquipmentSetIDs) ~= "function" or type(E.GetItemIDs) ~= "function" then return set end
+    local ok, ids = pcall(E.GetEquipmentSetIDs)
+    for _, sid in ipairs(ok and type(ids) == "table" and ids or {}) do
+        local ok2, items = pcall(E.GetItemIDs, sid)
+        for _, item in pairs(ok2 and type(items) == "table" and items or {}) do
+            if Num(item) and item > 0 then set[item] = true end
+        end
+    end
+    return set
+end
+
+-- Item ids you wear now (never sold, whatever a copy in your bags is worth).
+function Junk.EquippedItems()
+    local set = {}
+    if type(GetInventoryItemID) ~= "function" then return set end
+    for slot = 0, 19 do
+        local item = Num(S.Call(GetInventoryItemID, "player", slot))
+        if item and item > 0 then set[item] = true end
+    end
+    return set
+end
+
+-- Whether you wear this item now (20 slot reads, no list kept).
+function Junk.WornNow(id)
+    if type(GetInventoryItemID) ~= "function" then return false end
+    for slot = 0, 19 do
+        if Num(S.Call(GetInventoryItemID, "player", slot)) == id then return true end
+    end
+    return false
+end
+
+-- What kind of bag one bag id is (the game's bag family bits: 1 quiver,
+-- 2 ammo pouch, 4 soul bag, 256 key ring, the rest profession bags; 0 a
+-- plain bag); nil when the game does not say.
+Junk.KEYRING = -2
+function Junk.BagFamily(bag)
+    if bag == Junk.KEYRING then return 256 end
+    local fn = (C_Container and C_Container.GetContainerNumFreeSlots) or GetContainerNumFreeSlots
+    if type(fn) ~= "function" or bag == nil then return nil end
+    local _, fam = S.CallMulti(2, fn, bag)
+    return Num(fam)
+end
+
+-- The item classes (Enum.ItemClass; the same numbers on both clients).
+Junk.CLASS = { consumable = 0, container = 1, weapon = 2, gem = 3, armor = 4, reagent = 5, projectile = 6, tradegoods = 7,
+    quiver = 11, quest = 12, key = 13, misc = 15 }
+local SUB_FISHING_POLE = 20   -- weapon subclass
+local SUB_MISC_REAGENT = 1    -- miscellaneous subclass "Reagent" (spell components on Classic Era)
+
+-- Why nothing in this bag is sold, or nil: the key ring, a quiver, an ammo
+-- pouch, a soul bag or any other special bag (any family bit). Not even an
+-- item marked Always sell.
+function Junk.BagRule(ctx)
+    if not ctx then return nil end
+    if ctx.bag == Junk.KEYRING then return "on your key ring" end
+    local fam = ctx.bagFamily
+    -- A bag slot whose bag kind the game does not say: it may be special.
+    if fam == nil and ctx.bag ~= nil and ctx.slot ~= nil then
+        fam = Junk.BagFamily(ctx.bag)
+        if fam == nil then return "in a bag of unknown kind" end
+    end
+    if not fam or fam == 0 then return nil end
+    if math.floor(fam / 256) % 2 == 1 then return "on your key ring" end
+    if fam % 4 ~= 0 then return "in a quiver or ammo pouch" end
+    if math.floor(fam / 4) % 2 == 1 then return "in a soul bag" end
+    return "in a special bag"
+end
+
+-- Tools kept by item id wherever the client files them: gathering and
+-- crafting tools, enchanting rods, fishing poles, and every tool a recipe in
+-- the profession data needs. Built once (the data does not change).
+Junk.TOOL_IDS = { 2901, 7005, 5956, 6219, 6218, 6339, 11130, 11145, 16207, 6256, 12225, 6365, 6366, 6367, 19022, 19970,
+    5060,                          -- Thieves' Tools (Pick Lock)
+    5175, 5176, 5177, 5178,        -- the shaman's Earth, Fire, Water and Air Totems
+    6265 }                         -- Soul Shard
+local toolSet
+function Junk.Tools()
+    if toolSet then return toolSet end
+    local set = {}
+    for _, id in ipairs(Junk.TOOL_IDS) do set[id] = true end
+    local FG = ns.FishingGear
+    for id in pairs(FG and FG.GEAR or {}) do set[id] = true end
+    local P = ns.ProfessionData
+    for _, r in pairs(P and P.recipes or {}) do
+        for _, tid in ipairs(type(r) == "table" and r.tools or {}) do set[tid] = true end
+    end
+    toolSet = set
+    return set
+end
+
+-- Never sold whatever its quality, by item id: what the client may file as
+-- plain Miscellaneous › Junk although players use or turn it in. Light
+-- Feather (a Mage and Priest spell reagent), the leatherworking scales and
+-- the Darkmoon Faire turn-ins. Classic ids, the same on Forever [VERIFY].
+Junk.NEVER_IDS = {
+    17056,                                                          -- Light Feather
+    5784, 5785, 6470, 6471, 7072, 7286, 7287, 7392, 8154, 8165, 8167, -- murloc, deviate, naga, whelp, scorpid, worn, turtle
+    15408, 15412, 15414, 15415, 15416, 20498, 20500, 20501,          -- heavy scorpid, dragonscales, silithid chitin / carapaces
+    4582, 5117, 5134, 11404, 11407, 19933,                          -- Darkmoon Faire: tail, plume, paw, bat eye, bear pelt, scorpid blood
+}
+-- Miscellaneous › Junk items a quest asks for (CMaNGOS Classic quest_template
+-- ReqItemId / ReqSourceId of class 15 subclass 0, quality gray or white);
+-- written by tools/gen_junk_keep.py, never edited by hand (docs/DATA.md).
+-- BEGIN junk-quest-items
+-- 31 items, from ClassicDB_1_12_1_z2815.sql.gz.
+Junk.QUEST_IDS = {
+    2725, 2728, 2730, 2732, 2734, 2735, 2738, 2740, 2742, 2744, 2745, 2748,
+    2749, 2750, 2751, 2798, 4582, 4589, 5117, 5134, 8165, 8483, 9259, 11018,
+    11404, 11407, 15408, 15416, 18945, 19933, 21939,
+}
+-- END junk-quest-items
+
+local neverSet
+function Junk.NeverSet()
+    if not neverSet then
+        neverSet = {}
+        for _, id in ipairs(Junk.NEVER_IDS) do neverSet[id] = true end
+    end
+    return neverSet
+end
+
+-- Ids kept by id (built once: the data does not change), each with why:
+-- the tools, the never-sell ids, every reagent of a recipe in the profession
+-- data, and the quest items above. A long walk: it pauses in a job.
+local keepIds
+function Junk.KeepIds()
+    if keepIds then return keepIds end
+    local set = {}
+    local P = ns.ProfessionData
+    local n = 0
+    for _, r in pairs(P and P.recipes or {}) do
+        n = n + 1
+        if n % 256 == 0 then ns.Data.Step() end
+        for _, rg in ipairs(type(r) == "table" and r.reagents or {}) do
+            if type(rg) == "table" and Num(rg[1]) then set[rg[1]] = "used in a recipe" end
+        end
+    end
+    for _, id in ipairs(Junk.QUEST_IDS) do set[id] = "a quest asks for it" end
+    for _, id in ipairs(Junk.NEVER_IDS) do set[id] = "used or turned in by players" end
+    for id in pairs(Junk.Tools()) do set[id] = "a tool" end
+    keepIds = set
+    return set
+end
+
+-- What the item's tooltip says (the game's tooltip data, read only; no
+-- tooltip frame is used): { use = a "Use:" line, open = locked or opens,
+-- read = a readable page }, or nil when it cannot be read (no tooltip data on
+-- this client, not loaded, a hidden line, only the name line).
+local function Plain(t) return (t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("^%s+", "")) end
+function Junk.TooltipFlags(id, bag, slot)
+    local TI = C_TooltipInfo
+    if type(TI) ~= "table" then return nil end
+    local data
+    if bag and slot and type(TI.GetBagItem) == "function" then
+        data = S.Value(S.Call(TI.GetBagItem, bag, slot))
+    elseif type(TI.GetItemByID) == "function" then
+        data = S.Value(S.Call(TI.GetItemByID, id))
+    end
+    local lines = type(data) == "table" and data.lines or nil
+    -- An item's tooltip always has more than its name (a vendor item at least
+    -- its sell price): the name alone is data not all there yet.
+    if type(lines) ~= "table" or #lines < 2 then return nil end
+    local use = rawget(_G, "ITEM_SPELL_TRIGGER_ONUSE") or "Use:"
+    local locked, opens = rawget(_G, "LOCKED") or "Locked", rawget(_G, "ITEM_OPENABLE") or "<Right Click to Open>"
+    local reads = rawget(_G, "ITEM_READABLE") or "<Right Click to Read>"
+    local conjured = rawget(_G, "ITEM_CONJURED") or "Conjured Item"
+    local flags = {}
+    for _, l in ipairs(lines) do
+        if type(l) ~= "table" then return nil end
+        local raw = l.leftText
+        local t = S.Value(raw)
+        if type(raw) ~= "nil" and type(t) ~= "string" then return nil end
+        if t then
+            t = Plain(t)
+            if t:sub(1, #use) == use then flags.use = true end
+            if t == locked or t == opens then flags.open = true end
+            if t == reads then flags.read = true end
+            if t == conjured then flags.conjured = true end
+            -- Food and drink say so on their "Use:" line [VERIFY: the wording in other languages].
+            if t:find("while eating", 1, true) or t:find("while drinking", 1, true) then flags.food = true end
+        end
+    end
+    return flags
+end
+
+-- Whether an item is conjured (the game's tooltip says "Conjured Item"):
+-- true / false, nil when the tooltip cannot be read.
+function Junk.Conjured(id, bag, slot)
+    local flags = Junk.TooltipFlags(id, bag, slot)
+    if not flags then return nil end
+    return flags.conjured == true
+end
+
+-- Food or drink: the game's class (consumable) and subclass (Food & Drink), or
+-- its tooltip ("while eating" / "while drinking"). flags: TooltipFlags, read once.
+local SUB_FOOD_DRINK = 5
+function Junk.FoodOrDrink(f, flags)
+    if f and f.class == Junk.CLASS.consumable and f.sub == SUB_FOOD_DRINK then return true end
+    return flags ~= nil and flags.food == true
+end
+
+-- A white item is judged by its price only when it is plain vendor trash:
+-- miscellaneous, subclass Junk, not gear, not kept by id (a tool, a recipe
+-- reagent, a quest item, Light Feather, scales, Darkmoon turn-ins), nothing
+-- that opens (a lockbox, a bag of loot), nothing to read, no "Use:" line, and
+-- a tooltip that could be read. Returns why it is kept, or nil. Every other
+-- white is kept: recipes, pets, toys, armor kits, glyphs, holiday items,
+-- containers and any class the client numbers differently.
+function Junk.WhiteKeep(id, f, sf, ctx)
+    if f.class ~= Junk.CLASS.misc or f.sub ~= 0 or f.gear then return "white, but not vendor trash" end
+    local byId = Junk.KeepIds()[id]
+    if byId then return byId end
+    if sf and sf.openable then return "it opens (a lockbox or a bag of loot)" end
+    local tf = Junk.TooltipFlags(id, ctx and ctx.bag, ctx and ctx.slot)
+    if not tf then return "white: its tooltip could not be read" end
+    if tf.open then return "it opens (a lockbox or a bag of loot)" end
+    if tf.read then return "white with a page to read" end
+    if tf.use then return "white with a Use: effect" end
+    return nil
+end
+
+-- A grey that opens (a junkbox, a lockbox): kept, read from the bag slot and
+-- the same tooltip data as a white's. A grey whose tooltip has no such line
+-- sells as before; one that cannot be read is kept only when it looks
+-- openable: a container, or a box by its name (English names only; the slot's
+-- own "has loot" flag above covers every language).
+local BOX_WORDS = { "lockbox", "junkbox", "locked", "chest", "strongbox", "coffer", "crate", "footlocker" }
+function Junk.LooksOpenable(f)
+    if f.class == Junk.CLASS.container then return true end
+    local name = type(f.name) == "string" and f.name:lower() or ""
+    for _, w in ipairs(BOX_WORDS) do
+        if name:find(w, 1, true) then return true end
+    end
+    return false
+end
+function Junk.GreyKeep(id, f, sf, ctx)
+    if sf and sf.openable then return "it opens (a lockbox or a bag of loot)" end
+    local tf = Junk.TooltipFlags(id, ctx and ctx.bag, ctx and ctx.slot)
+    if tf then
+        if tf.open then return "it opens (a lockbox or a bag of loot)" end
+        return nil
+    end
+    if Junk.LooksOpenable(f) then return "grey that may open: its tooltip could not be read" end
+    return nil
+end
+
+-- Can this class ever use this gear (once trained, at any level)? Weapon
+-- skills and armor by class (Classic 1.12; WoW Forever adds druid polearms and
+-- rogue one-handed axes, docs/DATA.md). true / false, or nil when the class or
+-- the item kind is unknown: nil and true keep the item, only a known false lets
+-- prices decide. Keyed by weapon / armor subclass.
+local CLASS_WEAPONS = {
+    WARRIOR = { [0]=1, [1]=1, [2]=1, [3]=1, [4]=1, [5]=1, [6]=1, [7]=1, [8]=1, [10]=1, [13]=1, [15]=1, [16]=1, [18]=1 },
+    PALADIN = { [0]=1, [1]=1, [4]=1, [5]=1, [6]=1, [7]=1, [8]=1 },
+    HUNTER  = { [0]=1, [1]=1, [2]=1, [3]=1, [6]=1, [7]=1, [8]=1, [10]=1, [13]=1, [15]=1, [16]=1, [18]=1 },
+    ROGUE   = { [2]=1, [3]=1, [4]=1, [7]=1, [13]=1, [15]=1, [16]=1, [18]=1 },
+    PRIEST  = { [4]=1, [10]=1, [15]=1, [19]=1 },
+    SHAMAN  = { [0]=1, [1]=1, [4]=1, [5]=1, [10]=1, [13]=1, [15]=1 },
+    MAGE    = { [7]=1, [10]=1, [15]=1, [19]=1 },
+    WARLOCK = { [7]=1, [10]=1, [15]=1, [19]=1 },
+    DRUID   = { [4]=1, [5]=1, [10]=1, [13]=1, [15]=1 },
+}
+local FOREVER_WEAPONS = { DRUID = { [6] = 1 }, ROGUE = { [0] = 1 } }
+-- Armor subclass: 1 cloth (everyone), 2 leather, 3 mail, 4 plate, 6 shield, 7 libram, 8 idol, 9 totem.
+local CLASS_ARMOR = {
+    WARRIOR = { [2]=1, [3]=1, [4]=1, [6]=1 }, PALADIN = { [2]=1, [3]=1, [4]=1, [6]=1, [7]=1 },
+    HUNTER = { [2]=1, [3]=1 }, ROGUE = { [2]=1 }, PRIEST = {}, SHAMAN = { [2]=1, [3]=1, [6]=1, [9]=1 },
+    MAGE = {}, WARLOCK = {}, DRUID = { [2]=1, [8]=1 },
+}
+local ANY_WEAPON = { [14] = true, [20] = true }   -- miscellaneous, fishing pole
+local ANY_ARMOR = { [0] = true, [1] = true, [5] = true }   -- rings, necks, trinkets, held items, cloth, cosmetic
+local KNOWN_WEAPON = { [0]=1, [1]=1, [2]=1, [3]=1, [4]=1, [5]=1, [6]=1, [7]=1, [8]=1, [10]=1, [13]=1, [15]=1, [16]=1, [18]=1, [19]=1 }
+local KNOWN_ARMOR = { [2]=1, [3]=1, [4]=1, [6]=1, [7]=1, [8]=1, [9]=1 }
+Junk.CLASS_WEAPONS, Junk.CLASS_ARMOR, Junk.FOREVER_WEAPONS = CLASS_WEAPONS, CLASS_ARMOR, FOREVER_WEAPONS
+
+local function MyClassFile()
+    local _, file = S.CallMulti(2, UnitClass, "player")
+    file = S.Value(file)
+    return type(file) == "string" and file or nil
+end
+function Junk.ClassCanUse(f, classFile)
+    local c, sub, C = f.class, f.sub, Junk.CLASS
+    if c ~= C.weapon and c ~= C.armor then return true end
+    if type(sub) ~= "number" then return nil end
+    if c == C.weapon and ANY_WEAPON[sub] then return true end
+    if c == C.armor and ANY_ARMOR[sub] then return true end
+    local file = classFile or MyClassFile()
+    if not file or not CLASS_WEAPONS[file] then return nil end
+    if c == C.weapon then
+        if not KNOWN_WEAPON[sub] then return nil end
+        if CLASS_WEAPONS[file][sub] then return true end
+        local extra = ns.IS_FOREVER and FOREVER_WEAPONS[file]
+        return (extra and extra[sub]) and true or false
+    end
+    if not KNOWN_ARMOR[sub] then return nil end
+    return CLASS_ARMOR[file][sub] and true or false
+end
+
+-- Why an item is of a kind players keep and use, whatever the prices say,
+-- or nil: consumables, ammo, reagents, trade goods and every profession
+-- material, keys, fishing gear, gear that is not grey. q: the item's quality.
+function Junk.KeptKind(id, f, q, ctx)
+    local c, sub, C = f.class, f.sub, Junk.CLASS
+    if c == nil then return "item type unknown" end
+    if c == C.projectile then return "ammo" end
+    if c == C.consumable then return "food, drink, potion or other consumable" end
+    if c == C.reagent or (c == C.misc and sub == SUB_MISC_REAGENT) then return "reagent" end
+    if c == C.tradegoods or c == C.gem then return "trade goods (profession material)" end
+    if c == C.key then return "key" end
+    local FG = ns.FishingGear
+    if (c == C.weapon and sub == SUB_FISHING_POLE) or (FG and ((FG.GEAR and FG.GEAR[id]) or (FG.LURES and FG.LURES[id]))) then
+        return "fishing gear"
+    end
+    if c == C.quiver then return "quiver or ammo pouch" end
+    -- Gear your class can never use is judged by price like anything else; unknown stays kept.
+    if f.gear and q >= 1 and Junk.ClassCanUse(f) ~= false then return "gear you could use" end
+    return nil
+end
+
+-- The best quality Sell junk may sell (sellJunkQuality): 0 = gray only
+-- (the default since 0.34.4), 1 = gray and white; anything else gray only.
+Junk.QUALITY_CHOICES = { { value = "white", label = "Gray and white" }, { value = "gray", label = "Gray only" } }
+function Junk.QualityCap()
+    return jdb().sellJunkQuality == "white" and 1 or 0
+end
+
+-- What one bag slot says about itself: quest item, in a set, refundable,
+-- locked, no value, bound, stack size.
+local function SlotFacts(bag, slot)
+    local out = {}
+    local C = C_Container or {}
+    local info = S.Call(C.GetContainerItemInfo or GetContainerItemInfo, bag, slot)
+    if type(info) == "table" then
+        out.locked = S.Value(info.isLocked) == true
+        out.noValue = S.Value(info.hasNoValue) == true
+        out.n = Num(S.Value(info.stackCount))
+        out.quality = Num(S.Value(info.quality))
+        out.openable = S.Value(info.hasLoot) == true
+    end
+    -- Whether it is a quest item: true / false only from a readable yes or
+    -- no; anything else is unknown (questHidden), so the item is kept, Always
+    -- sell too. C_Container's call (always a table, isQuestItem a boolean):
+    -- no answer, an error, a secret or a value that is not a yes / no is
+    -- unknown. The old global call (only when C_Container has none) may give
+    -- nil for an ordinary item [VERIFY]: nil and no quest ID count as "no"
+    -- there (questSoft), except for an Always sell item of unknown class,
+    -- which needs a readable no; an error, a secret or another value is
+    -- unknown. A game with neither call gives no answer at all here.
+    local function Answer(isQuest, questID)
+        if S.IsSecret(isQuest) or S.IsSecret(questID) then return nil end
+        if type(isQuest) ~= "boolean" then return nil end
+        if questID ~= nil and type(questID) ~= "number" then return nil end
+        return isQuest or Num(questID) ~= nil
+    end
+    local questFn = C.GetContainerItemQuestInfo
+    if type(questFn) == "function" then
+        local ok, q = pcall(questFn, bag, slot)
+        local known
+        if ok and type(q) == "table" then known = Answer(q.isQuestItem, q.questID) end
+        if known == nil then out.questHidden = true else out.quest = known end
+    elseif type(GetContainerItemQuestInfo) == "function" then
+        local ok, isQuest, questID = pcall(GetContainerItemQuestInfo, bag, slot)
+        local known
+        if ok then
+            known = Answer(isQuest, questID)
+            if known == nil and isQuest == nil and questID == nil then known, out.questSoft = false, true end
+        end
+        if known == nil then out.questHidden = true else out.quest = known end
+    end
+    local setFn = C.GetContainerItemEquipmentSetInfo or GetContainerItemEquipmentSetInfo
+    if type(setFn) == "function" then out.inSet = (S.Call(setFn, bag, slot)) == true end
+    local buy = C.GetContainerItemPurchaseInfo or GetContainerItemPurchaseInfo
+    if type(buy) == "function" then
+        local a, _, c = S.CallMulti(3, buy, bag, slot, false)
+        local refund = type(a) == "table" and Num(S.Value(a.refundSeconds)) or Num(c)
+        out.refund = (refund or 0) > 0
+    end
+    local bound = ns.Utils.SlotBound(bag, slot)
+    out.bound, out.boundKnown = bound == true, bound ~= nil
+    return out
+end
+Junk.SlotFacts = SlotFacts
+
+-- The random suffix of an item link (its 7th itemstring field), nil without one.
+function Junk.RandomSuffix(link)
+    local str = type(link) == "string" and link:match("item:([%-%d:]+)")
+    if not str then return nil end
+    local n = 0
+    for field in (str .. ":"):gmatch("([^:]*):") do
+        n = n + 1
+        if n == 7 then
+            local v = tonumber(field)
+            return (v and v ~= 0) and v or nil
+        end
+    end
+    return nil
+end
+
+-- How much older than the last full scan's end a price from that scan can
+-- be (its read takes a while; the next full scan can go 15 min later).
+Junk.SCAN_SLACK = 900
+-- Whether an Auction House price (SaleValue's info) is too old to sell on:
+-- older than the last full scan of this realm-faction (less SCAN_SLACK),
+-- older than sellJunkScanHours, of unknown age, or stale.
+function Junk.PriceTooOld(sv)
+    local t = sv and Num(sv.t)
+    if not t or sv.stale then return true end
+    local H = ns.AHHelper
+    local scan = H and type(H.LastFullScan) == "function" and H.LastFullScan() or nil
+    local hours = Num(jdb().sellJunkScanHours) or 12
+    if t < time() - hours * 3600 then return true end
+    return scan ~= nil and t < scan - Junk.SCAN_SLACK
+end
+
+-- Whether one item is junk: "junk", "keep" or "unknown" (never sold), and
+-- info { vendor, p, net (AH per unit after the cut and the deposit's share),
+-- deposit, units, why, mark }. ctx (optional) for a bag slot: { bag, slot,
+-- units (all you hold of it), facts = SlotFacts, reagents, sets }; without
+-- it the item as a whole (tooltips).
+function Junk.Classify(id, ctx)
+    ctx = ctx or {}
+    local d = jdb()
+    local info = {}
+    local mark = type(d.sellJunkMarks) == "table" and d.sellJunkMarks[id] or nil
+    info.mark = mark
+    if mark == "never" then info.why = "marked never sell" return "keep", info end
+    if Junk.state.kept[id] then info.why = "you bought it back this session" return "keep", info end
+    local f = Facts(id)
+    if not f then info.why = "not loaded yet" return "unknown", info end
+    local sf = ctx.facts or {}
+    info.vendor = f.sell
+    if not f.sell or f.sell <= 0 or sf.noValue then info.vendor = nil info.why = "no vendor price" return "keep", info end
+    if f.bind == 4 or f.class == 12 or sf.quest then info.why = "quest item" return "keep", info end
+    -- Whether it is a quest item cannot be told (the bag slot's answer hidden
+    -- by the game; or no answer, and the bind or the class unknown): kept, an
+    -- Always sell mark too.
+    if sf.questHidden or (sf.quest == nil and (f.bind == nil or f.class == nil))
+        or (mark == "always" and f.class == nil and sf.questSoft) then
+        info.why = "may be a quest item (the game does not say)" return "keep", info
+    end
+    if sf.inSet or (ctx.sets or Junk.SetItems())[id] then info.why = "in an equipment set" return "keep", info end
+    if sf.refund then info.why = "can still be returned for a refund" return "keep", info end
+    if (ctx.reagents or Junk.Reagents())[id] then info.why = "used by your profession plan or tracked craft" return "keep", info end
+    local Loot = ns.Loot
+    if Loot and type(Loot.Wish) == "function" then
+        local ok, wished = pcall(Loot.Wish, id)
+        if ok and wished then info.why = "on your wishlist" return "keep", info end
+    end
+    if (ctx.equipped or Junk.EquippedItems())[id] then info.why = "you are wearing one" return "keep", info end
+    -- Quality from the game; unknown is never sold, marked or not.
+    local q = f.quality
+    if q == nil then q = sf.quality end
+    if q == nil then info.why = "quality unknown" return "unknown", info end
+    if q >= 3 and not d.sellJunkRare then info.why = "Rare or better" return "keep", info end
+    local bagWhy = Junk.BagRule(ctx)
+    if bagWhy then info.why = bagWhy return "keep", info end
+    -- "Always sell", set by hand for this very item (its menu, the list, the
+    -- command), is the one thing that lets a kept kind or a better quality be sold.
+    local hand = mark == "always"
+    -- Conjured items and food or drink, whatever the class and quality read
+    -- say: never sold without Always sell on that very item. A conjured one
+    -- needs the player's confirm in chat too, each session. A tooltip that
+    -- cannot be read (conjured unknown) counts as conjured for a consumable or
+    -- an item of unknown class.
+    local flags = Junk.TooltipFlags(id, ctx.bag, ctx.slot)
+    local conjured
+    if flags then conjured = flags.conjured == true
+    elseif f.class ~= nil and f.class ~= Junk.CLASS.consumable then conjured = false end
+    if conjured ~= false then
+        if conjured and not hand then info.why = "conjured item" return "keep", info end
+        if hand and not Junk.state.conjuredOk[id] then
+            info.why, info.confirm = Junk.CONJURED_WHY, "conjured"
+            return "keep", info
+        end
+    end
+    if not hand and Junk.FoodOrDrink(f, flags) then info.why = "food or drink" return "keep", info end
+    if not hand then
+        local kind = Junk.KeptKind(id, f, q, ctx)
+        if kind then info.why = kind return "keep", info end
+        if q == 1 then
+            local why = Junk.WhiteKeep(id, f, sf, ctx)
+            if why then info.why = why return "keep", info end
+        elseif q == 0 then
+            local why = Junk.NeverSet()[id] and "used or turned in by players" or Junk.GreyKeep(id, f, sf, ctx)
+            if why then info.why = why return "keep", info end
+        end
+        if q > Junk.QualityCap() then
+            info.why = Junk.QualityCap() == 0 and "not grey (Sell junk: gray only)" or "better than white"
+            return "keep", info
+        end
+    end
+    local grey = q == 0
+    -- Bound to you and not grey: no auction to weigh it against (a quest
+    -- reward kept for later, say), so it stays; "Always sell" too.
+    if not grey and (f.bind == 1 or sf.bound) then info.why = "bound to you: no auction to compare" return "keep", info end
+    -- Gear that can be bound (bind on equip / use, or not said) when the game
+    -- does not say whether this one is (Classic Era has no C_Item.IsBound):
+    -- it may have been worn, so it stays.
+    if not grey and f.gear and f.bind ~= 0 then
+        local known
+        if ctx.bag and ctx.slot then known = sf.boundKnown else known = ns.Utils.CanTellBound() end
+        if not known then info.why = "may be bound to you (the game does not say)" return "keep", info end
+    end
+    if hand then info.why = Junk.HAND_WHY return "junk", info end
+    -- A random suffix ("of the Monkey"): prices are kept per item, not per
+    -- suffix, so a dear suffix would be weighed with a cheap one's price.
+    if not grey and ctx.link and Junk.RandomSuffix(ctx.link) then
+        info.why = "random enchantment: no price for this one" return "unknown", info
+    end
+    local _, _, sv = Market.SaleValue(id, { grey = true })
+    if not (sv and sv.p) then
+        if grey and d.sellJunkGrayNoData then info.why = "grey, never seen on the Auction House" return "junk", info end
+        info.why = "no Auction House price" return "unknown", info
+    end
+    -- One auction of the stack you hold (at most a full stack) pays one deposit.
+    local units = math.max(1, math.min(math.floor(ctx.units or 1), f.stack or 1))
+    local dep, depFrom = Junk.Deposit(id, units, ctx.bag, ctx.slot, f)
+    info.p, info.units, info.deposit, info.depositFrom, info.t = sv.p, units, dep, depFrom, sv.t
+    info.net = sv.p * (1 - Market.CUT) - dep / units
+    -- A price older than the last full scan (the item was not in it) or
+    -- than sellJunkScanHours, of unknown age, or marked stale: the market
+    -- may have moved, so its value is unknown. A grey follows the "never
+    -- seen" setting, and only when even that old price says junk.
+    if Junk.PriceTooOld(sv) then
+        info.why = "price too old"
+        if grey and d.sellJunkGrayNoData and f.sell >= info.net then return "junk", info end
+        return "unknown", info
+    end
+    if f.sell >= info.net then info.why = "the vendor pays more" return "junk", info end
+    info.why = "the Auction House pays more"
+    return "keep", info
+end
+
+-- Your bags, slot by slot: junk to sell (cheapest stack first, so the
+-- vendor's buyback keeps the dearest), and how many units were left out
+-- because their value is unknown. { bag, slot, id, link, n, vendor, total }.
+-- The lists a vendor visit keeps (plan and tracked-craft materials, set
+-- items, worn items): the plan list is the memo keyed on what changes the
+-- plan (Junk.ReagentKey: not bags or money, so a sale never rebuilds it);
+-- the set and worn lists are read again when the game says your equipment or
+-- sets changed (gearDirty, from the events). Built in the visit's background
+-- job, where the plan pauses between skill points.
+function Junk.VisitLists(old)
+    local l = old or {}
+    l.reagents = Junk.Reagents()
+    Junk.KeepIds()
+    if not old or l.gearDirty then l.sets, l.equipped, l.gearDirty = Junk.SetItems(), Junk.EquippedItems(), nil end
+    return l
+end
+
+-- Your bags, slot by slot (see above). Each slot is one step of a job
+-- (Data.Step): its tooltip data and price lookups take a while.
+function Junk.List(lists)
+    local reagents = lists and lists.reagents or Junk.Reagents()
+    local sets = lists and lists.sets or Junk.SetItems()
+    local equipped = lists and lists.equipped or Junk.EquippedItems()
+    local units, slots, families = {}, {}, {}
+    ns.Utils.EachBagSlot(function(bag, slot, link)
+        local id = tonumber(link:match("item:(%d+)"))
+        if not id then return end
+        local n, counted = ns.Utils.SlotCount(bag, slot)
+        units[id] = (units[id] or 0) + n
+        if families[bag] == nil then families[bag] = Junk.BagFamily(bag) or false end
+        slots[#slots + 1] = { bag = bag, slot = slot, id = id, link = link, n = n, counted = counted }
+    end)
+    local out, unknown = {}, 0
+    for _, e in ipairs(slots) do
+        ns.Data.Step()
+        local sf = SlotFacts(e.bag, e.slot)
+        local verdict, info = Junk.Classify(e.id, { bag = e.bag, slot = e.slot, link = e.link, units = units[e.id], facts = sf,
+            reagents = reagents, sets = sets, equipped = equipped, bagFamily = families[e.bag] or nil })
+        if verdict == "junk" then
+            e.vendor, e.total = info.vendor, info.vendor * e.n
+            out[#out + 1] = e
+        elseif info.confirm == "conjured" then
+            Junk.SayConjured(e.id, e.link)
+        elseif verdict == "unknown" then
+            unknown = unknown + e.n
+            -- Not in the item cache: ask for it, a later re-count may find it junk.
+            if info.why == "not loaded yet" and C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then
+                pcall(C_Item.RequestLoadItemDataByID, e.id)
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.total ~= b.total then return a.total < b.total end
+        if a.bag ~= b.bag then return a.bag < b.bag end
+        return a.slot < b.slot
+    end)
+    return out, unknown
+end
+
+-- The scan gate: true when a full scan of this realm-faction was read whole
+-- within sellJunkScanHours; and its time (nil: none known).
+function Junk.ScanGate()
+    local H = ns.AHHelper
+    local t = H and type(H.LastFullScan) == "function" and H.LastFullScan() or nil
+    local hours = Num(jdb().sellJunkScanHours) or 12
+    if not t then return false, nil end
+    return time() - t <= hours * 3600, t
+end
+
+local function HoursAgo(t)
+    local h = math.floor((time() - t) / 3600)
+    return h < 1 and "under 1 h ago" or (h .. " h ago")
+end
+Junk.HoursAgo = HoursAgo
+
+function Junk.StatusText()
+    local d = jdb()
+    local ok, t = Junk.ScanGate()
+    local scan = t and ("last full scan " .. HoursAgo(t)) or "no full scan of this realm yet"
+    if not d.sellJunk then return "Off  ·  " .. scan end
+    if ok then return Style.HEX.good .. "Sells at the next vendor|r  ·  " .. scan end
+    return Style.HEX.gold .. "Waiting for a full Auction House scan|r  ·  " .. scan .. " (needs one within "
+        .. (Num(d.sellJunkScanHours) or 12) .. " h)"
+end
+
+function Junk.MerchantOpen() return Junk.state.merchant == true end
+
+---------------------------------------------------------------------------
+-- Selling
+---------------------------------------------------------------------------
+local run                       -- the sale in progress, nil when none
+local selling, refusedNow       -- inside our own sale call; the game refused that call
+local lastUseAt                 -- GetTime() of our last sale call
+-- A refusal (ADDON_ACTION_BLOCKED / FORBIDDEN naming TALOD) up to this many
+-- seconds after a sale call is that call's: the game may say it a frame later.
+Junk.REFUSAL_WINDOW = 2
+
+local MERCHANT_TYPE = (Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType.Merchant) or 5
+
+-- One sale: true when the call went through (the money comes later, or not).
+local function UseSlot(bag, slot)
+    local use = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+    if type(use) ~= "function" then return false end
+    selling, refusedNow = true, false
+    lastUseAt = GetTime()
+    local ok = pcall(use, bag, slot)
+    selling = false
+    return ok and not refusedNow
+end
+
+local function Money() return Num(S.Call(GetMoney)) end
+
+-- Windows where using a bag item puts it somewhere (or that mean no vendor
+-- is in front of you): while one is open nothing is sold.
+local OTHER_WINDOWS = { "TradeFrame", "SendMailFrame", "MailFrame", "BankFrame", "GuildBankFrame", "AuctionFrame",
+    "AuctionHouseFrame" }
+local function Shown(name)
+    local f = _G[name]
+    if type(f) ~= "table" or type(f.IsShown) ~= "function" then return false end
+    local ok, v = pcall(f.IsShown, f)
+    return ok and S.Value(v) == true
+end
+
+-- The second gate, right before every sale (besides our MERCHANT_SHOW
+-- flag): Sell junk still on, the game says a vendor is open (the merchant
+-- interaction, else its window), nothing on the cursor, no spell waiting for
+-- an item target, no trade, mail, bank or auction window. Otherwise a "use"
+-- could equip or hand over an item, or put a spell (Disenchant, an enchant,
+-- a stone, a poison) on it. Returns false and why.
+function Junk.SafeToSell()
+    if not Junk.state.merchant then return false, "closed" end
+    if not jdb().sellJunk then return false, "off" end
+    local PIM = C_PlayerInteractionManager
+    if type(PIM) == "table" and type(PIM.IsInteractingWithNpcOfType) == "function" then
+        if S.Value(S.Call(PIM.IsInteractingWithNpcOfType, MERCHANT_TYPE)) ~= true then return false, "no vendor" end
+    elseif not Shown("MerchantFrame") then
+        return false, "no vendor"
+    end
+    if type(CursorHasItem) == "function" and S.Value(S.Call(CursorHasItem)) then return false, "cursor" end
+    -- An unknown answer (secret) counts as a spell waiting: never sell then.
+    -- Each asked on its own (a missing one never skips the other).
+    local function Waiting(fn)
+        if type(fn) ~= "function" then return false end
+        local v, secret = S.Call(fn)
+        return secret or (v ~= false and v ~= nil)
+    end
+    if Waiting(SpellIsTargeting) then return false, "targeting" end
+    if Waiting(CursorHasSpell) then return false, "targeting" end
+    for _, name in ipairs(OTHER_WINDOWS) do
+        if Shown(name) then return false, "window" end
+    end
+    return true
+end
+
+-- Whether a sold slot no longer holds what we sold (then the sale went through).
+local function SlotGone(p)
+    local C = C_Container or {}
+    local link = S.Call(C.GetContainerItemLink or GetContainerItemLink, p.bag, p.slot)
+    if link ~= p.link then return true end
+    return ns.Utils.SlotCount(p.bag, p.slot) ~= p.n
+end
+
+-- Notes the sales whose slot has emptied (once gone, always gone: an item
+-- bought back into that slot later is not our sale undone).
+local function Watch(r)
+    for _, p in ipairs(r.pending) do
+        if not p.gone and SlotGone(p) then p.gone = true end
+    end
+end
+
+-- The next pass: the junk in your bags now that was there when the vendor
+-- opened (the same slot and item; an item that was not loaded yet then is
+-- in it too), minus slots given up on. Never an item bought or bought back
+-- during the visit: a slot we sold from that holds the item again was
+-- bought back, and that item is kept for the session. Returns the junk
+-- units left (of those slots).
+local UNCOUNTED = "?"    -- run.present: the game did not say the slot's count
+local function NewQueue(r, list, unknown)
+    Watch(r)
+    local sold = {}
+    for _, p in ipairs(r.pending) do if p.gone then sold[p.key] = true end end
+    r.queue, r.i, r.unknown = {}, 1, unknown
+    local count = 0
+    r.grown, r.uncounted = 0, 0
+    for _, e in ipairs(list) do
+        local key = e.bag .. ":" .. e.slot .. ":" .. e.link
+        local start = r.present[key]
+        if sold[key] then
+            Junk.state.kept[e.id] = true
+        elseif start and (start == UNCOUNTED or e.counted == false) then
+            -- The game did not say how many (at the start or now): whether
+            -- bought units merged in cannot be told, so the slot stays.
+            r.uncounted = r.uncounted + e.n
+        elseif type(start) == "number" and e.n > start then
+            -- Units bought at this vendor stacked onto it: the whole stack stays.
+            r.grown = r.grown + e.n
+        elseif start then
+            -- The lowest count seen is the one compared: a stack split and
+            -- then grown again (bought units merged in) still stays.
+            if type(start) == "number" and e.n < start then r.present[key] = e.n end
+            count = count + e.n
+            if (r.tries[key] or 0) < Junk.MAX_TRIES and not r.failed[key] then
+                e.key = key
+                r.queue[#r.queue + 1] = e
+            end
+        end
+    end
+    return count
+end
+
+function Junk.Running() return run ~= nil end
+function Junk.Run() return run end
+
+-- Sorting your bags (the plan list, then every slot) is a background job:
+-- with a big profession plan or many items it takes tens of ms, more than a
+-- frame may. Nothing is sold until the whole list is sorted; r.sorted holds
+-- it then ({ list, unknown }), and the step builds the queue from it.
+Junk.SORT_JOB = "junk:sort"
+local function SortBags(r)
+    r.sorting, r.sorted, r.askedSort = true, nil, true
+    ns.Data.Background(Junk.SORT_JOB, function()
+        if run ~= r then return end
+        r.lists = Junk.VisitLists(r.lists)
+        local list, unknown = Junk.List(r.lists)
+        if run == r then r.sorted = { list = list, unknown = unknown } end
+    end, nil, { early = true, done = function() r.sorting = nil end })
+end
+Junk.SortBags = SortBags
+
+-- Starts a sale (at the vendor window): only what is in the bags is read
+-- now, the rest in the background. Selling begins once that is done.
+function Junk.Start(mode)
+    if run then return false end
+    run = { mode = mode, tries = {}, failed = {}, pending = {}, deltas = {}, present = {}, received = 0, units = 0,
+        gap = Junk.PASS_GAP, flat = 0, money = Money(), started = GetTime(), first = true, queue = {}, i = 1 }
+    -- What is in the bags now, with each slot's count: the only slots this
+    -- visit may sell, and never once the stack has grown (bought units merged in).
+    ns.Utils.EachBagSlot(function(bag, slot, link)
+        local n, counted = ns.Utils.SlotCount(bag, slot)
+        run.present[bag .. ":" .. slot .. ":" .. link] = counted and n or UNCOUNTED
+    end)
+    SortBags(run)
+    return true
+end
+
+local function Report(r)
+    local stayed = r.stayed or 0
+    if r.units > 0 then
+        local line = string.format("%d junk item%s sold for %s", r.units, r.units == 1 and "" or "s", ns.Coins(r.received))
+        if (r.unknown or 0) > 0 then line = line .. string.format(" (%d kept: value unknown)", r.unknown) end
+        if (r.grown or 0) > 0 then line = line .. string.format(" (%d kept: you added to the stack)", r.grown) end
+        if (r.uncounted or 0) > 0 then line = line .. string.format(" (%d kept: count unknown)", r.uncounted) end
+        if stayed > 0 then line = line .. string.format(" (%d the vendor did not take)", stayed) end
+        ns.Print(line .. "." .. Junk.ListLink() .. " " .. Junk.BUYBACK_NOTE)
+    elseif stayed > 0 and r.attempted then
+        ns.Print(string.format("Sell junk: the vendor took nothing (%d item%s stayed).", stayed, stayed == 1 and "" or "s"))
+    end
+end
+
+-- Ends the sale; the chat line follows once the money for it is in (or
+-- REPORT_WAIT s later: a sale the server dropped never pays).
+local REPORT_WAIT = 1.5
+local function Stop(why)
+    local r = run
+    if not r then return end
+    run = nil
+    if r.sorting then ns.Data.Cancel(Junk.SORT_JOB) r.sorting = nil end
+    -- Stopped before its first sale: nothing to report (the last report stays).
+    if r.first then return end
+    r.stopped, r.endedAt = why, GetTime()
+    r.reportAt = GetTime() + REPORT_WAIT
+    Junk.last = r
+end
+Junk.Stop = Stop
+
+-- Money in, matched to our own sales whose slot has emptied (one sale,
+-- several, or all of them). Money that matches nothing yet waits (the bag
+-- may show the item gone a moment after the money); money that never
+-- matches (another addon selling, a refund) is never counted, and a sale
+-- whose item is still in its slot is never paid.
+local function Match(open, delta)
+    for _, p in ipairs(open) do if p.expect == delta then return { p } end end
+    if #open > 10 then return nil end
+    for mask = 1, 2 ^ #open - 1 do
+        local sum, set, m = 0, {}, mask
+        for k = 1, #open do
+            if m % 2 == 1 then sum = sum + open[k].expect set[#set + 1] = open[k] end
+            m = math.floor(m / 2)
+        end
+        if sum == delta then return set end
+    end
+    return nil
+end
+
+local function Settle(r)
+    if #r.deltas == 0 then return end
+    Watch(r)
+    local i = 1
+    while i <= #r.deltas do
+        local open = {}
+        for _, p in ipairs(r.pending) do if p.gone and not p.paid then open[#open + 1] = p end end
+        local pick = #open > 0 and Match(open, r.deltas[i]) or nil
+        if pick then
+            table.remove(r.deltas, i)
+            for _, p in ipairs(pick) do
+                p.paid = true
+                Junk.state.confirmed = true
+                r.received = r.received + p.expect
+                r.units = r.units + p.n
+                Junk.AddSold(p.link, p.n, p.expect)
+            end
+        else
+            i = i + 1
+        end
+    end
+end
+Junk.Settle = Settle
+
+-- At the report: money still unmatched against sales whose slots emptied
+-- but that were paid less than their sell price (a damaged item: the repair
+-- cost comes off). Smallest amounts first, each goes to the one emptied sale
+-- it can only be (or to the several whose money came in one change), and
+-- only when nothing else could be it: never more than the sales' sell
+-- prices, never under SHORT_FLOOR of them, never a sale still in its slot.
+-- When two different sales (or sets) fit, or another amount could be the
+-- same sale's, nothing is claimed: money from another addon selling at the
+-- same vendor is never counted as ours. Counted at what the game paid.
+local SHORT_MAX = 10      -- emptied, unpaid sales weighed together at most
+-- A damaged item still pays at least this share of its sell price
+-- [VERIFY: the lowest payout of a broken item on Forever / Era].
+local SHORT_FLOOR = 0.1
+local function ShortFits(d, sum) return d < sum and d >= sum * SHORT_FLOOR end
+-- Sales the game pays alike (same item, count and price): either is right.
+local function SaleClass(p) return tostring(p.link) .. "|" .. tostring(p.n) .. "|" .. tostring(p.expect) end
+
+local function ShortOpen(r)
+    local open = {}
+    for _, p in ipairs(r.pending) do
+        if p.gone and not p.paid and #open < SHORT_MAX then open[#open + 1] = p end
+    end
+    return open
+end
+
+-- The sales amount d (at r.deltas[at]) can only be, or nil.
+local function ShortPick(r, open, d, at)
+    -- Other positive amounts that one sale of this class could also be.
+    local function Rivals(class, expect)
+        local n = 0
+        for j, d2 in ipairs(r.deltas) do
+            if j ~= at and d2 > 0 and ShortFits(d2, expect) then n = n + 1 end
+        end
+        return n
+    end
+    local class, first, count = nil, nil, 0
+    for _, p in ipairs(open) do
+        if ShortFits(d, p.expect) then
+            local k = SaleClass(p)
+            if class and k ~= class then return nil end        -- two different sales fit
+            class, first = k, first or p
+        end
+    end
+    if class then
+        for _, p in ipairs(open) do if SaleClass(p) == class then count = count + 1 end end
+        if Rivals(class, first.expect) + 1 > count then return nil end
+        return { first }
+    end
+    -- Several sales paid in one change: one set of sales, alike or not.
+    local found, sig
+    for mask = 1, 2 ^ #open - 1 do
+        local sum, set, keys, m = 0, {}, {}, mask
+        for k = 1, #open do
+            if m % 2 == 1 then
+                sum = sum + open[k].expect
+                set[#set + 1] = open[k]
+                keys[#keys + 1] = SaleClass(open[k])
+            end
+            m = math.floor(m / 2)
+        end
+        if #set >= 2 and ShortFits(d, sum) then
+            table.sort(keys)
+            local this = table.concat(keys, "~")
+            if sig and this ~= sig then return nil end
+            found, sig = found or set, this
+        end
+    end
+    if not found then return nil end
+    for _, p in ipairs(found) do
+        if Rivals(SaleClass(p), p.expect) > 0 then return nil end
+    end
+    return found
+end
+
+local function SettleShort(r)
+    Watch(r)
+    local claimed = true
+    while claimed do
+        claimed = false
+        local order = {}
+        for i, d in ipairs(r.deltas) do if d > 0 then order[#order + 1] = i end end
+        table.sort(order, function(a, b) return r.deltas[a] < r.deltas[b] end)
+        for _, i in ipairs(order) do
+            local d = r.deltas[i]
+            local set = ShortPick(r, ShortOpen(r), d, i)
+            if set then
+                table.remove(r.deltas, i)
+                local total = 0
+                for _, p in ipairs(set) do total = total + p.expect end
+                r.received = r.received + d
+                local left = d
+                for k, p in ipairs(set) do
+                    p.paid = true
+                    r.units = r.units + p.n
+                    -- What the game paid, shared by sell price (the rest on the last).
+                    local copper = k == #set and left or math.floor(d * p.expect / total)
+                    left = left - copper
+                    Junk.AddSold(p.link, p.n, copper)
+                end
+                claimed = true
+                break
+            end
+        end
+    end
+end
+
+local function Unpaid(r)
+    for _, p in ipairs(r.pending) do if not p.paid then return true end end
+    return false
+end
+
+-- From the tick: the chat line of the last sale, once.
+function Junk.ReportDue()
+    local r = Junk.last
+    if not r or r.reported or not r.reportAt then return end
+    Settle(r)
+    if Unpaid(r) and GetTime() < r.reportAt then return end
+    r.reported = true
+    SettleShort(r)
+    Report(r)
+end
+
+function Junk.OnMoney()
+    local r = run or (Junk.last and GetTime() - (Junk.last.endedAt or 0) < 5 and Junk.last) or nil
+    if not r then return end
+    local now = Money()
+    if not now or not r.money then r.money = now return end
+    local delta = now - r.money
+    r.money = now
+    if delta <= 0 then return end
+    r.deltas[#r.deltas + 1] = delta
+    Settle(r)
+end
+
+-- Right before a sale: the same item and count in that slot, still junk,
+-- the vendor still open (both gates), out of combat.
+local function StillJunk(e)
+    if not Junk.SafeToSell() or InCombatLockdown() or ns.InCombat() then return false end
+    local C = C_Container or {}
+    local link = S.Call(C.GetContainerItemLink or GetContainerItemLink, e.bag, e.slot)
+    if link ~= e.link then return false end
+    local sf = SlotFacts(e.bag, e.slot)
+    if sf.locked or (sf.n and sf.n ~= e.n) then return false end
+    local start = run and run.present[e.key]
+    if type(start) == "number" and type(sf.n) == "number" and sf.n > start then return false end
+    local units = ns.Utils.ItemCount(e.id)
+    local lists = run and run.lists or {}
+    if lists.gearDirty then return false end   -- re-checked at the next pass with fresh lists
+    -- Worn right now, read live: the bag change of equipping an item can come a
+    -- frame before PLAYER_EQUIPMENT_CHANGED marks the visit's worn list stale.
+    if Junk.WornNow(e.id) then return false end
+    return Junk.Classify(e.id, { bag = e.bag, slot = e.slot, link = e.link, units = units, facts = sf,
+        bagFamily = Junk.BagFamily(e.bag), reagents = lists.reagents, sets = lists.sets, equipped = lists.equipped }) == "junk"
+end
+
+local function SellNext(limit)
+    local r = run
+    local n = 0
+    -- Until the game has paid for one sale this session, one at a time: a
+    -- refusal that comes a frame later then stops it after one try.
+    if not Junk.state.confirmed then limit = 1 end
+    while r and run == r and n < limit and r.i <= #r.queue do
+        local safe, why = Junk.SafeToSell()
+        if not safe then Stop(why) return n end
+        local e = r.queue[r.i]
+        r.i = r.i + 1
+        if StillJunk(e) then
+            r.tries[e.key] = (r.tries[e.key] or 0) + 1
+            r.attempted = true
+            if UseSlot(e.bag, e.slot) then
+                r.pending[#r.pending + 1] = { key = e.key, bag = e.bag, slot = e.slot, link = e.link, n = e.n,
+                    expect = e.vendor * e.n, at = GetTime() }
+            else
+                -- The game refused or the call failed: never offered again.
+                r.failed[e.key] = true
+                if refusedNow then Stop("refused") return n end
+            end
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- One step of the sale (every tick).
+function Junk.Step(limit)
+    local r = run
+    if not r then return end
+    if Junk.state.refused then Stop("refused") return end
+    if not jdb().sellJunk then Stop("off") return end
+    if not Junk.state.merchant then Stop("closed") return end
+    if InCombatLockdown() or ns.InCombat() then Stop("combat") return end
+    local safe, why = Junk.SafeToSell()
+    if not safe then Stop(why) return end
+    Watch(r)
+    Settle(r)
+    -- The bags are being sorted (at the start, or for a re-count): no sale
+    -- until the whole list is in.
+    if r.sorting then return end
+    if r.first or r.waitUntil then
+        if not r.sorted then
+            if r.waitUntil and GetTime() < r.waitUntil then return end
+            -- The sort ended without a list (an error): nothing more this visit.
+            if r.askedSort then Stop("error") return end
+            SortBags(r)
+            return
+        end
+    end
+    if r.first then
+        local s = r.sorted
+        r.first, r.sorted, r.askedSort = nil, nil, nil
+        r.count = NewQueue(r, s.list, s.unknown)
+        if #r.queue == 0 then
+            -- Nothing to sell: ends quietly (no chat line, the last report kept).
+            run = nil
+            return
+        end
+    elseif r.waitUntil then
+        local s = r.sorted
+        r.waitUntil, r.sorted, r.askedSort = nil, nil, nil
+        -- The re-count: falling = keep going (the gap grows); rising = items
+        -- just loaded, keep going; flat = dropped or refused, wait longer,
+        -- then stop.
+        local count = NewQueue(r, s.list, s.unknown)
+        if count == 0 then r.stayed = 0 Stop("done") return end
+        if count < r.count then
+            r.flat, r.gap = 0, math.min(Junk.MAX_GAP, r.gap * 1.5)
+        elseif count > r.count then
+            r.flat = 0
+        else
+            r.flat = r.flat + 1
+            r.gap = math.min(Junk.MAX_GAP, r.gap * 2)
+        end
+        r.count = count
+        if r.flat >= Junk.FLAT_PASSES or #r.queue == 0 then r.stayed = count Stop("done") return end
+    end
+    SellNext(limit or Junk.SELL_PER_TICK)
+    if run == r and r.i > #r.queue then r.waitUntil = GetTime() + r.gap end
+end
+
+-- Buyback: whatever you buy back from a vendor is kept for the session
+-- (the game's own button; TALOD only watches it). The list is read when it
+-- changes, since the item may leave it as the button is pressed.
+Junk.buyback = {}
+function Junk.ReadBuyback()
+    if type(GetNumBuybackItems) ~= "function" or type(GetBuybackItemLink) ~= "function" then return end
+    local out = {}
+    for i = 1, math.min(Num(S.Call(GetNumBuybackItems)) or 0, 12) do out[i] = S.Call(GetBuybackItemLink, i) end
+    Junk.buyback = out
+end
+function Junk.OnBuyback(index)
+    local link = type(GetBuybackItemLink) == "function" and S.Call(GetBuybackItemLink, index) or nil
+    if type(link) ~= "string" then link = Junk.buyback[index] end
+    local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+    if id then Junk.state.kept[id] = true end
+end
+function Junk.HookBuyback()
+    if type(BuybackItem) ~= "function" or Junk.hookedBuyback == BuybackItem then return end
+    hooksecurefunc("BuybackItem", function(index) Junk.OnBuyback(index) end)
+    Junk.hookedBuyback = BuybackItem
+end
+
+---------------------------------------------------------------------------
+-- The vendor window
+---------------------------------------------------------------------------
+-- EllesmereUI's own auto-sell sells every grey: its one known setting
+-- (EllesmereUIDB.autoSellJunk) is read, read only, to say so once (TALOD
+-- works alongside it and never changes it). nil when it cannot be read.
+function Junk.OtherAutoSell()
+    local ok, v = pcall(function()
+        local db = rawget(_G, "EllesmereUIDB")
+        if type(db) ~= "table" then return nil end
+        local on = rawget(db, "autoSellJunk")
+        if type(on) ~= "boolean" then return nil end
+        return on
+    end)
+    if not ok then return nil end
+    return v
+end
+
+local function ClashNotice()
+    if Junk.state.clashChecked then return end
+    Junk.state.clashChecked = true
+    if Junk.OtherAutoSell() == true then
+        ns.Print("EllesmereUI's Auto Sell Junk is also on and sells every gray item; turn it off there to let " .. ns.NAME .. " decide.")
+    end
+end
+
+function Junk.SayWaiting(force)
+    if Junk.state.waitingSaid and not force then return end
+    Junk.state.waitingSaid = true
+    local _, t = Junk.ScanGate()
+    ns.Print("Sell junk is waiting for a full Auction House scan (last: " .. (t and HoursAgo(t) or "never") .. ").")
+end
+
+function Junk.OnMerchantShow()
+    Junk.state.merchant = true
+    -- A new visit: a conjured item held back is named in chat again, once.
+    Junk.state.conjuredSaid = {}
+    Junk.HookBuyback()
+    Junk.ReadBuyback()
+    local d = jdb()
+    if not d.sellJunk then return end
+    ClashNotice()
+    if InCombatLockdown() or ns.InCombat() then return end
+    if IsShiftKeyDown and IsShiftKeyDown() then return end
+    if not Junk.ScanGate() then Junk.SayWaiting() return end
+    -- The game refused an addon sale this session: no more tries until /reload.
+    if Junk.state.refused then return end
+    Junk.Start("auto")
+end
+
+function Junk.OnMerchantClosed()
+    Junk.state.merchant = false
+    if run then Stop("closed") end
+end
+
+local function OnJunkEvent(event, ...)
+    if event == "MERCHANT_SHOW" then
+        Junk.OnMerchantShow()
+    elseif event == "MERCHANT_CLOSED" then
+        Junk.OnMerchantClosed()
+    elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+        if S.Value((...)) == MERCHANT_TYPE then Junk.OnMerchantClosed() end
+    elseif event == "PLAYER_MONEY" then
+        Junk.OnMoney()
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        if run then Stop("combat") end
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" or event == "EQUIPMENT_SETS_CHANGED" then
+        if run and run.lists then run.lists.gearDirty = true end
+    elseif event == "MERCHANT_UPDATE" then
+        Junk.ReadBuyback()
+    elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        -- A refusal naming TALOD inside our own sale call, or shortly after
+        -- one (the game may say it a frame later): no more tries this session.
+        if S.Value((...)) ~= ADDON_NAME then return end
+        if not (selling or (lastUseAt and GetTime() - lastUseAt <= Junk.REFUSAL_WINDOW)) then return end
+        if selling then refusedNow = true end
+        Junk.state.refused = true
+        if run then Stop("refused") end
+        if not Junk.state.refusedSaid then
+            Junk.state.refusedSaid = true
+            ns.Print("Sell junk: the game does not let " .. ns.NAME .. " sell items at vendors here, so it stops "
+                .. "trying until you reload. Nothing else was sold.")
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Tooltip, item menu, settings, command
+---------------------------------------------------------------------------
+local function JunkSection(t, id)
+    if not jdb().sellJunkTooltip then return end
+    local f = Facts(id)
+    if not f or not f.sell or f.sell <= 0 then return end   -- no line, as before
+    local bags = ns.Data.Bags()
+    -- The plan list is never built in the hover's frame: the last one built
+    -- serves meanwhile, or "?" before the first; the tooltip is drawn again
+    -- once the background build lands, if it still shows this item.
+    local reagents, older = Junk.ReagentsLater(function() ns.Tooltip.RefreshItem(id) end)
+    reagents = reagents or older
+    if not reagents then
+        t:Pair("Junk", "?", "unknown")
+        t:More("reading your profession plan")
+        return
+    end
+    local verdict, info = Junk.Classify(id, { units = bags[id] and bags[id].n or 1, reagents = reagents })
+    if info.why == "no vendor price" or info.why == "not loaded yet" then return end
+    local Money = ns.Money
+    if verdict == "unknown" then
+        t:Pair("Junk", "?", "unknown")
+        t:More(info.why)
+    elseif verdict == "junk" then
+        if info.net then
+            -- Rounded down: a net a fraction under the vendor price never reads as equal to it.
+            t:Pair("Junk", "vendor " .. Money(info.vendor) .. " vs AH " .. Money(math.max(0, math.floor(info.net))) .. " net", "bad")
+        else
+            t:Pair("Junk", "vendor " .. Money(info.vendor) .. "  ·  " .. info.why, "bad")
+        end
+    elseif info.net then
+        t:Pair("Keep", "AH " .. Money(info.net) .. " net vs vendor " .. Money(info.vendor), "good")
+    else
+        t:Pair("Keep", info.why, "good")
+        -- Bought back: kept until /reload; Never sell keeps it for good.
+        if Junk.state.kept[id] then t:More("to keep it for good: Never sell (right-click it in Auction House › Sell)") end
+    end
+    if info.net then
+        local ok, at = Junk.ScanGate()
+        if not ok then t:More(at and ("prices from a scan " .. HoursAgo(at)) or "no full scan yet", "gold") end
+    end
+end
+Junk.TooltipSection = JunkSection
+ns.Tooltip.AddItemSection("junk", 25, JunkSection)
+
+---------------------------------------------------------------------------
+-- Always sell / Never sell: one mark per item, account-wide.
+-- sellJunkMarks[id] = "always" | "never" is what every 0.34 version reads;
+-- the time an item went on its list is kept beside it in sellJunkMarkedAt
+-- (Store.DEFS), so an older version still reads and keeps the marks.
+---------------------------------------------------------------------------
+Junk.MARK_LABEL = { always = "Always sell", never = "Never sell" }
+
+local function MarkTable() local m = jdb().sellJunkMarks return type(m) == "table" and m or nil end
+local function MarkTimes() local m = jdb().sellJunkMarkedAt return type(m) == "table" and m or nil end
+
+-- mark ("always" / "never" / nil), the time it was set (nil: before times were kept).
+-- Dates kept for an item on no list when this session began (an older
+-- version took it off and left its date): kept in the save, never shown.
+local orphanAt
+local function Orphans()
+    if orphanAt then return orphanAt end
+    orphanAt = {}
+    local m, at = MarkTable(), MarkTimes()
+    for id in pairs(at or {}) do
+        local mark = m and m[id]
+        if mark ~= "always" and mark ~= "never" then orphanAt[id] = true end
+    end
+    return orphanAt
+end
+Junk.Orphans = Orphans
+
+function Junk.Mark(id)
+    local m = MarkTable()
+    local mark = m and m[id]
+    if mark ~= "always" and mark ~= "never" then return nil end
+    local at = MarkTimes()
+    if Orphans()[id] then return mark, nil end
+    return mark, at and Num(at[id]) or nil
+end
+
+-- Never / always sell one item (nil: back to the rule). at: the time it went
+-- on the list (an undo puts the old one back); now when it changes list.
+-- undated: put back without a date (an undo of a mark kept from before dates).
+function Junk.SetMark(id, mark, at, undated)
+    if type(id) ~= "number" then return end
+    local d = jdb()
+    if type(d.sellJunkMarks) ~= "table" then d.sellJunkMarks = {} end
+    mark = (mark == "never" or mark == "always") and mark or nil
+    Orphans()
+    local was = d.sellJunkMarks[id]
+    d.sellJunkMarks[id] = mark
+    if mark ~= was or Num(at) or undated then
+        if type(d.sellJunkMarkedAt) ~= "table" then d.sellJunkMarkedAt = {} end
+        d.sellJunkMarkedAt[id] = mark and (Num(at) or (not undated and time()) or nil) or nil
+        orphanAt[id] = nil
+    end
+    ns.Data.Changed("junk")
+end
+
+-- One click: on that list, or off it when it is there already.
+function Junk.ToggleMark(id, mark)
+    local cur = Junk.Mark(id)
+    Junk.SetMark(id, cur ~= mark and mark or nil)
+    return Junk.Mark(id)
+end
+
+-- { { id, at } } of one list, in no order.
+function Junk.MarkList(which)
+    local out, m, times = {}, MarkTable(), MarkTimes()
+    for id, mark in pairs(m or {}) do
+        if mark == which and type(id) == "number" then out[#out + 1] = { id = id, at = times and Num(times[id]) or nil } end
+    end
+    return out
+end
+
+-- How many items each list holds.
+function Junk.MarkCounts()
+    local a, n = 0, 0
+    for _, mark in pairs(MarkTable() or {}) do
+        if mark == "always" then a = a + 1 elseif mark == "never" then n = n + 1 end
+    end
+    return a, n
+end
+
+local ALWAYS_TIP = { "Always sell", Junk.HAND_WHY, "Click again to take it off the list." }
+local NEVER_TIP = { "Never sell", "Sell junk always keeps it, whatever it is worth.", "Click again to take it off the list." }
+Junk.ALWAYS_TIP, Junk.NEVER_TIP = ALWAYS_TIP, NEVER_TIP
+
+-- The right-click menu of an item wherever it shows (Style.ContextMenu spec):
+-- each list one click on and off (picking the other list moves it), and Clear.
+function Junk.ItemMenu(id)
+    if type(id) ~= "number" then return nil end
+    local mark = Junk.Mark(id)
+    return { title = Market.ItemText(id), sub = "Sell junk", items = {
+        { label = "Always sell", selected = mark == "always", pick = function() Junk.ToggleMark(id, "always") end,
+            notes = mark == "always" and { { "on the list", "muted" } } or nil, tooltip = ALWAYS_TIP },
+        { label = "Never sell", selected = mark == "never", pick = function() Junk.ToggleMark(id, "never") end,
+            notes = mark == "never" and { { "on the list", "muted" } } or nil, tooltip = NEVER_TIP },
+        { label = "Clear", disabled = mark == nil, why = "it is on neither list", pick = function() Junk.SetMark(id, nil) end,
+            tooltip = { "Clear", "Takes it off Always sell and Never sell: the junk rule decides again." } },
+    } }
+end
+
+---------------------------------------------------------------------------
+-- Finding an item from what a player typed: a link, an ID, or a name the
+-- game has loaded or TALOD has seen (auction looks, recipe data, bags,
+-- sales, the lists). A name is matched whole; a part only suggests.
+---------------------------------------------------------------------------
+local function Trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function LinkName(link) return type(link) == "string" and link:match("|h%[(.-)%]|h") or nil end
+
+local function GameName(id)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local name = type(fn) == "function" and S.Call(fn, id) or nil
+    if (type(name) ~= "string" or name == "") and C_Item and C_Item.GetItemNameByID then
+        name = S.Call(C_Item.GetItemNameByID, id)
+    end
+    return type(name) == "string" and name ~= "" and name or nil
+end
+Junk.GameName = GameName
+
+-- An item the game (or the data TALOD has) knows by this ID.
+local function KnownId(id)
+    if GameName(id) then return true end
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if type(instant) == "function" and S.Call(instant, id) ~= nil then return true end
+    if DATA().items[id] or ns.Prices.Entry(id) then return true end
+    if ns.Loot and ns.Loot.ItemName and ns.Loot.ItemName(id) then return true end
+    return false
+end
+Junk.KnownId = KnownId
+
+-- Names from the auction looks and the recipe data: thousands, so kept
+-- (memo "junk:names") and, once built, rebuilt in the background when the
+-- prices change. { byName = { [lower] = id or { ids } }, low = { lower }, ids = { id } }.
+local function AddName(idx, name, id)
+    if type(name) ~= "string" or name == "" or type(id) ~= "number" then return end
+    local low = name:lower()
+    local have = idx.byName[low]
+    if have == nil then
+        idx.byName[low] = id
+    elseif have == id then
+        return
+    else
+        if type(have) ~= "table" then have = { have } idx.byName[low] = have end
+        for _, x in ipairs(have) do if x == id then return end end
+        have[#have + 1] = id
+    end
+    idx.low[#idx.low + 1], idx.ids[#idx.ids + 1] = low, id
+end
+
+local function BuildNames(key)
+    local idx = { byName = {}, low = {}, ids = {}, key = key }
+    local n = 0
+    for id, e in pairs(ns.Prices.All()) do
+        n = n + 1
+        if n % 64 == 0 then ns.Data.Step() end
+        if type(e) == "table" then AddName(idx, e.name, id) end
+    end
+    for id, it in pairs(DATA().items or {}) do
+        n = n + 1
+        if n % 64 == 0 then ns.Data.Step() end
+        if type(it) == "table" then AddName(idx, it.name, id) end
+    end
+    return idx
+end
+
+function Junk.NameIndex()
+    local key = ns.Data.Key("prices") .. "|" .. tostring(ns.Prices.RealmKey())
+    local have = ns.Data.Peek("junk:names")
+    if have and have.key ~= key then
+        ns.Data.Background("junk:names", function()
+            ns.Data.Memo("junk:names", key, function() return BuildNames(key) end)
+        end, { "prices" })
+        return have
+    end
+    return ns.Data.Memo("junk:names", key, function() return BuildNames(key) end)
+end
+
+-- An item's name never changes: each one lowercased once (a key in the add
+-- box reads up to 2000 marked items and 1000 sales).
+local lowNames = {}
+local function LowName(id, name)
+    local l = lowNames[id]
+    if l then return l end
+    name = name or GameName(id)
+    if not name then return nil end
+    l = name:lower()
+    lowNames[id] = l
+    return l
+end
+
+-- Few or changing all the time, so read live: bags, this session's sales, the lists.
+-- fn(lowercased name, id).
+-- A sale's item ID, read from its link once (weak: the sale's entry holds it):
+-- a key or an Enter in the add box walked every sale's link with two patterns.
+local saleIds = setmetatable({}, { __mode = "k" })
+function Junk.SaleId(e)
+    local id = saleIds[e]
+    if id == nil then
+        id = tonumber(tostring(e.link):match("item:(%d+)")) or false
+        saleIds[e] = id
+    end
+    return id or nil
+end
+local function EachLiveName(fn)
+    for id, b in pairs(ns.Data.Bags()) do
+        if type(id) == "number" then fn(lowNames[id] or LowName(id, LinkName(type(b) == "table" and b.link)), id) end
+    end
+    for _, e in ipairs(Junk.session) do
+        local id = Junk.SaleId(e)
+        if id then fn(lowNames[id] or LowName(id, LinkName(e.link)), id) end
+    end
+    local n = 0
+    for id in pairs(MarkTable() or {}) do
+        if type(id) == "number" then fn(LowName(id), id) end
+        n = n + 1
+        if n % 64 == 0 then ns.Data.Step() end
+    end
+end
+
+-- Every name the add box reads, lowercased ahead (the page's background
+-- work after a change), so the first key typed does not read them all.
+function Junk.WarmNames() EachLiveName(function() end) end
+
+-- Every ID whose whole name is `text` (any case), lowest first.
+function Junk.ExactIds(text)
+    local low, out, seen = Trim(text):lower(), {}, {}
+    local function Add(id) if type(id) == "number" and not seen[id] then seen[id] = true out[#out + 1] = id end end
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(fn) == "function" then
+        local _, link = S.CallMulti(2, fn, Trim(text))
+        Add(tonumber(tostring(link or ""):match("item:(%d+)")))
+    end
+    local have = Junk.NameIndex().byName[low]
+    if type(have) == "table" then for _, id in ipairs(have) do Add(id) end else Add(have) end
+    EachLiveName(function(name, id) if name == low then Add(id) end end)
+    table.sort(out)
+    return out
+end
+
+-- Up to `max` items whose name holds `text` (2 letters or more): { { id, name } }, more.
+function Junk.Suggest(text, max)
+    local low = Trim(text):lower()
+    max = max or 6
+    if #low < 2 or low:find("|", 1, true) then return {}, false end
+    local found, seen, more = {}, {}, false
+    local function Try(name, id)
+        if more or not name or seen[id] then return end
+        if name:find(low, 1, true) then
+            if #found >= max then more = true return end
+            seen[id] = true
+            found[#found + 1] = { id = id, low = name }
+        end
+    end
+    EachLiveName(Try)
+    local idx = Junk.NameIndex()
+    local lows, ids = idx.low, idx.ids
+    for i = 1, #lows do
+        if more then break end
+        Try(lows[i], ids[i])
+    end
+    for _, s in ipairs(found) do s.name = GameName(s.id) or s.low end
+    return found, more
+end
+
+-- id, or nil + why (+ the IDs when a name fits several items). Never a guess.
+function Junk.FindItem(text)
+    text = Trim(text)
+    if text == "" then return nil, "Type an item's name or ID, Shift-click an item, or drop one here." end
+    local id = tonumber(text:match("item:(%d+)"))
+    if id then return id end
+    local n = tonumber(text:match("^#?(%d+)$"))
+    if n then
+        if KnownId(n) then return n end
+        return nil, "Not found: no item " .. n .. " that the game or " .. ns.NAME .. " knows."
+    end
+    local ids = Junk.ExactIds(text)
+    if #ids == 1 then return ids[1] end
+    if #ids > 1 then
+        local list = {}
+        for i = 1, math.min(#ids, 6) do list[i] = tostring(ids[i]) end
+        return nil, string.format('%d items are named "%s": type its ID (%s) or Shift-click it.', #ids, text,
+            table.concat(list, ", ")), ids
+    end
+    return nil, 'Not found: "' .. text .. '". By name only items the game has loaded or ' .. ns.NAME
+        .. " has seen: Shift-click it, drop it here or type its ID."
+end
+
+local function NameOf(id) return Market.ItemText(id) end
+
+-- Puts an item on a list: ok, the line to show (picking the other list moves it).
+function Junk.AddItem(which, id)
+    if not Junk.MARK_LABEL[which] or type(id) ~= "number" then return false, "Nothing to add." end
+    local was = Junk.Mark(id)
+    if was == which then return true, NameOf(id) .. " is on " .. Junk.MARK_LABEL[which] .. " already." end
+    Junk.SetMark(id, which)
+    if was then return true, "Moved " .. NameOf(id) .. " from " .. Junk.MARK_LABEL[was] .. " to " .. Junk.MARK_LABEL[which] .. "." end
+    return true, "Added " .. NameOf(id) .. " to " .. Junk.MARK_LABEL[which] .. "."
+end
+
+function Junk.AddFromText(which, text)
+    local id, why = Junk.FindItem(text)
+    if not id then return false, why end
+    return Junk.AddItem(which, id)
+end
+
+function Junk.RemoveFromText(which, text)
+    local id, why = Junk.FindItem(text)
+    if not id then return false, why end
+    if Junk.Mark(id) ~= which then return false, NameOf(id) .. " is not on " .. Junk.MARK_LABEL[which] .. "." end
+    Junk.SetMark(id, nil)
+    return true, "Took " .. NameOf(id) .. " off " .. Junk.MARK_LABEL[which] .. "."
+end
+
+-- One list as chat lines, newest first (the command).
+function Junk.ListLines(which)
+    local list = Junk.MarkList(which)
+    ns.Utils.SortBy(list, function(e) return ns.Utils.NumKey(e.at, true) end)
+    local out = {}
+    for _, e in ipairs(list) do
+        out[#out + 1] = NameOf(e.id) .. Style.HEX.muted .. "  #" .. e.id .. "  "
+            .. (e.at and ("added " .. date("%Y-%m-%d", e.at)) or "added before dates were kept") .. "|r"
+    end
+    return out
+end
+
+-- The way back: the vendor's own Buyback tab (the game's, not TALOD's).
+Junk.BUYBACK_NOTE = "The vendor's Buyback tab holds the last 12 until you log out."
+Junk.BUYBACK_SHORT = "Buy back at a vendor (last 12, until logout)"
+
+-- The lists on Auction House › Sell junk (view "Sold", "Always sell" or
+-- "Never sell"); printed in chat when the page cannot open.
+function Junk.OpenList(view)
+    view = view or "Sold"
+    if ns.Nav and ns.Nav.Go and ns.Nav.Go("ah", "junk", view) then return true end
+    if view == "Sold" then Junk.PrintSession() else Junk.PrintMarks() end
+    return false
+end
+
+-- After the chat line: a link that opens the Sold list (every item sold this
+-- session), or the command that prints it where the client has no addon links.
+function Junk.ListLink()
+    local l = ns.Utils.ActionLink and ns.Utils.ActionLink("junklist", "what sold") or ""
+    if l ~= "" then return l end
+    return " What sold: " .. ns.Cmd.Text("ah", "junk") .. "."
+end
+
+local function SessionLines()
+    local out = {}
+    for i = #Junk.session, 1, -1 do
+        local e = Junk.session[i]
+        out[#out + 1] = string.format("%s x%d  %s  %s", e.link, e.n, ns.Money(e.copper, "text"), date("%H:%M", e.at))
+    end
+    return out
+end
+Junk.SessionLines = SessionLines
+
+local function SellJunkGroup(parent, y)
+    local W = ns.Options.Widgets
+    y = W.Checkbox(parent, y, "sellJunk", "Sell junk at vendors",
+        "Opening a vendor sells what the vendor pays more for than the Auction House would (after the cut and the "
+        .. "deposit), cheapest first, then says in chat what it got. Never in combat, never an item of unknown value "
+        .. "(a price older than the last full scan is unknown), quest items, equipment set items, plan or tracked-craft "
+        .. "materials, wishlist items, items bound to you, gear that may be bound, items you bought back, or Rare and "
+        .. "better. Never consumables, ammo, reagents, trade goods, keys, fishing gear or gear you could use either, "
+        .. "unless you mark that item Always sell. Hold Shift while opening the vendor to skip it.")
+    y = W.Cycle(parent, y, "sellJunkQuality", "Qualities it may sell", Junk.QUALITY_CHOICES,
+        "Nothing better than this is ever sold, unless you mark that very item Always sell (right-click it in Auction House › Sell).")
+    y = W.Slider(parent, y, "sellJunkScanHours", "Needs a full scan from the last", 1, 72, 1, "%d h",
+        "Sells only when a full Auction House scan of this realm and faction finished within this many hours: "
+        .. "older prices could be wrong.")
+    y = W.Cycle(parent, y, "sellJunkDuration", "Auction length counted", Junk.DurationChoices,
+        "The deposit grows with the auction's length: the junk rule counts the deposit for this length.")
+    y = W.LiveText(parent, y, 18, function() return Junk.StatusText() end)
+    y = W.Fine(parent, y)
+    y = W.Checkbox(parent, y, "sellJunkGrayNoData", "Grey items never seen on the Auction House are junk",
+        "A grey item with an Auction House price is weighed like any other; one never seen there is sold when this is on.")
+    y = W.Checkbox(parent, y, "sellJunkRare", "Rare and better can be junk",
+        "Off: Rare, Epic and better items are always kept. On: one you mark Always sell can be sold.")
+    y = W.Checkbox(parent, y, "sellJunkTooltip", "Junk or keep on item tooltips",
+        "A line under item tooltips: junk (vendor vs Auction House after the cut and deposit), keep, or ? when the value is unknown.")
+    y = W.LiveText(parent, y, 32, function()
+        local units, copper = 0, 0
+        for _, e in ipairs(Junk.session) do units, copper = units + (e.n or 0), copper + (e.copper or 0) end
+        local a, n = Junk.MarkCounts()
+        return (units > 0 and string.format("Sold this session: %d for %s. ", units, ns.Money(copper))
+                or "Sold this session: nothing yet. ") .. Style.HEX.muted .. Junk.BUYBACK_SHORT .. ".|r\n"
+            .. string.format("Always sell: %d item%s  ·  Never sell: %d item%s", a, a == 1 and "" or "s", n, n == 1 and "" or "s")
+    end)
+    -- The lists live on the Auction House page: one click there from here.
+    local rowY, b = y, {}
+    y, b.sold = W.Button(parent, rowY, "What it sold", 120, function() Junk.OpenList("Sold") end,
+        "Every item Sell junk sold this session and what each brought (Auction House › Sell junk). Also "
+        .. ns.Cmd.Text("ah", "junk") .. ".", 22, { small = true })
+    y, b.always = W.Button(parent, rowY, "Always sell list", 130, function() Junk.OpenList("Always sell") end,
+        "Items Sell junk may sell even when the prices say keep: add, remove or move them (Auction House › Sell junk).",
+        148, { small = true })
+    y, b.never = W.Button(parent, rowY, "Never sell list", 130, function() Junk.OpenList("Never sell") end,
+        "Items Sell junk never sells: add, remove or move them (Auction House › Sell junk).", 284, { small = true })
+    Junk.settingsButtons = b
+    return y
+end
+ns.Options.AddSection("ah", { groups = { { label = "Sell junk", build = SellJunkGroup } } })
+
+-- Every item Sell junk sold this session, newest first, and the way back.
+function Junk.PrintSession()
+    local lines = SessionLines()
+    ns.Print("Sell junk sold this session:" .. (#lines == 0 and " nothing." or ""))
+    for _, l in ipairs(lines) do print("  " .. l) end
+    if #lines > 0 then print("  " .. Junk.BUYBACK_NOTE) end
+end
+-- The chat line's [what sold]: the Sold list on the Auction House page.
+ns.Utils.LINK_ACTIONS.junklist = function() Junk.OpenList("Sold") end
+
+-- Both lists in chat.
+function Junk.PrintMarks()
+    for _, which in ipairs({ "always", "never" }) do
+        local lines = Junk.ListLines(which)
+        ns.Print(Junk.MARK_LABEL[which] .. string.format(" (%d):", #lines) .. (#lines == 0 and " nothing." or ""))
+        for _, l in ipairs(lines) do print("  " .. l) end
+    end
+end
+
+
+-- A conjured item on Always sell waits for the player's yes in chat.
+Junk.CONJURED_WHY = "conjured: on Always sell, sold only after you confirm (see chat)"
+-- The chat line, once a vendor visit per item (however many stacks), when
+-- the visit holds one back. link: the bag slot's item link.
+function Junk.SayConjured(id, link)
+    if Junk.state.conjuredSaid[id] then return end
+    Junk.state.conjuredSaid[id] = true
+    if type(link) ~= "string" or link == "" then link = Market.ItemText(id) end
+    ns.Print("Sell junk: " .. link .. " is conjured, so it stays even on Always sell. To sell it until you log out or reload, type "
+        .. ns.Cmd.Text("ah", "junk conjured " .. id) .. ".")
+end
+
+-- The yes: sell that conjured item (Always sell) for the rest of this session.
+function Junk.ConfirmConjured(text)
+    local id, why = Junk.FindItem(text)
+    if not id then return false, why end
+    if Junk.Mark(id) ~= "always" then return false, NameOf(id) .. " is not on Always sell." end
+    Junk.state.conjuredOk[id] = true
+    return true, NameOf(id) .. " (conjured) will be sold at vendors until you log out or reload."
+end
+
+-- /talod ah junk [lists | always|never add|remove <item> | conjured <item>]
+local function JunkSlash(command, rest)
+    if command ~= "ah" then return false end
+    local text = (rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local first, more = text:match("^(%S*)%s*(.-)$")
+    if (first or ""):lower() ~= "junk" then return false end
+    local verb, tail = more:match("^(%S*)%s*(.-)$")
+    verb = (verb or ""):lower()
+    if verb == "" then
+        ns.Print("Sell junk: " .. Junk.StatusText())
+        local lines = SessionLines()
+        if #lines == 0 then print("  nothing sold this session.") end
+        for _, l in ipairs(lines) do print("  " .. l) end
+        if #lines > 0 then print("  " .. Junk.BUYBACK_NOTE) end
+        return true
+    end
+    if verb == "lists" or verb == "list" then
+        Junk.PrintMarks()
+        return true
+    end
+    if verb == "conjured" then
+        local _, line = Junk.ConfirmConjured(tail)
+        ns.Print("Sell junk: " .. line)
+        return true
+    end
+    if verb == "always" or verb == "never" then
+        local action, item = tail:match("^(%S*)%s*(.-)$")
+        action = (action or ""):lower()
+        local ok, line
+        if action == "add" then
+            ok, line = Junk.AddFromText(verb, item)
+        elseif action == "remove" or action == "del" then
+            ok, line = Junk.RemoveFromText(verb, item)
+        end
+        if line then
+            ns.Print("Sell junk: " .. line)
+            return true
+        end
+    end
+    ns.Print("Sell junk: " .. ns.Cmd.Text("ah", "junk") .. "  ·  " .. ns.Cmd.Text("ah", "junk lists") .. "  ·  "
+        .. ns.Cmd.Text("ah", "junk always|never add|remove <item: link, ID or name>"))
+    return true
+end
+
+-- Gray only became the default in 0.34.4. Every setting is written into the
+-- saved data at load (its default when untouched), so "Gray and white" set by
+-- hand cannot be told from the old default: once per account, a "white" from
+-- before is set to gray with one chat line; sellJunkGrayDefault records that
+-- it happened (a fresh install just records it), so it never runs again.
+Junk.GRAY_NOTE = "Sell junk now sells gray items only by default; turn on gray and white in Settings › Auction House › Sell junk."
+function Junk.GrayDefault()
+    local d = jdb()
+    if d.sellJunkGrayDefault == true then return false end
+    d.sellJunkGrayDefault = true
+    if d.sellJunkQuality ~= "white" then return false end
+    d.sellJunkQuality = "gray"
+    ns.Print(Junk.GRAY_NOTE)
+    return true
+end
+
+ns.RegisterModule("SellJunk", {
+    defaults = { sellJunk = false, sellJunkDuration = 1, sellJunkRare = false, sellJunkGrayNoData = true,
+        sellJunkTooltip = true, sellJunkScanHours = 12, sellJunkMarks = {}, sellJunkQuality = "gray" },
+    events = { "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_MONEY",
+        "PLAYER_REGEN_DISABLED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN", "PLAYER_EQUIPMENT_CHANGED",
+        "EQUIPMENT_SETS_CHANGED" },
+    onEvent = OnJunkEvent,
+    -- Orphan dates are told apart as the saved data loads (Junk.Mark).
+    init = function() Junk.Orphans() Junk.GrayDefault() end,
+    tick = function()
+        if run then Junk.Step() end
+        if Junk.last and not Junk.last.reported then Junk.ReportDue() end
+    end,
+    slash = JunkSlash,
 })

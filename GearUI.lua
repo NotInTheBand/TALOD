@@ -10,6 +10,9 @@ local Gear = ns.Gear
 
 local UI = {}
 ns.GearUI = UI
+-- Reads snapshots, ledger and sources only through Gear.Snapshots / Ledger /
+-- Acquired / Count / Last (packed records: store v3).
+UI.READS = { gear = 3 }
 
 local PAD = 12
 local Style = ns.Style
@@ -39,20 +42,7 @@ local function db() return ns.DB() end
 local function CharData() return db().gear[state.char or ""] end
 local function Date(t) return t and date("%b %d  %H:%M", t) or "?" end
 
-local function ItemLevel(link)
-    if type(link) ~= "string" then return nil end
-    local fn = (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
-    if type(fn) == "function" then
-        local ok, ilvl = pcall(fn, link)
-        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
-    end
-    local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-    if type(info) == "function" then
-        local ok, _, _, _, ilvl = pcall(info, link)
-        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
-    end
-    return nil
-end
+local ItemLevel = ns.Utils.ItemLevel
 
 local function EmptySlotIcon(slot)
     if type(GetInventorySlotInfo) ~= "function" or not SLOT_TOKENS[slot] then return 136528 end
@@ -191,7 +181,7 @@ local function BuildSnapshots(parent)
     end
     function v:FooterAction()
         local c = CharData()
-        if c and state.a and c.snapshots[state.a] then
+        if c and state.a and Gear.SnapshotHeads(c)[state.a] then
             Gear.DeleteSnapshot(state.char, state.a)
             state.a, state.b = nil, nil
             UI.Refresh()
@@ -200,22 +190,29 @@ local function BuildSnapshots(parent)
 
     function v:Refresh()
         local c = CharData()
-        local snaps = c and c.snapshots or {}
+        -- The list needs a few fields of each snapshot: only the shown and the
+        -- compared one are read whole.
+        local snaps = c and Gear.SnapshotHeads(c) or {}
         if not state.a or not snaps[state.a] then state.a = #snaps > 0 and #snaps or nil end
         local bIndex = state.b or (state.a and state.a > 1 and state.a - 1) or nil
         if bIndex and not snaps[bIndex] then bIndex = nil end
 
+        -- Up to 500 snapshots: each row's text is made when it is drawn or
+        -- searched (Style.List calls build), not all of them in this frame.
         local list = {}
         for i = #snaps, 1, -1 do
             local s = snaps[i]
             local isA, isB = i == state.a, i == bIndex
             list[#list + 1] = {
-                index = i, time = s.t, search = Date(s.t) .. " " .. SnapshotReason(s) .. " " .. (s.name or "") .. " " .. (s.zone or ""),
-                text = Date(s.t) .. "  " .. SnapshotReason(s),
-                cols = { HEX.gold .. "Lvl " .. tostring(s.level or "?") .. "|r" },
+                index = i, time = s.t,
                 accent = (isA and COLORS.accent) or (isB and COLORS.compare) or nil,
                 tint = (isA and { COLORS.accent[1], COLORS.accent[2], COLORS.accent[3], 0.16 })
                     or (isB and { COLORS.compare[1], COLORS.compare[2], COLORS.compare[3], 0.14 }) or nil,
+                build = function(row)
+                    row.search = Date(s.t) .. " " .. SnapshotReason(s) .. " " .. (s.name or "") .. " " .. (s.zone or "")
+                    row.text = Date(s.t) .. "  " .. SnapshotReason(s)
+                    row.cols = { HEX.gold .. "Lvl " .. tostring(s.level or "?") .. "|r" }
+                end,
                 tooltip = function(owner)
                     local lines = { "Level " .. tostring(s.level or "?") .. "  ·  " .. Date(s.t), (s.name and (s.name .. "  ·  ") or "") .. (REASONS[s.reason] or "") }
                     if s.zone then lines[#lines + 1] = s.zone end
@@ -228,7 +225,7 @@ local function BuildSnapshots(parent)
         self.snaps:SetItems(list)
         self.listCard.sub:SetText(#snaps .. " saved  ·  " .. HEX.accent .. "shown|r  " .. HEX.compare .. "compared|r")
 
-        local a, b = state.a and snaps[state.a], bIndex and snaps[bIndex]
+        local a, b = state.a and c and Gear.SnapshotAt(c, state.a), bIndex and c and Gear.SnapshotAt(c, bIndex)
         local items, ilvlSum, ilvlCount, filled = {}, 0, 0, 0
         if a then
             for _, slot in ipairs(Gear.SLOTS) do
@@ -368,7 +365,8 @@ local function BuildLedger(parent)
     v.card = Card(v, "Ledger")
     v.card:SetAllPoints()
     v.card.sub:SetText("Measured: your character sheet right before and after.  Tooltips: the items' own stats (buffs do not change these).")
-    v.list = List(v.card.content, { labelWidth = 70, search = true, time = true, hint = "Search items, slots, sources..." })
+    v.list = List(v.card.content, { labelWidth = 70, search = true, time = true, hint = "Search items, slots, sources...",
+        menu = function(item, row) return item.link and ns.Utils.LootMenu(row, item.link) or nil end })
 
     function v:Footer() return "Hover an item for its tooltip and where it came from; hover Measured for every stat." end
 
@@ -377,15 +375,18 @@ local function BuildLedger(parent)
         -- changes; the item rows (item lookups) are formatted when drawn.
         local data = ns.Data.List(self.list, {
             name = "gear:ledger", sources = { "gear" }, key = state.char, row = LedgerChangeRow,
-            empty = "No changes yet: equip something or level up.",
+            empty = "No changes yet: equip something or level up.", soon = true,
             build = function(add, raw)
                 local c = CharData()
-                local ledger = c and c.ledger or {}
-                for i = #ledger, 1, -1 do LedgerEntry(ledger[i], add, raw) end
+                local ledger = c and Gear.Ledger(c) or {}
+                for i = #ledger, 1, -1 do
+                    LedgerEntry(ledger[i], add, raw)
+                    ns.Data.Step()
+                end
                 return { count = #ledger }
             end,
         })
-        self.card.title:SetText("Ledger  " .. HEX.muted .. data.count .. " entries|r")
+        self.card.title:SetText("Ledger  " .. HEX.muted .. (data.count and (data.count .. " entries") or "…") .. "|r")
     end
     return v
 end
@@ -425,8 +426,9 @@ end
 
 -- The ledger entry recorded with a snapshot (same time), if any.
 local function EntryFor(c, snap)
-    for i = #(c.ledger or {}), 1, -1 do
-        local e = c.ledger[i]
+    local ledger = Gear.Ledger(c)
+    for i = #ledger, 1, -1 do
+        local e = ledger[i]
         if e.snapTime == snap.t then return e end
         if (e.snapTime or e.t or 0) < snap.t then break end
     end
@@ -554,7 +556,7 @@ local function BuildProgress(parent)
         local snaps = {}
         if v.mode == "level" then
             local byLevel, levels = {}, {}
-            for _, s in ipairs(c and c.snapshots or {}) do
+            for _, s in ipairs(c and Gear.Snapshots(c) or {}) do
                 if s.level and s.stats[key] ~= nil then
                     if not byLevel[s.level] then levels[#levels + 1] = s.level end
                     byLevel[s.level] = s
@@ -563,7 +565,7 @@ local function BuildProgress(parent)
             table.sort(levels)
             for _, lvl in ipairs(levels) do snaps[#snaps + 1] = byLevel[lvl] end
         else
-            for _, s in ipairs(c and c.snapshots or {}) do
+            for _, s in ipairs(c and Gear.Snapshots(c) or {}) do
                 if s.stats[key] ~= nil then snaps[#snaps + 1] = s end
             end
         end
@@ -675,7 +677,7 @@ local function BuildProgress(parent)
 
     function v:RefreshOverview()
         local c = CharData()
-        local snaps = c and c.snapshots or {}
+        local snaps = c and Gear.Snapshots(c) or {}
         local first, last = ReadableEnds(snaps)
         local W = math.max(400, (scroll:GetWidth() or 800))
         grid:SetWidth(W)
@@ -751,6 +753,17 @@ local function BuildProgress(parent)
     end
 
     function v:Refresh()
+        -- Every snapshot decoded (up to 500): in the background when not yet.
+        local c = CharData()
+        if c and not Gear.ListKept(c, "snapshots", function() if UI.IsShown() and state.view == "progress" then UI.Refresh() end end) then
+            self.overview:Show()
+            self.detail:Hide()
+            for _, t in ipairs(self.tiles) do t:Hide() end
+            for _, l in ipairs(self.groupLabels) do l:Hide() end
+            self.overview.title:SetText("All stats")
+            self.overview.sub:SetText("Reading your snapshots…")
+            return
+        end
         self.overview:SetShown(self.page == "overview")
         self.detail:SetShown(self.page ~= "overview")
         if self.page == "overview" then
@@ -768,7 +781,7 @@ local function BuildProgress(parent)
 
         -- Stat list: only stats this character has values for.
         local first, last
-        if c then first, last = ReadableEnds(c.snapshots) end
+        if c then first, last = ReadableEnds(Gear.Snapshots(c)) end
         local rows = {}
         for _, group in ipairs(STAT_GROUPS) do
             local groupRows = {}
@@ -990,19 +1003,20 @@ local function BuildSources(parent)
     v.card = Card(v, "Sources")
     v.card:SetAllPoints()
     v.card.sub:SetText("New gear in your bags, with the window you had open when it arrived.")
-    v.list = List(v.card.content, { labelWidth = 92, colWidths = { 330 }, search = true, time = true, hint = "Search items, sources..." })
+    v.list = List(v.card.content, { labelWidth = 92, colWidths = { 330 }, search = true, time = true, hint = "Search items, sources...",
+        menu = function(item, row) return item.link and ns.Utils.LootMenu(row, item.link) or nil end })
     function v:Footer() return "Items you already had when the ledger started are not listed." end
     function v:Refresh()
         local data = ns.Data.List(self.list, {
-            name = "gear:sources", sources = { "gear" }, key = state.char, row = SourceRow, empty = "Nothing yet.",
+            name = "gear:sources", sources = { "gear" }, key = state.char, row = SourceRow, empty = "Nothing yet.", soon = true,
             build = function(add)
                 local c = CharData()
-                local acquired = c and c.acquired or {}
+                local acquired = c and Gear.Acquired(c) or {}
                 for i = #acquired, 1, -1 do add(acquired[i], { time = acquired[i].t }) end
                 return { count = #acquired }
             end,
         })
-        self.card.title:SetText("Sources  " .. HEX.muted .. data.count .. " items|r")
+        self.card.title:SetText("Sources  " .. HEX.muted .. (data.count and (data.count .. " items") or "…") .. "|r")
     end
     return v
 end
@@ -1132,7 +1146,12 @@ local function NewPage(M, P)
         body:SetPoint("TOPLEFT", PAD, -(top + 42))
         body:SetPoint("BOTTOMRIGHT", -PAD, 40)
         frame.body = body
-        for _, def in ipairs(builders) do views[def.key] = def.build(body) end
+        -- Built after login a view at a time (Data.Step pauses only between views in
+        -- the prebuild job; the window's Show runs the rest first if it opens meanwhile).
+        for _, def in ipairs(builders) do
+            ns.Data.Step(ns.Data.VIEW_MS)
+            views[def.key] = def.build(body)
+        end
 
         frame.footer = Text(frame, "GameFontDisableSmall")
         frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 15)
@@ -1245,6 +1264,12 @@ NewPage(UI, {
 })
 
 UI.AddView({ key = "gear", label = "Gear", build = BuildSnapshots })
+-- The snapshot list's heads, read ahead after login (a few ms of decoding in
+-- the frame that first opened the page on a full save).
+UI.AddWarm(function()
+    local c = db() and db().gear and db().gear[state.char or Gear.CharKey() or ""]
+    if c then Gear.SnapshotHeads(c) end
+end)
 UI.AddView({ key = "ledger", label = "Changes", build = BuildLedger })
 UI.AddView({ key = "sources", label = "New items", build = BuildSources })
 UI.AddView({ key = "progress", label = "Progress", build = BuildProgress })
@@ -1270,10 +1295,19 @@ end
 -- Home line and rail tag: snapshots of the character you play.
 function UI.PageStatus()
     local c = db() and db().gear and db().gear[Gear.CharKey() or ""]
-    local snaps = c and c.snapshots
-    if not snaps or #snaps == 0 then return nil end
-    local last = snaps[#snaps]
-    return { text = string.format("Level %s  ·  %d snapshots  ·  last %s", tostring(last.level or "?"), #snaps, Date(last.t)), tone = "plain" }
+    if type(c) ~= "table" then return nil end
+    -- A /reload during an update's copy can pair this file with an older
+    -- Gear.lua (no Count / Last yet, nothing packed): read the list itself.
+    local n, last
+    if Gear.Count and Gear.Last then
+        n = Gear.Count(c, "snapshots")
+        last = n > 0 and Gear.Last(c, "snapshots") or nil
+    else
+        local list = type(c.snapshots) == "table" and c.snapshots or {}
+        n, last = #list, list[#list]
+    end
+    if type(last) ~= "table" then return nil end
+    return { text = string.format("Level %s  ·  %d snapshots  ·  last %s", tostring(last.level or "?"), n, Date(last.t)), tone = "plain" }
 end
 
 ---------------------------------------------------------------------------

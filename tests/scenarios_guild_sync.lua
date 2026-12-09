@@ -24,6 +24,7 @@ local function setup(rank)
     local ns = boot(11509)
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     return ns
 end
 

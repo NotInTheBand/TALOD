@@ -86,6 +86,77 @@ function Journal.Record(e, source)
     return row
 end
 
+-- One player's key changed while in view (the name turned readable): this
+-- sighting's row and the record made for it move to the new key instead of
+-- a second row and record. When the name already has a row inside the merge
+-- window (seen a moment ago), this sighting folds into it, counted once. A
+-- sighting that had no row (name and GUID hidden: never keyed) is written
+-- now, by name, without a second alert. A note moves with the record; a
+-- record on a list stays where it is.
+function Journal.Rekeyed(e, oldKey, newKey, listed, f)
+    -- Two records with a note each are never merged: the old one keeps its
+    -- row too, so its note stays in the list (the next sighting by name
+    -- writes the name's own row).
+    local players = db().players
+    local old, rec = players and players[oldKey], players and players[newKey]
+    if old and old.note and rec and rec.note and rec.note ~= old.note then return end
+    local row = recentRow[oldKey]
+    recentRow[oldKey] = nil
+    local into, folded = recentRow[newKey], false
+    if row and into and into ~= row and into.zone == row.zone
+        and (row.t or 0) - (into.t2 or into.t or 0) < (db().journalMergeMinutes or 10) * 60 then
+        local journal = db().journal
+        for i = #journal, 1, -1 do
+            if journal[i] == row then table.remove(journal, i) break end
+        end
+        into.t2 = math.max(into.t2 or into.t or 0, row.t2 or row.t or 0)
+        if row.flagged then into.flagged = true end
+        folded = true
+    elseif row then
+        row.key = newKey
+        row.name = (f and f.name) or row.name
+        row.realm = (f and f.realm) or row.realm
+        recentRow[newKey] = row
+    end
+    if not old then
+        if not row and type(oldKey) == "string" and oldKey:sub(1, 1) == "?" and e and e.hostile == true then
+            -- The Spotter copies the new read's facts onto the entry after
+            -- this: the row is written with them now (name, realm, guild).
+            Journal.Record(f and setmetatable({ name = f.name, realm = f.realm, guild = f.guild, classFile = f.classFile,
+                race = f.race }, { __index = e }) or e, "nameplate")
+        elseif row then
+            Changed()
+        end
+        return
+    end
+    if old.list then
+        if row then Changed() end
+        return
+    end
+    if rec then
+        rec.note = rec.note or old.note
+        rec.seen = (rec.seen or 0) + (old.seen or 0) - (folded and 1 or 0)
+        rec.kills = (rec.kills or 0) + (old.kills or 0)
+        rec.deaths = (rec.deaths or 0) + (old.deaths or 0)
+        rec.firstSeen = math.min(rec.firstSeen or old.firstSeen or 0, old.firstSeen or rec.firstSeen or 0)
+        rec.lastSeen = math.max(rec.lastSeen or 0, old.lastSeen or 0)
+        for id, c in pairs(old.pc or {}) do
+            rec.pc = rec.pc or {}
+            local m = rec.pc[id] or { s = 0, k = 0, d = 0 }
+            m.s, m.k, m.d = m.s + (c.s or 0), m.k + (c.k or 0), m.d + (c.d or 0)
+            rec.pc[id] = m
+        end
+        local me = folded and rec.pc and rec.pc[ns.Store.Me()]
+        if me and me.s > 0 then me.s = me.s - 1 end
+    else
+        players[newKey] = old
+        old.name = (f and f.name) or old.name
+        old.realm = (f and f.realm) or old.realm
+    end
+    players[oldKey] = nil
+    Changed()
+end
+
 -- Marks the player's latest row: "you died" or "they died".
 function Journal.SetOutcome(key, outcome)
     local rec = ns.PlayerRecord(key)
@@ -160,15 +231,6 @@ function Journal.SetNote(key, note)
     Changed()
 end
 
-function Journal.ListMembers(list)
-    local out = {}
-    for key, rec in pairs(db().players) do
-        if rec.list == list then out[#out + 1] = key end
-    end
-    table.sort(out)
-    return out
-end
-
 ---------------------------------------------------------------------------
 -- Queries
 ---------------------------------------------------------------------------
@@ -206,19 +268,6 @@ function Journal.Recent(n)
     return out
 end
 
--- Sightings per zone (most first): { zone, count }.
-function Journal.ByZone()
-    local counts = {}
-    for _, row in ipairs(db().journal) do
-        local zone = row.zone or "?"
-        counts[zone] = (counts[zone] or 0) + 1
-    end
-    local out = {}
-    for zone, n in pairs(counts) do out[#out + 1] = { zone = zone, count = n } end
-    table.sort(out, function(a, b) return a.count > b.count end)
-    return out
-end
-
 -- Deletes rows older than `days` (all rows when nil). Player records keep
 -- their lists and notes; records with neither and no remaining rows go.
 function Journal.Delete(days)
@@ -246,15 +295,24 @@ function Journal.Delete(days)
     return removed
 end
 
-function Journal.Describe(key)
+-- "just now", or "5m ago": how long since a time() stamp.
+function Journal.AgoText(t)
+    local age = ns.FormatAge(time() - t)
+    return age == "now" and "just now" or (age .. " ago")
+end
+
+-- label: the name to open with (the row's "First Surname"); the key otherwise.
+function Journal.Describe(key, label)
     local rec = ns.PlayerRecord(key)
-    if not rec then return key .. ": never seen, not on a list." end
+    label = label or key
+    if not rec then return label .. ": never seen, not on a list." end
     local level = rec.level == -1 and "??" or tostring(rec.level or "?")
-    local parts = { string.format("%s: %s %s", key, level, ns.ClassName(rec.class)) }
+    local parts = { string.format("%s: %s %s", label, level, ns.ClassName(rec.class)) }
     if rec.guild then parts[#parts + 1] = "<" .. rec.guild .. ">" end
     if rec.list then parts[#parts + 1] = "[" .. (rec.list == "kos" and "KoS" or "avoid") .. "]" end
-    parts[#parts + 1] = string.format("seen %d×", rec.seen or 0)
-    if rec.lastSeen then parts[#parts + 1] = "last " .. ns.FormatAge(time() - rec.lastSeen) .. " ago" end
+    local seen = string.format("seen %d×", rec.seen or 0)
+    if rec.lastSeen then seen = seen .. ", last " .. Journal.AgoText(rec.lastSeen) end
+    parts[#parts + 1] = seen
     if (rec.kills or 0) + (rec.deaths or 0) > 0 then
         parts[#parts + 1] = string.format("they died %d× / you died %d×", rec.kills or 0, rec.deaths or 0)
     end
@@ -632,7 +690,7 @@ local function BuildCard(parent)
         end
         if rec and rec.firstSeen then
             P["First, last"]:Set(date("%d %b", rec.firstSeen) .. ", "
-                .. (rec.lastSeen and (ns.FormatAge(time() - rec.lastSeen) .. " ago") or ns.UnknownText()))
+                .. (rec.lastSeen and Journal.AgoText(rec.lastSeen) or ns.UnknownText()))
         else
             P["First, last"]:Set(Muted("never seen"))
         end
@@ -973,7 +1031,7 @@ end
 local function UpdateHeader()
     local d = db()
     local b = frame.buttons
-    b.panel:SetLabel(d.panelShown and "Panel shown" or "Panel hidden")
+    b.panel:SetLabel(d.panelShown and "Overview: shown" or "Overview: hidden")
     b.panel:SetOn(d.panelShown)
     b.alerts:SetLabel(d.alertsEnabled and "Alerts on" or "Alerts muted")
     b.alerts:SetOn(d.alertsEnabled)
@@ -1001,11 +1059,11 @@ local function Build()
         ns.Refresh()
         UpdateHeader()
     end, "Enemy spotted alerts: on, or muted.", { small = true }))
-    buttons.panel = frame.header:Add(Style.Button(frame, "Panel shown", 84, function()
+    buttons.panel = frame.header:Add(Style.Button(frame, "Overview: shown", 104, function()
         db().panelShown = not db().panelShown
         ns.Refresh()
         UpdateHeader()
-    end, "The Enemies nearby panel: shown, or hidden.", { small = true }))
+    end, "The Overview: shown, or hidden.", { small = true }))
     Bind("panelShown", "enemies")
     Bind("alertsEnabled", "enemies")
 
@@ -1105,11 +1163,12 @@ ns.RegisterModule("Journal", {
     -- Settings and commands change what the page shows (panel, alerts, census).
     refresh = function() if UI.IsShown() then UI.Refresh() end end,
     init = function()
-        ns.Spotter.On("spotted", function(e, source, isNew)
-            if isNew or recentRow[e.key] then Journal.Record(e, source) end
+        ns.Spotter.On("spotted", function(e, source, isNew, revealed)
+            if isNew or revealed or recentRow[e.key] then Journal.Record(e, source) end
             UI.StatusSoon()
         end)
         ns.Spotter.On("vanished", UI.StatusSoon)
         ns.Spotter.On("removed", UI.StatusSoon)
+        ns.Spotter.On("rekeyed", Journal.Rekeyed)
     end,
 })

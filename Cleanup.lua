@@ -51,7 +51,8 @@ local function InCombat() return InCombatLockdown and InCombatLockdown() end
 -- min, max, step, archive (true: run hands what it removes to `keep`),
 -- run = fn(cutoff, apply, keep) -> entries that are (apply) or would be
 -- (not apply) removed }. cutoff: time(); older goes. keep(key, value), when
--- given, receives each removed entry (value: a string or number).
+-- given, receives each removed entry (value: a string or number) and returns
+-- true when the archive took it (otherwise it was set aside in the quarantine).
 local rules = {}
 Cleanup.rules = rules
 
@@ -62,7 +63,8 @@ Cleanup.OnKey, Cleanup.DaysKey = OnKey, DaysKey
 function Cleanup.Add(rule)
     rules[#rules + 1] = rule
     rules[rule.id] = rule
-    ns.defaults[OnKey(rule)] = true
+    -- rule.off: a rule that starts switched off (the owner's records are rare and precious).
+    ns.defaults[OnKey(rule)] = not rule.off
     ns.defaults[DaysKey(rule)] = rule.days
 end
 
@@ -71,22 +73,42 @@ local function Cutoff(rule) return time() - Days(rule) * DAY end
 function Cleanup.Enabled(rule) return db()[OnKey(rule)] and true or false end
 
 -- What a rule would remove now (kept a minute, or until its data changes).
-function Cleanup.Preview(rule)
+-- later: counted in the background (Data.Later; rules pause at Data.Step in
+-- their walks): nil until it is, then later(n) when later is a function.
+-- Counting every rule in one frame was 15-50 ms (Settings' first open, the
+-- automatic run's first tick on a big price history).
+function Cleanup.Preview(rule, later)
     local key = Days(rule) .. "|" .. ns.Data.Key({ rule.source })
-    return ns.Data.Memo("clean:" .. rule.id, key, function()
+    local function Count()
         local n, t0 = 0, ns.Data.Clock()
+        -- In a background job the walk may pause, and a pause cannot cross
+        -- pcall: an error there ends the job and Data reports it.
+        if ns.Data.InJob() then
+            n = rule.run(Cutoff(rule), false) or 0
+            return n
+        end
         ns.SafeCall(function() n = rule.run(Cutoff(rule), false) or 0 end)
         local t1 = ns.Data.Clock()
         if t0 and t1 then ns.Data.Time("cleanup", rule.id .. " (count)", t1 - t0) end
         return n
-    end, 60)
+    end
+    if later then
+        return ns.Data.Later("clean:" .. rule.id, key, Count, 60, type(later) == "function" and later or nil,
+            { rule.source })
+    end
+    return ns.Data.Memo("clean:" .. rule.id, key, Count, 60)
 end
 
-function Cleanup.PreviewTotal()
-    local n = 0
+-- later: as in Preview; nil while one is still being counted.
+function Cleanup.PreviewTotal(later)
+    local n, waiting = 0, false
     for _, rule in ipairs(rules) do
-        if Cleanup.Enabled(rule) then n = n + Cleanup.Preview(rule) end
+        if Cleanup.Enabled(rule) then
+            local m = Cleanup.Preview(rule, later)
+            if m then n = n + m else waiting = true end
+        end
     end
+    if waiting then return nil end
     return n
 end
 
@@ -100,15 +122,13 @@ end
 function Cleanup.Archiving() return db().cleanArchive and ns.Archive.Usable() or false end
 local function Archived(rule) return rule.archive and Cleanup.Archiving() end
 
-local function RunRule(rule, auto)
-    local keep
-    if Archived(rule) then
-        keep = function(key, value) ns.Archive.Put(rule.id, key, value) end
-    end
-    local n, t0 = 0, ns.Data.Clock()
-    ns.SafeCall(function() n = rule.run(Cutoff(rule), true, keep) or 0 end)
-    local t1 = ns.Data.Clock()
-    if t0 and t1 then ns.Data.Time("cleanup", rule.id, t1 - t0) end
+local function Keeper(rule)
+    if not Archived(rule) then return nil end
+    return function(key, value) return ns.Archive.Put(rule.id, key, value) end
+end
+
+-- After a rule removed n entries: the log line, the windows told.
+local function Ran(rule, n, auto, keep)
     if n > 0 then
         Log(rule, n, auto, keep ~= nil)
         if rule.source then ns.Data.Changed(rule.source) end
@@ -118,13 +138,47 @@ local function RunRule(rule, auto)
     return n
 end
 
--- Entries that wait for the archive: rules that would move them while it is not loaded.
-function Cleanup.Waiting()
+local function RunRule(rule, auto)
+    local keep = Keeper(rule)
+    local n, t0 = 0, ns.Data.Clock()
+    ns.SafeCall(function() n = rule.run(Cutoff(rule), true, keep) or 0 end)
+    local t1 = ns.Data.Clock()
+    if t0 and t1 then ns.Data.Time("cleanup", rule.id, t1 - t0) end
+    return Ran(rule, n, auto, keep)
+end
+
+-- The automatic run removes in a background job too: a rule's walk pauses at
+-- Data.Step, never between taking an entry out and handing it to the archive
+-- (each rule does both together), so a walk dropped because its data changed
+-- leaves every entry either removed or kept whole, and the next try goes on.
+local APPLY_JOB, APPLY_TRIES = "cleanup:apply", 3
+local function ApplyInBackground(rule, run)
+    local keep = Keeper(rule)
+    local result
+    run.applying, run.applied = rule, nil
+    ns.Data.Background(APPLY_JOB, function()
+        result = rule.run(Cutoff(rule), true, keep) or 0
+    end, { rule.source }, { done = function()
+        if run.applying ~= rule then return end
+        if result then
+            run.removed = run.removed + Ran(rule, result, true, keep)
+            run.applied = true
+        end
+    end })
+end
+
+-- Entries that wait for the archive: rules that would move them while it is
+-- not loaded. later: as in Preview; nil while one is still being counted.
+function Cleanup.Waiting(later)
     if not Cleanup.Archiving() or ns.Archive.Loaded() then return 0 end
-    local n = 0
+    local n, waiting = 0, false
     for _, rule in ipairs(rules) do
-        if rule.archive and Cleanup.Enabled(rule) then n = n + Cleanup.Preview(rule) end
+        if rule.archive and Cleanup.Enabled(rule) then
+            local m = Cleanup.Preview(rule, later)
+            if m then n = n + m else waiting = true end
+        end
     end
+    if waiting then return nil end
     return n
 end
 
@@ -152,6 +206,17 @@ end
 function Cleanup.Run(auto)
     if pending then return false end
     local held = 0
+    if auto then
+        -- The automatic run counts in the background, one rule at a time
+        -- (Cleanup.Tick): what waits for the archive first, then each rule
+        -- before it runs. A rule with nothing old does not run at all.
+        local list = {}
+        for _, rule in ipairs(rules) do if Cleanup.Enabled(rule) then list[#list + 1] = rule end end
+        pending = { list = list, auto = true, removed = 0, held = 0,
+            archiveCheck = Cleanup.Archiving() and not ns.Archive.Loaded() or nil,
+            archived = Cleanup.Archiving() and ns.Archive.Loaded() }
+        return true
+    end
     if Cleanup.Archiving() and not ns.Archive.Loaded() then
         local waiting = Cleanup.Waiting()
         if waiting > 0 and (not auto or waiting >= ARCHIVE_BATCH) then
@@ -326,8 +391,11 @@ local function CleanupGroup(parent, y)
     y = y - 34
     for _, rule in ipairs(rules) do
         y = W.Checkbox(parent, y, OnKey(rule), rule.label, rule.desc)
-        y = W.LiveText(parent, y + 4, 18, function()
-            local n = Cleanup.Preview(rule)
+        local fs
+        local function Counted() if fs and fs:IsVisible() then fs:Refresh() end end
+        y, fs = W.LiveText(parent, y + 4, 18, function()
+            local n = Cleanup.Preview(rule, Counted)
+            if not n then return "|cff9d9d9dCounting\226\128\166|r" end
             return (n > 0 and "|cffffffff" or "|cff9d9d9d") .. n .. " entr" .. (n == 1 and "y" or "ies") .. " would go now"
                 .. " (older than " .. Days(rule) .. " days).|r"
         end)
@@ -380,8 +448,11 @@ local function ArchiveGroup(parent, y)
         .. ". The game reads its saved file only when it is loaded, so what is in it costs no memory and no loading "
         .. "time until you open it. Once loaded it stays in memory until you /reload.", "GameFontHighlightSmall")
     y = W.LiveText(parent, y, 18, ns.Archive.StateText)
-    y = W.LiveText(parent, y, 18, function()
-        local n = Cleanup.Waiting()
+    local waitText
+    local function Counted() if waitText and waitText:IsVisible() then waitText:Refresh() end end
+    y, waitText = W.LiveText(parent, y, 18, function()
+        local n = Cleanup.Waiting(Counted)
+        if not n then return "|cff9d9d9dCounting what waits for the archive\226\128\166|r" end
         return n > 0 and ("|cffffffff" .. n .. " entr" .. (n == 1 and "y waits" or "ies wait") .. " for the archive.|r")
             or "|cff9d9d9dNothing waits for the archive.|r"
     end)
@@ -438,15 +509,19 @@ StaticPopupDialogs[ns.POPUP .. "CLEAN"] = {
 ---------------------------------------------------------------------------
 -- Set-aside entries (Store's quarantine): a rule of the save-file handler.
 ---------------------------------------------------------------------------
+-- Kept copies of whole stores (moved here past the cap of kept copies, see
+-- Store.KeepCopy) are the only copy of older data: this rule never removes
+-- them, whatever their age.
 Cleanup.Add({ id = "setAside", label = "Set-aside entries",
-    desc = "Saved entries that could not be read at login and were put aside instead of breaking a window.",
+    desc = "Saved entries that could not be read at login and were put aside instead of breaking a window. "
+        .. "Kept copies of whole saved data stay.",
     days = 30, min = 10, max = 180, step = 10,
     run = function(cutoff, apply)
         local q = ns.Store.Quarantined()
         local n, j = 0, 0
         for i = 1, #q do
             local e = q[i]
-            if (e.t or 0) < cutoff then
+            if (e.t or 0) < cutoff and not ns.Store.IsKeptCopy(e) then
                 n = n + 1
             elseif apply then
                 j = j + 1
@@ -507,8 +582,47 @@ function Cleanup.Tick()
     nextMemory = nextMemory or (loginAt + MEMORY_FIRST)
     if InCombat() then return end
     if pending and pending.auto then
-        local rule = table.remove(pending.list, 1)
-        if rule then pending.removed = pending.removed + RunRule(rule, true) else Finish() end
+        if pending.archiveCheck then
+            local waiting = Cleanup.Waiting(true)
+            if not waiting then return end          -- still counting
+            pending.archiveCheck = nil
+            if waiting >= ARCHIVE_BATCH then
+                local ok, why = ns.Archive.Load()
+                if not ok then ns.Print("the archive could not be loaded (" .. tostring(why) .. "): its rules wait.") end
+            end
+            pending.archived = ns.Archive.Loaded()
+            if not ns.Archive.Loaded() then
+                pending.held = waiting
+                local list = {}
+                for _, rule in ipairs(pending.list) do if not Archived(rule) then list[#list + 1] = rule end end
+                pending.list = list
+            end
+            return
+        end
+        local rule = pending.list[1]
+        if not rule then Finish() return end
+        if pending.applying == rule then
+            if ns.Data.Queued(APPLY_JOB) then return end    -- still removing
+            if not pending.applied then
+                -- Dropped (its data changed meanwhile) or failed: counted
+                -- again and tried again, a few times.
+                pending.tries = (pending.tries or 0) + 1
+                pending.applying = nil
+                if pending.tries < APPLY_TRIES then return end
+            end
+            table.remove(pending.list, 1)
+            pending.applying, pending.applied, pending.tries = nil, nil, nil
+            return
+        end
+        local n = Cleanup.Preview(rule, true)
+        if not n then return end                    -- still counting
+        if n == 0 then table.remove(pending.list, 1) return end
+        if ns.Data.Clock() then
+            ApplyInBackground(rule, pending)
+        else
+            table.remove(pending.list, 1)
+            pending.removed = pending.removed + RunRule(rule, true)
+        end
         return
     end
     if not autoChecked and now - loginAt >= CLEAN_DELAY then

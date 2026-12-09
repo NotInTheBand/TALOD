@@ -87,6 +87,28 @@ function Alerts.Show(text, color, loud)
     return true
 end
 
+-- Good news (a wishlist item dropped): below every enemy line. It never
+-- replaces a line still showing and any enemy line replaces it, so center
+-- text keeps meaning danger first. Its own tone (teal: none of the safety
+-- tones, in either palette) and its own sound, never the enemy sound.
+-- The caller rate-limits. Returns true when it showed.
+Alerts.NOTICE_COLOR = { 0.30, 0.88, 0.80 }
+Alerts.NOTICE_SOUND = (SOUNDKIT and (SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_LIST_COMPLETE)) or 31578
+function Alerts.Notice(text, sound)
+    if not alertFrame then CreateAlertFrame() end
+    if alertFrame:IsShown() and (alertFrame.remaining or 0) > 0.6 then return false end
+    alertFrame.rank = -1
+    ApplyFont(alertFrame.text, GameFontNormalLarge, 1.1)
+    alertFrame.text:SetText(text)
+    local c = Alerts.NOTICE_COLOR
+    alertFrame.text:SetTextColor(c[1], c[2], c[3])
+    alertFrame.remaining = 3
+    alertFrame:SetAlpha(1)
+    alertFrame:Show()
+    if sound ~= false then ns.PlaySoundKit(Alerts.NOTICE_SOUND) end
+    return true
+end
+
 -- "Shadowfang ?? Rogue <Guild> (KoS)"
 function Alerts.Describe(e, withColor)
     local name = e.name or "Unknown"
@@ -136,8 +158,10 @@ function Alerts.Fire(e, source)
     end
 end
 
-function Alerts.OnSpotted(e, source, isNew)
-    if not isNew then return end
+-- A new sighting, or one whose hostility the game showed only after it was
+-- listed (revealed: hidden at first, e.g. in combat).
+function Alerts.OnSpotted(e, source, isNew, revealed)
+    if not isNew and not revealed then return end
     if Alerts.ShouldAlert(e, source) then Alerts.Fire(e, source) end
 end
 
@@ -159,9 +183,17 @@ end
 
 function Alerts.Reset() wipe(lastAlertAt) end
 
+-- One player's key changed (name shown or hidden): the repeat limit follows,
+-- unless the name is on a list (then the alert by name is wanted).
+function Alerts.OnRekeyed(e, oldKey, newKey, listed)
+    if listed or not lastAlertAt[oldKey] then return end
+    lastAlertAt[newKey] = math.max(lastAlertAt[newKey] or 0, lastAlertAt[oldKey])
+end
+
 ns.RegisterModule("Alerts", {
     init = function()
         ns.Spotter.On("spotted", Alerts.OnSpotted)
         ns.Spotter.On("vanished", Alerts.OnVanished)
+        ns.Spotter.On("rekeyed", Alerts.OnRekeyed)
     end,
 })

@@ -22,7 +22,8 @@ local Utils = {}
 ns.Utils = Utils
 
 StaticPopupDialogs[ns.POPUP .. "COPY"] = {
-    text = "Ctrl+C copies the %s, Escape closes.",
+    -- The second %s: Utils.Copy's optional lines under it ("" without).
+    text = "Ctrl+C copies the %s, Escape closes.%s",
     button1 = CLOSE or "Close",
     hasEditBox = true,
     editBoxWidth = 260,
@@ -66,32 +67,152 @@ end
 -- keyOf(item) -> a string key; nil or ns.UNKNOWN sorts last, whichever way
 -- the keys run (a hidden value is never ranked as small or large).
 local LAST = "\255\255"
-function Utils.SortBy(list, keyOf)
+-- An item link's item level (detailed when the client has it), nil unknown.
+function Utils.ItemLevel(link)
+    if type(link) ~= "string" then return nil end
+    local fn = (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
+    if type(fn) == "function" then
+        local ok, ilvl = pcall(fn, link)
+        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
+    end
+    local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(info) == "function" then
+        local ok, _, _, _, ilvl = pcall(info, link)
+        if ok and type(ilvl) == "number" and ilvl > 0 then return ilvl end
+    end
+    return nil
+end
+
+-- The keys sorted in pieces with step() between them (a background job's
+-- Data.Step): runs of RUN keys each sorted, then merged pairwise. The keys
+-- are unique (the index is in them), so the order is the same as one sort.
+-- less (optional): a comparator that orders every pair (no two equal), as
+-- table.sort's; without it the keys are compared with <.
+local RUN, MERGE_STEP = 64, 256
+local function SortInSteps(keys, step, less)
+    local n = #keys
+    local slice = {}
+    for lo = 1, n, RUN do
+        local hi = math.min(lo + RUN - 1, n)
+        for i = lo, hi do slice[i - lo + 1] = keys[i] end
+        for i = #slice, hi - lo + 2, -1 do slice[i] = nil end
+        table.sort(slice, less)
+        for i = lo, hi do keys[i] = slice[i - lo + 1] end
+        step()
+    end
+    local src, dst, width, moved = keys, {}, RUN, 0
+    while width < n do
+        for lo = 1, n, 2 * width do
+            local mid, hi = math.min(lo + width - 1, n), math.min(lo + 2 * width - 1, n)
+            local i, j, k = lo, mid + 1, lo
+            while i <= mid or j <= hi do
+                if j > hi or (i <= mid and (less and not less(src[j], src[i]) or (not less and src[i] <= src[j]))) then
+                    dst[k], i = src[i], i + 1
+                else
+                    dst[k], j = src[j], j + 1
+                end
+                k, moved = k + 1, moved + 1
+                if moved % MERGE_STEP == 0 then step() end
+            end
+        end
+        src, dst, width = dst, src, width * 2
+    end
+    return src
+end
+
+-- Unique keys sorted in pieces with step() between them (any pause: a
+-- background digest's coroutine.yield); the order of one table.sort.
+-- Returns the sorted list (a new table).
+function Utils.SortPieces(keys, step, less) return SortInSteps(keys, step, less) end
+
+-- list sorted by less (a comparator that orders every pair, as table.sort's)
+-- in a background job, with Data.Step between pieces: the same order as one
+-- table.sort, which it is outside a job. Returns the sorted list (a new table
+-- when sorted in steps).
+function Utils.SortInSteps(list, less)
+    local D = ns.Data
+    if not (D and D.InJob and D.InJob()) or #list <= RUN then
+        table.sort(list, less)
+        return list
+    end
+    return SortInSteps(list, D.Step, less)
+end
+
+-- step (optional): true (Data.Step), or a function called between pieces of
+-- the work in a background job, for lists of thousands. Data.Step outside a
+-- job never pauses, so then one plain sort is used.
+function Utils.SortBy(list, keyOf, step)
     local keys, byKey = {}, {}
+    local D = ns.Data
+    if step == true then step = D and D.Step or nil end
+    if step and D and step == D.Step and D.InJob and not D.InJob() then step = nil end
+    if step then
+        -- In steps: the keys and the places sorted together (no joined
+        -- string and lookup entry per item: thousands of them were garbage
+        -- enough for a collector pause inside a step). Same order.
+        local K, order = {}, {}
+        for i, item in ipairs(list) do
+            -- keyOf may read an item's statistics: a pause every 16.
+            if i % 16 == 0 then step() end
+            local key = keyOf(item)
+            if key == nil or key == ns.UNKNOWN then key = LAST else key = tostring(key) end
+            K[i], order[i] = key, i
+        end
+        local function less(a, b)
+            local ka, kb = K[a], K[b]
+            if ka ~= kb then return ka < kb end
+            return a < b
+        end
+        order = SortInSteps(order, step, less)
+        local items = {}
+        for i, at in ipairs(order) do
+            if i % 512 == 0 then step() end
+            items[i] = list[at]
+        end
+        -- Put back in one go: the list is never seen half in the new order.
+        for i, item in ipairs(items) do list[i] = item end
+        return list
+    end
     for i, item in ipairs(list) do
+        if step and i % 64 == 0 then step() end
         local key = keyOf(item)
         if key == nil or key == ns.UNKNOWN then key = LAST else key = tostring(key) end
         local k = key .. "\1" .. string.format("%07d", i)
         keys[i], byKey[k] = k, item
     end
-    table.sort(keys)
+    if step then keys = SortInSteps(keys, step) else table.sort(keys) end
     for i, k in ipairs(keys) do list[i] = byKey[k] end
     return list
 end
 
 -- what: the word in "Ctrl+C copies the <what>" ("name", "invite link", ...).
-function Utils.Copy(text, what)
+-- extra: optional plain lines shown under it (the /ginvite step shows the
+-- conversation there), never in the box that is copied.
+function Utils.Copy(text, what, extra)
     if type(text) ~= "string" or text == "" then return false end
     if type(StaticPopup_Show) ~= "function" then
         ns.Print(text)
         return true
     end
-    StaticPopup_Show(ns.POPUP .. "COPY", what or "text", nil, text)
+    extra = (type(extra) == "string" and extra ~= "") and ("\n\n" .. extra) or ""
+    StaticPopup_Show(ns.POPUP .. "COPY", what or "text", extra, text)
     return true
 end
 
 -- A Style button that opens the copy box. getText: a string, or a function
 -- returning one (nil: nothing to copy, the click does nothing).
+-- The Loot page's item menu (Where from?, Link in chat, Try on, Wishlist)
+-- for an item row on another page: a list's opts.menu returns it. nil while
+-- the Loot page is not loaded (its files need a game restart): the row's
+-- right-click then does what it did before. item: an id or an item link.
+function Utils.LootMenu(owner, item)
+    local L = ns.Loot
+    if not (L and L.ItemMenu) then return nil end
+    local id = type(item) == "number" and item or (type(item) == "string" and tonumber(item:match("item:(%d+)")))
+    if not id then return nil end
+    return L.ItemMenu(owner, id)
+end
+
 function Utils.CopyButton(parent, label, width, getText, what, tooltip)
     return Style.Button(parent, label, width, function()
         local text = getText
@@ -127,17 +248,18 @@ function Utils.BagIDs(which)
     return out
 end
 
--- Units in one slot (1 when the game does not say).
+-- Units in one slot (1 when the game does not say), and whether the game said.
 function Utils.SlotCount(bag, slot)
     local info = C_Container and C_Container.GetContainerItemInfo
+    local n
     if type(info) == "function" then
         local t = S.Value(S.Call(info, bag, slot))
-        return type(t) == "table" and Num(S.Value(t.stackCount)) or 1
+        n = type(t) == "table" and Num(S.Value(t.stackCount)) or nil
+    elseif type(GetContainerItemInfo) == "function" then
+        n = Num(select(2, S.CallMulti(2, GetContainerItemInfo, bag, slot)))
     end
-    if type(GetContainerItemInfo) == "function" then
-        return Num(select(2, S.CallMulti(2, GetContainerItemInfo, bag, slot))) or 1
-    end
-    return 1
+    if n then return n, true end
+    return 1, false
 end
 
 -- fn(bag, slot, link) for every item you carry (which: see BagIDs).
@@ -185,6 +307,13 @@ function Utils.SlotBound(bag, slot)
     return nil
 end
 
+-- Whether this client can say if a bag item is bound (Classic Era cannot).
+function Utils.CanTellBound()
+    local IL = ItemLocation
+    return C_Item ~= nil and type(C_Item.IsBound) == "function" and type(IL) == "table"
+        and type(IL.CreateFromBagAndSlot) == "function"
+end
+
 -- How many of an item you carry (bags and reagent bag). The game's own
 -- count when it is higher than the scan (a bag the scan does not know).
 function Utils.ItemCount(id)
@@ -215,6 +344,21 @@ function Utils.PlaceLink(route, label)
     return " " .. Style.HEX.accent .. "|Haddon:" .. ns.NAME .. ":go:" .. route .. "|h[" .. label .. "]|h|r"
 end
 
+-- A link that runs one of the addon's own actions when clicked (a list
+-- printed to chat, say): Utils.LINK_ACTIONS[key] = fn. "" without addon links.
+Utils.LINK_ACTIONS = {}
+function Utils.ActionLink(key, label)
+    if not Utils.LinksSupported() then return "" end
+    return " " .. Style.HEX.accent .. "|Haddon:" .. ns.NAME .. ":do:" .. key .. "|h[" .. label .. "]|h|r"
+end
+
+function Utils.RunLinkAction(key)
+    local fn = Utils.LINK_ACTIONS[key]
+    if type(fn) ~= "function" then return false end
+    fn()
+    return true
+end
+
 function Utils.OpenRoute(route)
     local base, view = tostring(route):match("^([^#]*)#?(.*)$")
     local page, tab = base:match("^([^/]+)/?(.*)$")
@@ -227,10 +371,17 @@ function Utils.HookLinks()
     if linksHooked or not Utils.LinksSupported() then return false end
     linksHooked = true
     local prefix = "addon:" .. ns.NAME .. ":go:"
+    local doPrefix = "addon:" .. ns.NAME .. ":do:"
     -- After the game's own handler: a hook taints nothing, and a modified
     -- click (Shift puts the link into an open chat box) is left to the game.
     hooksecurefunc("SetItemRef", function(link)
-        if type(link) ~= "string" or link:sub(1, #prefix) ~= prefix then return end
+        if type(link) ~= "string" then return end
+        if link:sub(1, #doPrefix) == doPrefix then
+            if IsModifiedClick and IsModifiedClick() then return end
+            ns.SafeCall(Utils.RunLinkAction, link:sub(#doPrefix + 1))
+            return
+        end
+        if link:sub(1, #prefix) ~= prefix then return end
         if IsModifiedClick and IsModifiedClick() then return end
         ns.SafeCall(Utils.OpenRoute, link:sub(#prefix + 1))
     end)

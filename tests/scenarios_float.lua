@@ -248,7 +248,10 @@ scenarios.float_secure_untouched = function()
     for _, w in ipairs(MOCK.frames) do
         if w._template == "SecureActionButtonTemplate" and w._name == nil and w:GetAttribute("type") == "target" then overlay = w end
     end
-    check(overlay and overlay._parent == UIParent and overlay._allPoints == TALODPanel.rows[1], "target overlay anchored to its row")
+    -- It covers the row's name cell (click a name to target), placed on that row.
+    local p = overlay and overlay._points[1]
+    check(overlay and overlay._parent == UIParent and #overlay._points == 1 and p[1] == "TOPLEFT" and p[2] == TALODPanel.rows[1]
+        and p[3] == "TOPLEFT", "target overlay anchored to its row's name cell")
     for key, rowKey in pairs({ TALODFishingWeaponRowButton = "weapon", TALODFishingLureAgainButton = "lure" }) do
         local b = _G[key]
         if b and b:IsShown() then
@@ -288,7 +291,7 @@ scenarios.float_combat_waits = function()
     MOCK.FireEvent("PLAYER_REGEN_DISABLED")
     TALODPanel.floatBar.hide:Fire("OnClick", "LeftButton")
     check(TALODDB.panelShown == true and ns.Nav.PiecePending("panel") == false, "panel: waits")
-    check(printed("Enemies nearby panel: hides when combat ends"), "panel: says so")
+    check(printed("Overview: hides when combat ends"), "panel: says so")
     TALODFishingHUD.floatBar.hide:Fire("OnClick", "LeftButton")
     check(TALODDB.fishHud == true and ns.Nav.PiecePending("hud") == false, "HUD: waits")
     check(printed("Fishing HUD: hides when combat ends"), "HUD: says so")

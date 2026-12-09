@@ -72,6 +72,23 @@ end
 -- Up to four results without a table (unit reads call this several times a
 -- read, a dozen reads a tick: two tables per call were most of the garbage).
 local Value = S.Value
+
+-- The first n of the values given, each through Value, without a table.
+local function Firsts(n, v, ...)
+    if n <= 0 then return end
+    if n == 1 then return Value(v) end
+    return Value(v), Firsts(n - 1, ...)
+end
+
+-- Up to 17 results (item info, auction rows) into locals: the two tables
+-- of the general path were ~900 bytes a call, and Market.ItemInfo alone is
+-- called some 20,000 times by the warm-up after login.
+local function CallLocals(count, fn, ...)
+    local ok, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17 = pcall(fn, ...)
+    if not ok then return end
+    return Firsts(count, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17)
+end
+
 function S.CallMulti(count, fn, ...)
     if type(fn) ~= "function" then return end
     if count <= 4 then
@@ -82,6 +99,7 @@ function S.CallMulti(count, fn, ...)
         if count == 3 then return Value(a), Value(b), Value(c) end
         return Value(a), Value(b), Value(c), Value(d)
     end
+    if count <= 17 then return CallLocals(count, fn, ...) end
     local results = { pcall(fn, ...) }
     if not results[1] then return end
     local out = {}
@@ -91,9 +109,11 @@ end
 
 -- Like S.Call, but a secret result comes back as the second return instead of
 -- being dropped. 12.x widgets (StatusBar:SetValue, Texture:SetTexture, ...)
--- may display secrets addons cannot read, so the raw value may only be passed
--- to a widget setter inside pcall — never compared, formatted or stored past
--- the current refresh.
+-- may display secrets addons cannot read, so the raw value is only ever handed
+-- to a widget setter inside pcall, within a draw — never compared, formatted,
+-- used as a key or read. It may stay on a table as a plain value until the next
+-- read replaces it: the Overview facts keep the last sample's hpRaw / hpMaxRaw
+-- until the next sample. The name holding it always ends in Raw.
 function S.CallRaw(fn, ...)
     if type(fn) ~= "function" then return nil, nil end
     local ok, v = pcall(fn, ...)
@@ -107,6 +127,246 @@ function S.Describe(v)
     if type(v) == "nil" then return "nil" end
     if not S.IsReadable(v) then return "SECRET" end
     return tostring(v)
+end
+
+---------------------------------------------------------------------------
+-- Hidden values on screen (ns.SecretDisplay)
+---------------------------------------------------------------------------
+-- Every draw of a value the game hides goes through here: the bar, the
+-- percent, the amounts, the bar's colour, the tooltip line, the cast's name
+-- and time. A hidden value (S.CallRaw's second result, in a name ending in
+-- Raw) is only handed to a widget, inside pcall: never compared, tested,
+-- joined, counted or read back (no GetValue, GetText or GetRGBA into logic).
+-- Each piece has its own pcall; a piece the widget refuses drops out alone.
+local SD = {}
+ns.SecretDisplay = SD
+
+-- The fill of a hidden bar whose colour the game refused: t4 (#808692).
+SD.NEUTRAL = { 0x80 / 255, 0x86 / 255, 0x92 / 255 }
+
+-- The one rule for drawing hidden values through the sinks below, or "? HP"
+-- / "?" instead. TALOT 0.4.3 r043 drew every sink out of combat on a
+-- friendly player's plate; TALOT 0.4.4 drew every one in a fight and on an
+-- enemy's plate as well. Battlegrounds and arenas are not proven yet, so
+-- they keep the fallback (a sink that errors falls back on its own).
+function SD.SinksAllowed(unit)
+    if type(unit) ~= "string" then return false end
+    local _, kind = S.CallMulti(2, IsInInstance)
+    return kind ~= "pvp" and kind ~= "arena"
+end
+
+-- The curves, made from plain points: once, and again only when the
+-- colour-blind setting changes (the bands are the safety tones).
+local curves = {}
+local function Palette()
+    local d = ns.DB and ns.DB()
+    return (d and d.colorblind) and true or false
+end
+local function Tone(state)
+    local c = ns.GetColor(state)
+    return CreateColor(c[1], c[2], c[3], 1)
+end
+local function MakePercent(CU, types)
+    local c = CU.CreateCurve()
+    if types and types.Linear then c:SetType(types.Linear) end
+    c:AddPoint(0, 0)
+    c:AddPoint(1, 100)
+    return c
+end
+-- The health colour: red below a quarter, yellow below half, green from
+-- half (a step curve; where there is none, a linear one held at each edge).
+local function MakeColor(CU, types)
+    local low, mid, good = Tone("danger"), Tone("threshold"), Tone("safe")
+    local c = CU.CreateColorCurve()
+    if types and types.Step then
+        c:SetType(types.Step)
+        c:AddPoint(0, low)
+        c:AddPoint(0.25, mid)
+        c:AddPoint(0.5, good)
+    else
+        if types and types.Linear then c:SetType(types.Linear) end
+        c:AddPoint(0, low)
+        c:AddPoint(0.249, low)
+        c:AddPoint(0.25, mid)
+        c:AddPoint(0.499, mid)
+        c:AddPoint(0.5, good)
+    end
+    return c
+end
+function SD.Curves()
+    local palette = Palette()
+    if curves.palette == palette then return curves end
+    curves.palette, curves.pct, curves.color = palette, nil, nil
+    local CU = C_CurveUtil
+    if type(CU) ~= "table" then return curves end
+    local types = Enum and Enum.LuaCurveType
+    local ok, c = pcall(MakePercent, CU, types)
+    if ok then curves.pct = c end
+    if type(CreateColor) == "function" then
+        ok, c = pcall(MakeColor, CU, types)
+        if ok then curves.color = c end
+    end
+    return curves
+end
+
+-- The bar from the value as it is (readable or hidden). True when the widget took both.
+function SD.Bar(bar, value, valueRaw, max, maxRaw)
+    if type(value or valueRaw) == "nil" or type(max or maxRaw) == "nil" then return false end
+    if not pcall(bar.SetMinMaxValues, bar, 0, max or maxRaw) then return false end
+    return (pcall(bar.SetValue, bar, value or valueRaw))
+end
+
+-- The health colour from the curve straight into the widget: the colour's
+-- parts are hidden and never read. False when a step is refused (the caller
+-- fills NEUTRAL).
+local function Paint(target, method, color) target[method](target, color:GetRGBA()) end
+function SD.Color(target, method, unit)
+    local curve = SD.Curves().color
+    if type(curve) == "nil" or type(UnitHealthPercent) ~= "function" then return false end
+    local ok, color = pcall(UnitHealthPercent, unit, true, curve)
+    if not ok or type(color) == "nil" then return false end
+    return (pcall(Paint, target, method, color))
+end
+
+-- The pieces: a percent (0 to 100, hidden) and an amount as text (hidden).
+function SD.HealthPercent(unit)
+    local curve = SD.Curves().pct
+    if type(curve) == "nil" or type(UnitHealthPercent) ~= "function" then return nil end
+    local ok, pctRaw = pcall(UnitHealthPercent, unit, true, curve)
+    if ok then return pctRaw end
+    return nil
+end
+-- powerType: the plain number UnitPowerType gave (nil: no percent).
+function SD.PowerPercent(unit, powerType)
+    local curve = SD.Curves().pct
+    if type(powerType) ~= "number" or type(curve) == "nil" or type(UnitPowerPercent) ~= "function" then return nil end
+    local ok, pctRaw = pcall(UnitPowerPercent, unit, powerType, false, curve)
+    if ok then return pctRaw end
+    return nil
+end
+function SD.Amount(value, valueRaw)
+    if type(value or valueRaw) == "nil" or type(AbbreviateNumbers) ~= "function" then return nil end
+    local ok, textRaw = pcall(AbbreviateNumbers, value or valueRaw)
+    if ok then return textRaw end
+    return nil
+end
+
+-- A readable amount the way the bar writes it: whole under 10,000, then 12.4K, 1.2M.
+function SD.Short(n)
+    if n < 10000 then return string.format("%.0f", n) end
+    if n < 1000000 then return string.format("%.1fK", n / 1000) end
+    return string.format("%.1fM", n / 1000000)
+end
+
+-- What the bar's text shows, by the column's width (the design's table:
+-- a new layout is a change here, not in the code). Pieces: "pct" (38%),
+-- "both" (1327 / 3500), "cur" (1327). "Fits" is the width alone, never a
+-- measured string: current / max from 64 px, the widest pair ("12.4K /
+-- 15.1K" in the 9 pt bar font, about 54 px) with 4 px each side.
+SD.HEALTH_LAYOUT = {
+    { min = 120, left = "pct", right = "both" },
+    { min = 64, center = "both" },
+    { min = 0, center = "cur" },
+}
+SD.POWER_LAYOUT = {
+    { min = 90, center = "both" },
+    { min = 0, center = "cur" },
+}
+-- The percent rounded ("%.0f"), as the readable one is.
+SD.FORMAT = { pct = "%.0f%%", both = "%s / %s", cur = "%s", tipBoth = "%s / %s · %.0f%%" }
+function SD.Layout(layout, w)
+    for i = 1, #layout do
+        if w >= layout[i].min then return layout[i] end
+    end
+    return layout[#layout]
+end
+
+local FMT = SD.FORMAT
+local function Write(fs, piece, aRaw, bRaw)
+    if piece == "both" then return (pcall(fs.SetFormattedText, fs, FMT.both, aRaw, bRaw)) end
+    return (pcall(fs.SetFormattedText, fs, FMT.cur, aRaw))
+end
+
+-- Hidden amounts into a bar's text by the layout row: center, and left /
+-- right for a split row (nil when the bar has none). Returns "split",
+-- "amounts", "pct" or false (nothing drawn: the caller writes "? HP" / "?").
+-- An amount refused: the percent alone; both refused: false.
+function SD.DrawAmounts(row, center, left, right, curRaw, maxRaw, pctRaw)
+    local hasCur, hasMax, hasPct = type(curRaw) ~= "nil", type(maxRaw) ~= "nil", type(pctRaw) ~= "nil"
+    local piece = row.center or row.right
+    local amounts = hasCur and piece ~= "pct" and (piece == "cur" or hasMax)
+    if row.left and left and right and amounts and hasPct then
+        if pcall(left.SetFormattedText, left, FMT.pct, pctRaw) and Write(right, piece, curRaw, maxRaw) then
+            center:SetText("")
+            return "split"
+        end
+    end
+    if left then left:SetText("") end
+    if right then right:SetText("") end
+    if amounts and Write(center, piece, curRaw, maxRaw) then return "amounts" end
+    if hasPct and pcall(center.SetFormattedText, center, FMT.pct, pctRaw) then return "pct" end
+    return false
+end
+
+-- A tooltip line ("Health 1327 / 3500 · 38%", "Mana 2140 / 3000") from
+-- hidden pieces: each piece tried in pcall on a hidden scratch text first;
+-- the line is left out when nothing is left (never "?").
+local scratch
+local function Scratch()
+    if not scratch then
+        local f = CreateFrame("Frame")
+        f:Hide()
+        scratch = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    end
+    return scratch
+end
+-- True when a text takes fmt with these pieces (tried on the hidden scratch
+-- text, so a tooltip line is added only once it will hold them).
+function SD.Fits(fmt, ...)
+    local fs = Scratch()
+    return (pcall(fs.SetFormattedText, fs, fmt, ...))
+end
+function SD.TooltipLine(t, label, tone, curRaw, maxRaw, pctRaw)
+    local fs = Scratch()
+    local amounts = type(curRaw) ~= "nil" and type(maxRaw) ~= "nil"
+        and pcall(fs.SetFormattedText, fs, FMT.both, curRaw, maxRaw)
+    local pct = type(pctRaw) ~= "nil" and pcall(fs.SetFormattedText, fs, FMT.pct, pctRaw)
+    if amounts and pct then return t:PairFormatted(label, tone, FMT.tipBoth, curRaw, maxRaw, pctRaw) end
+    if amounts then return t:PairFormatted(label, tone, FMT.both, curRaw, maxRaw) end
+    if pct then return t:PairFormatted(label, tone, FMT.pct, pctRaw) end
+    return false
+end
+
+-- The cast. Whether a unit casts is plain; its name and time may be hidden.
+-- The name through the text (false: the caller writes "Casting ?").
+function SD.CastName(fs, nameRaw)
+    if type(nameRaw) == "nil" then return false end
+    return (pcall(fs.SetText, fs, nameRaw))
+end
+-- The time: the bar runs it from the game's own duration object (the addon
+-- reads no time). False when there is none or the bar refuses it (no bar, no time).
+local function Duration(unit, channel)
+    local fn = channel and UnitChannelDuration or UnitCastingDuration
+    if type(fn) ~= "function" then return nil end
+    local ok, d = pcall(fn, unit)
+    if ok then return d end
+    return nil
+end
+function SD.CastTimer(bar, unit, channel)
+    if type(bar.SetTimerDuration) ~= "function" then return false end
+    local d = Duration(unit, channel)
+    if type(d) == "nil" then return false end
+    local I, D = Enum and Enum.StatusBarInterpolation, Enum and Enum.StatusBarTimerDirection
+    local interp = I and I.Immediate or 0
+    local dir = channel and (D and D.RemainingTime or 1) or (D and D.ElapsedTime or 0)
+    return (pcall(bar.SetTimerDuration, bar, d, interp, dir))
+end
+-- The seconds left as text ("1.4"), from the same object.
+local function Left(fs, d) fs:SetFormattedText("%.1f", d:GetRemainingDuration(0)) end
+function SD.CastTime(fs, unit, channel)
+    local d = Duration(unit, channel)
+    if type(d) == "nil" then return false end
+    return (pcall(Left, fs, d))
 end
 
 ---------------------------------------------------------------------------
@@ -161,14 +421,6 @@ function ns.SetCVarValue(name, value)
 end
 
 ns.IsItemInRange = (C_Item and C_Item.IsItemInRange) or IsItemInRange
-
-function ns.ItemExists(itemID)
-    local fn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
-    if not fn then return nil end
-    local ok, result = pcall(fn, itemID)
-    if not ok then return nil end
-    return result ~= nil
-end
 
 function ns.RequestItem(itemID)
     if C_Item and C_Item.RequestLoadItemDataByID then

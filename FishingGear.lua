@@ -204,19 +204,23 @@ end
 local seenBonus
 
 -- The lure item you used last on this character.
-local function CharKey() return ns.Gear and ns.Gear.CharKey and ns.Gear.CharKey() or "?" end
+-- nil while the key is not known yet (Forever: surname unreadable): nothing
+-- is read or written for an unknown character, never under a made-up key.
+local function CharKey() return ns.Gear and ns.Gear.CharKey and ns.Gear.CharKey() or nil end
 
 function Gear.LastLure()
-    local t = Fishing.Store().lastLure
-    local id = type(t) == "table" and t[CharKey()] or nil
+    local t, key = Fishing.Store().lastLure, CharKey()
+    local id = key and type(t) == "table" and t[key] or nil
     return (id and LURES[id]) and id or nil
 end
 
 function Gear.RememberLure(id)
     if not (id and LURES[id]) then return end
+    local key = CharKey()
+    if not key then return end
     local f = Fishing.Store()
     if type(f.lastLure) ~= "table" then f.lastLure = {} end
-    f.lastLure[CharKey()] = id
+    f.lastLure[key] = id
     seenBonus = nil
 end
 
@@ -270,10 +274,20 @@ local function BagItemID(bag, slot)
     return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
 end
 
+-- A vendor window is open: using a bag item sells it. The lure buttons'
+-- "/use item:<lure>" would sell the lure, so they stand down meanwhile.
+local function MerchantOpen()
+    local Junk = ns.Market and ns.Market.Junk
+    return Junk ~= nil and Junk.MerchantOpen() == true
+end
+Gear.MerchantOpen = MerchantOpen
+
 -- A lure used from the bags (a click on it there): remember which.
 local function HookBagUse()
     local function OnUse(bag, slot)
         if type(bag) ~= "number" or type(slot) ~= "number" then return end
+        -- At a vendor that use was a sale, not a lure on the pole.
+        if MerchantOpen() then return end
         Gear.RememberLure(BagItemID(bag, slot))
     end
     if C_Container and type(C_Container.UseContainerItem) == "function" then
@@ -559,7 +573,7 @@ function Gear.UpdateButton()
     local hud = ns.FishingUI and ns.FishingUI.HUDFrame()
     local pick
     local want = db().fishLureButton and db().fishingEnabled and hud ~= nil and hud:IsShown()
-        and Fishing.PoleEquipped() == true and Fishing.Lure() ~= true
+        and Fishing.PoleEquipped() == true and Fishing.Lure() ~= true and not MerchantOpen()
     if want then pick = Gear.PickLure() end
     if not pick then
         if button then
@@ -643,7 +657,9 @@ function Gear.UpdateAgain()
     local UI = ns.FishingUI
     local row = UI and UI.HUDRowByKey and UI.HUDRowByKey("lure")
     local pick
-    if row and db().fishLureAgain and db().fishingEnabled and Fishing.PoleEquipped() == true then pick = Gear.AgainLure() end
+    if row and db().fishLureAgain and db().fishingEnabled and Fishing.PoleEquipped() == true and not MerchantOpen() then
+        pick = Gear.AgainLure()
+    end
     if not pick then return ClearAgain() end
     local b = CreateAgain()
     if not b then return end
@@ -788,6 +804,9 @@ local function OnEvent(event)
         Gear.UpdateAgain()
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "BAG_UPDATE" then
         lastUpdate = -math.huge
+    elseif event == "MERCHANT_SHOW" or event == "MERCHANT_CLOSED" then
+        Gear.UpdateButton()
+        Gear.UpdateAgain()
     end
 end
 
@@ -801,7 +820,8 @@ ns.RegisterModule("FishingGear", {
         fishPlanTag = true,
         fishPoolTag = true,
     },
-    events = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "BAG_UPDATE_DELAYED", "BAG_UPDATE", "PLAYER_EQUIPMENT_CHANGED" },
+    events = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "BAG_UPDATE_DELAYED", "BAG_UPDATE", "PLAYER_EQUIPMENT_CHANGED",
+        "MERCHANT_SHOW", "MERCHANT_CLOSED" },
     init = function()
         HookTooltip()
         HookBagUse()

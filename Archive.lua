@@ -72,16 +72,22 @@ function Archive.Load()
     return true
 end
 
--- Keeps one removed entry. Only while loaded (callers check).
+-- Keeps one removed entry; true when it was archived. Only while loaded
+-- (callers check). An entry that cannot be packed (a table) is set aside
+-- whole in the quarantine instead (the rule has already taken it from its
+-- store): never dropped in silence, never archived empty.
 function Archive.Put(id, key, value)
     local stores = DB().stores
     local list = stores[id]
     if not list then list = {} stores[id] = list end
-    local entry = ns.Store.PackList({ time(), ns.Store.Me(), key, value }, 4, "|")
+    local entry = value ~= nil and ns.Store.PackList({ time(), ns.Store.Me(), key, value }, 4, "|") or nil
     if entry then
         list[#list + 1] = entry
         ns.Data.Bump("archive")
+        return true
     end
+    ns.Store.Quarantine(tostring(id), tostring(id) .. "/" .. tostring(key), "could not be moved to the archive", value)
+    return false
 end
 
 local function Decode(s)

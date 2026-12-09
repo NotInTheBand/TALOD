@@ -45,6 +45,7 @@ local SETTLE = 0.4             -- seconds after the last money / bag change befo
 local GRACE = 3                -- a change this soon after a window closed belongs to it
 local LOOT_MERGE = 120         -- loot within this many seconds in one zone is one entry
 local MAX_LOG = 5000
+Economy.MAX_LOG = MAX_LOG
 local MAX_DAYS = 400
 
 -- Every write to the economy data says so (Data source "economy"): the
@@ -62,7 +63,9 @@ Economy.KINDS = KINDS
 local KIND_LABEL = {}
 for _, k in ipairs(KINDS) do KIND_LABEL[k.key] = k.label end
 
--- Windows that tell what a money change was, highest priority first.
+-- Windows that tell what a money change was. Which one a change goes to is
+-- Context's: a trade first, then the newest open window, then the newest
+-- closed within GRACE.
 local WINDOWS = {
     TRADE_SHOW = { "trade", true }, TRADE_CLOSED = { "trade", false },
     MAIL_SHOW = { "mail", true }, MAIL_CLOSED = { "mail", false },
@@ -74,7 +77,6 @@ local WINDOWS = {
     LOOT_OPENED = { "loot", true }, LOOT_CLOSED = { "loot", false },
     BANKFRAME_OPENED = { "bank", true }, BANKFRAME_CLOSED = { "bank", false },
 }
-local PRIORITY = { "trade", "mail", "auction", "vendor", "training", "flight", "quest", "loot", "bank" }
 -- NPC interactions: only one at a time.
 local NPC_WINDOWS = { mail = true, auction = true, vendor = true, training = true, flight = true, bank = true }
 -- PLAYER_INTERACTION_MANAGER_FRAME_SHOW / _HIDE types (Enum.PlayerInteractionType, numbers as fallback).
@@ -88,6 +90,7 @@ end
 
 local open, closed, detail = {}, {}, {}   -- open[kind] = GetTime() it opened
 local pendingPost, pendingBuy                -- auction actions waiting for their money change
+local pendingRepair            -- { cost, at }: a Repair All waiting for its money change
 local baseMoney, baseBags
 local pendingAt, loginAt
 local trade                    -- contents of the trade window, kept until it closes
@@ -105,13 +108,256 @@ function Economy.Char(key)
         c = { log = {}, days = {} }
         db().economy[key] = c
     end
+    if type(c.log) ~= "table" then c.log = {} end
+    if type(c.days) ~= "table" then c.days = {} end
     -- Your name the server's way: on WoW Forever mail and trades name you
     -- "First Surname", which the key ("First-Realm") does not hold.
     if mine and ns.Guild and ns.Guild.Me then
         local full = ns.Guild.Me()
-        if type(full) == "string" and c.full ~= full then c.full = full end
+        -- Forever: never a full name without the surname (still unreadable).
+        if type(full) == "string" and (not ns.IS_FOREVER or full:find(" ", 1, true)) and c.full ~= full then c.full = full end
     end
     return c, key
+end
+
+---------------------------------------------------------------------------
+-- The log, packed (store v3)
+---------------------------------------------------------------------------
+-- A character's log is `packed` (settled entries as one string each, oldest
+-- first; Store.PackRecord with the item links in `links`) followed by `log`
+-- (the newest entries as tables: loot merges into the last one). Only
+-- Economy.Count / Entry / Last read it. A packed entry is decoded on read and
+-- kept while something holds it (callers never change it). Settled entries
+-- are packed by a background job after login (and when the tables pile up in
+-- a long session), only once Store says the store is at v3: a load beside an
+-- older Store.lua leaves everything as tables for the older code.
+Economy.READS = { economy = 3 }
+local LIVE_KEEP = 50           -- newest entries left as tables
+local PACK_AT = 300            -- tables in a log that start a packing job while you play
+local LINKS_LOOK = 2000        -- dictionary size from which unused links are looked for
+Economy.LIVE_KEEP, Economy.PACK_AT = LIVE_KEEP, PACK_AT
+
+local ENTRY = { fields = { "t", "kind", "amount", "zone", "level", "detail", "t2", "count", "value", "sub", "listing",
+    "refund", "gained", "lost", "gave", "got", "gaveMoney", "gotMoney" } }
+Economy.ENTRY = ENTRY
+
+local NONE = {}
+local decoded = setmetatable({}, { __mode = "k" })   -- [character data] = { [packed text] = entry }, weak
+
+local function Packed(c) return type(c) == "table" and type(c.packed) == "table" and c.packed or nil end
+local function Live(c) return type(c) == "table" and type(c.log) == "table" and c.log or NONE end
+
+-- Entries in a character's log (packed and not).
+function Economy.Count(c)
+    local p = Packed(c)
+    return (p and #p or 0) + #Live(c)
+end
+
+-- The i-th entry, oldest first; nil when a packed one cannot be read (it stays saved).
+function Economy.Entry(c, i)
+    local p = Packed(c)
+    local np = p and #p or 0
+    if i > np then return Live(c)[i - np] end
+    local s = p[i]
+    if type(s) ~= "string" then return s end
+    local cache = decoded[c]
+    if not cache then
+        cache = setmetatable({}, { __mode = "v" })
+        decoded[c] = cache
+    end
+    local e = cache[s]
+    if e == nil then
+        e = ns.Store.UnpackRecord(s, ENTRY, c.links)
+        if e then cache[s] = e end
+    end
+    return e
+end
+
+function Economy.Last(c)
+    local n = Economy.Count(c)
+    return n > 0 and Economy.Entry(c, n) or nil
+end
+
+-- At most MAX_LOG entries: the oldest go first (packed ones before tables).
+local function TrimLog(c)
+    local p = Packed(c)
+    while Economy.Count(c) > MAX_LOG do
+        if p and #p > 0 then table.remove(p, 1) else table.remove(c.log, 1) end
+    end
+end
+Economy.TrimLog = TrimLog
+
+local function CanPack()
+    local St = ns.Store
+    return St and St.SavedVersion and St.PackRecord and (St.SavedVersion("economy") or 0) >= 3 or false
+end
+
+-- Unused links are dropped once the dictionary is big and mostly unused (old
+-- entries trimmed). Every packed text is renumbered at once, no pause.
+local function CompactLinks(c)
+    local links, p = c.links, Packed(c)
+    if type(links) ~= "table" or #links < LINKS_LOOK or not p then return end
+    local new = ns.Store.CompactDict({ p }, links, 0.5)
+    if new then
+        c.links = new
+        decoded[c] = nil
+    end
+end
+
+-- Packs a character's settled entries (all but the newest LIVE_KEEP), oldest
+-- first. step: Data.Step between entries (a background job). The log is only
+-- changed at the end, in one go, and only if the very entries that were
+-- packed are still in their places (a removal plus a new entry while the job
+-- paused keeps the length but shifts the rest); otherwise the batch is packed
+-- again from the log as it is now (a few tries, then the next run).
+-- Returns how many were packed.
+local TRIES = 3
+function Economy.PackChar(c, step)
+    for _ = 1, TRIES do
+        local log = type(c) == "table" and c.log
+        if type(log) ~= "table" then return 0 end
+        local m = #log - LIVE_KEEP
+        if m <= 0 then return 0 end
+        if type(c.links) ~= "table" then c.links = {} end
+        local intern = ns.Store.Interner(c.links)
+        local refs, out = {}, {}
+        for i = 1, m do refs[i] = log[i] end
+        for i = 1, m do
+            out[i] = ns.Store.PackRecord(refs[i], ENTRY, intern) or refs[i]
+            if step and i % 32 == 0 then step() end
+        end
+        local same = c.log == log and #log >= m + LIVE_KEEP
+        for i = 1, m do
+            if not same then break end
+            if log[i] ~= refs[i] then same = false end
+        end
+        if same then
+            if type(c.packed) ~= "table" then c.packed = {} end
+            local p, n = c.packed, #log
+            for i = 1, m do p[#p + 1] = out[i] end
+            for i = m + 1, n do log[i - m] = log[i] end
+            for i = n - m + 1, n do log[i] = nil end
+            return m
+        end
+    end
+    return 0
+end
+
+function Economy.PackSome()
+    if not CanPack() then return end
+    local keys = {}
+    for key, c in pairs(db().economy or {}) do
+        if type(c) == "table" and type(c.log) == "table" and #c.log > LIVE_KEEP then keys[#keys + 1] = key end
+    end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        local c = db().economy[key]
+        if type(c) == "table" then
+            Economy.PackChar(c, ns.Data.Step)
+            CompactLinks(c)
+        end
+        ns.Data.Step()
+    end
+end
+
+function Economy.QueuePack()
+    if CanPack() then ns.Data.Background("economy:pack", Economy.PackSome) end
+end
+
+-- What an older version gathered while the store was parked (Store's
+-- merge-back; `older` is at this version, its entries all tables): each
+-- character's entries go after the restored ones, its days are added to
+-- the restored days (gold at the end of the day: the older version's, it ran
+-- later), its auctions follow with new numbers (both started at 1).
+local function Add(a, b) return (a or 0) + (b or 0) end
+function Economy.MergeOlder(d, older)
+    for key, o in pairs(older) do
+        local c = d[key]
+        if type(o) ~= "table" then
+            -- nothing to merge
+        elseif type(c) ~= "table" then
+            d[key] = o
+        else
+            if type(c.log) ~= "table" then c.log = {} end
+            if type(c.days) ~= "table" then c.days = {} end
+            -- Auctions first: the log points at them by number.
+            local shift = c.nextAuction or 0
+            for _, a in ipairs(type(c.auctions) == "table" and c.auctions or {}) do
+                if type(a) == "table" and type(a.id) == "number" and a.id > shift then shift = a.id end
+            end
+            local renumber = {}
+            if type(o.auctions) == "table" and #o.auctions > 0 then
+                c.auctions = type(c.auctions) == "table" and c.auctions or {}
+                for _, a in ipairs(o.auctions) do
+                    if type(a) == "table" and type(a.id) == "number" then
+                        renumber[a.id] = a.id + shift
+                        a.id = a.id + shift
+                    end
+                    -- The posting group ("id@time" of the first part) follows
+                    -- the same numbers, so it names an auction of this store.
+                    if type(a) == "table" and type(a.of) == "string" then
+                        local of, at = a.of:match("^(%d+)(@.*)$")
+                        if of then a.of = (tonumber(of) + shift) .. at end
+                    end
+                    c.auctions[#c.auctions + 1] = a
+                end
+                while #c.auctions > 1000 do table.remove(c.auctions, 1) end
+                c.nextAuction = shift + (o.nextAuction or 0)
+            end
+            local added = {}
+            for i = 1, Economy.Count(o) do
+                local e = Economy.Entry(o, i)
+                if type(e) == "table" and type(e.t) == "number" then
+                    if e.listing and renumber[e.listing] then e.listing = renumber[e.listing] end
+                    added[#added + 1] = e
+                end
+            end
+            -- Oldest first, as the log is read (a clock set back keeps its order).
+            local last = Economy.Last(c)
+            local lastT = type(last) == "table" and last.t or nil
+            for i, e in ipairs(added) do e._i = i end
+            table.sort(added, function(x, y)
+                if x.t ~= y.t then return x.t < y.t end
+                return x._i < y._i
+            end)
+            for _, e in ipairs(added) do
+                e._i = nil
+                c.log[#c.log + 1] = e
+            end
+            if lastT and added[1] and added[1].t < lastT then
+                -- Older than what was restored: the tables are sorted together.
+                local live = c.log
+                for i, e in ipairs(live) do e._i = i end
+                table.sort(live, function(x, y)
+                    if x.t ~= y.t then return x.t < y.t end
+                    return x._i < y._i
+                end)
+                for _, e in ipairs(live) do e._i = nil end
+            end
+            TrimLog(c)
+            for day, od in pairs(type(o.days) == "table" and o.days or {}) do
+                local cd = c.days[day]
+                if type(od) ~= "table" then
+                    -- nothing to add
+                elseif type(cd) ~= "table" then
+                    c.days[day] = od
+                else
+                    cd.inc, cd.exp = Add(cd.inc, od.inc), Add(cd.exp, od.exp)
+                    if od.ref then cd.ref = Add(cd.ref, od.ref) end
+                    if od.tin then cd.tin = Add(cd.tin, od.tin) end
+                    if od.tout then cd.tout = Add(cd.tout, od.tout) end
+                    cd.by = type(cd.by) == "table" and cd.by or {}
+                    for k, v in pairs(type(od.by) == "table" and od.by or {}) do
+                        if type(v) == "number" then cd.by[k] = Add(cd.by[k], v) end
+                    end
+                    if od.money ~= nil then cd.money = od.money end
+                end
+            end
+            for k, v in pairs(o) do
+                if c[k] == nil and k ~= "log" and k ~= "days" and k ~= "auctions" and k ~= "packed" and k ~= "links" then c[k] = v end
+            end
+        end
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -297,9 +543,100 @@ local function ItemLinkAt(location)
     return nil
 end
 
--- Classic runTime 1 / 2 / 3; modern duration enum 0 / 1 / 2 (as on the client's posting frame).
+-- Classic runTime 1 / 2 / 3. Modern C_AuctionHouse.PostItem / PostCommodity
+-- duration 1 / 2 / 3 = 12 / 24 / 48 h (the game's API documentation)
+-- [VERIFY on Forever: post a 12 h auction, check Auction House > My auctions
+-- and the `/talod probe` line "auction duration"]. Any other value is "?"
+-- (counted as the longest, never as over early). When the game shows your
+-- own auctions, the time left of the last post's item confirms the mapping;
+-- one it contradicts is corrected for the rest of the session.
 local CLASSIC_DURATION = { [1] = "2 h", [2] = "8 h", [3] = "24 h" }
-local MODERN_DURATION = { [0] = "12 h", [1] = "24 h", [2] = "48 h" }
+local MODERN_DURATION = { [1] = "12 h", [2] = "24 h", [3] = "48 h" }
+local MODERN_HOURS = { 12, 24, 48 }
+Economy.MODERN_DURATION = MODERN_DURATION
+
+-- Hours of a saved duration: "24 h" -> 24; a bare game code (a "3" some posts
+-- were saved with) through this client's mapping (WoW Forever: 3 = 48 h;
+-- Classic Era's runTime: 3 = 24 h); nil when unknown ("?").
+function Economy.DurationHours(text)
+    if type(text) ~= "string" then return nil end
+    local h = tonumber(text:match("^%s*(%d+)%s*h"))
+    if not h then
+        local code = tonumber(text:match("^%s*(%d+)%s*$"))
+        local shown = code and (ns.IS_FOREVER and MODERN_DURATION or CLASSIC_DURATION)[code]
+        h = shown and tonumber(shown:match("^(%d+)"))
+    end
+    return (h and h > 0) and h or nil
+end
+
+-- The last modern post: { raw, shown, id, at = time() }; the owned list's
+-- verdict: { raw, hours (from the time left), ok }. Session only (the probe).
+Economy.lastPostDuration, Economy.durationCheck = nil, nil
+
+-- count / unit: one auction of the post as the owned list shows it (an
+-- item: 1 at its buyout; a commodity: the quantity at the unit price).
+local function ModernDuration(raw, link, count, unit)
+    local shown = MODERN_DURATION[raw] or "?"
+    local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+    local prev = Economy.lastPostDuration
+    -- A post just like one still waiting for its check: whichever auction the
+    -- list shows first cannot be told to be this one's.
+    local alike = prev and not prev.checked and prev.id == id and prev.count == count and prev.unit == unit
+        and prev.raw ~= raw and time() - (prev.at or 0) < 120
+    Economy.lastPostDuration = { raw = raw, shown = shown, id = id, count = count, unit = unit, at = time(),
+        before = Economy.ownedIDs, alike = alike or nil }
+    return shown
+end
+
+-- The auction numbers of the owned list as last read (session only): an
+-- auction already there before a post is never that post's.
+Economy.ownedIDs = nil
+
+-- Called with the owned auctions as the game shows them ({ id, left = seconds }).
+-- aids: the game's auction number of each owned row (nil where unreadable).
+function Economy.CheckDuration(owned, aids)
+    local seen
+    if aids then
+        seen = {}
+        for i = 1, #(owned or {}) do if aids[i] ~= nil then seen[aids[i]] = true end end
+    end
+    local last = Economy.lastPostDuration
+    Economy.ownedIDs = seen
+    if not last or not last.id or type(last.raw) ~= "number" or last.checked then return end
+    -- Two posts alike before the list showed either: no check for this one.
+    if last.alike then last.checked = true return end
+    -- The auction of that post: same item, quantity and price where the post
+    -- said them, not one already listed before the post; of several alike,
+    -- the one with the least time left (an older, longer listing of the item
+    -- must not "correct" the mapping).
+    local before = last.before
+    local match
+    for i, a in ipairs(owned or {}) do
+        local aid = aids and aids[i]
+        if a.id == last.id and type(a.left) == "number" and a.left > 0
+            and not (before and aid ~= nil and before[aid])
+            and (not last.count or a.count == last.count) and (not last.unit or not a.unit or math.abs(a.unit - last.unit) < 1)
+            and (not match or a.left < match.left) then
+            match = a
+        end
+    end
+    if not match then return end
+    -- One check per post: a later update may show only older listings.
+    last.checked = true
+    local total = (match.left + math.max(0, time() - last.at)) / 3600
+    -- The duration it fits: the shortest one at least this long.
+    local hours
+    for _, h in ipairs(MODERN_HOURS) do if not hours and total <= h + 0.25 then hours = h end end
+    if not hours then return end
+    -- Only more time left than the mapped duration contradicts it (a
+    -- 48 h auction can have 20 h left): then it is corrected.
+    local mapped = tonumber((MODERN_DURATION[last.raw] or ""):match("^(%d+)"))
+    local ok = mapped ~= nil and total <= mapped + 0.25
+    Economy.durationCheck = { raw = last.raw, hours = hours, ok = ok }
+    if not ok then MODERN_DURATION[last.raw] = hours .. " h" end
+end
+
+local function ShortName(link) return type(link) == "string" and (link:match("|h%[(.-)%]|h") or link) or "?" end
 
 local function HookAuctions()
     if type(hooksecurefunc) ~= "function" then return end
@@ -320,8 +657,9 @@ local function HookAuctions()
         hooksecurefunc("PlaceAuctionBid", function(listType, index, bid)
             if not Enabled() then return end
             local name, _, count, _, _, _, _, _, _, buyout = S.CallMulti(10, GetAuctionItemInfo, listType, index)
+            -- A buyout of 0 is an auction without one: any bid on it is a bid.
             pendingBuy = { name = type(name) == "string" and name or "?", count = Num(count) or 1, amount = Num(bid),
-                buyout = Num(buyout) and Num(bid) and bid >= buyout, at = GetTime() }
+                buyout = (Num(buyout) and buyout > 0 and Num(bid) and bid >= buyout) and true or false, at = GetTime() }
         end)
     end
     local AH = C_AuctionHouse
@@ -333,7 +671,7 @@ local function HookAuctions()
                 -- An item (not a commodity) posted with quantity N is N auctions of one, each at `buyout`
                 -- with its own deposit (Forever 2026-10-07: 20 pants = 20 auctions at 69c deposit each).
                 pendingPost = { name = link or "?", link = link, count = 1, stacks = Num(quantity) or 1, bid = Num(bid), buyout = Num(buyout),
-                    duration = MODERN_DURATION[duration] or tostring(duration or "?"), at = GetTime() }
+                    duration = ModernDuration(duration, link, 1, Num(buyout)), at = GetTime() }
             end)
         end
         if type(AH.PostCommodity) == "function" then
@@ -342,13 +680,29 @@ local function HookAuctions()
                 local link = ItemLinkAt(location)
                 local q = Num(quantity) or 1
                 pendingPost = { name = link or "?", link = link, count = q, unit = Num(unitPrice),
-                    buyout = Num(unitPrice) and unitPrice * q or nil, duration = MODERN_DURATION[duration] or tostring(duration or "?"), at = GetTime() }
+                    buyout = Num(unitPrice) and unitPrice * q or nil, duration = ModernDuration(duration, link, q, Num(unitPrice)), at = GetTime() }
             end)
         end
         if type(AH.PlaceBid) == "function" then
             hooksecurefunc(AH, "PlaceBid", function(auctionID, bidAmount)
                 if not Enabled() then return end
-                pendingBuy = { name = "auction " .. tostring(auctionID), amount = Num(bidAmount), at = GetTime() }
+                -- The auction as the game still lists it: its item and buyout name the purchase.
+                local info = type(AH.GetAuctionInfoByID) == "function" and S.Call(AH.GetAuctionInfoByID, auctionID) or nil
+                local name, count, buyout
+                if type(info) == "table" then
+                    local link = S.Value(info.itemLink)
+                    if type(link) == "string" then name = ShortName(link) end
+                    local key = S.Value(info.itemKey)
+                    local itemID = type(key) == "table" and Num(S.Value(key.itemID)) or nil
+                    if not name and itemID and C_Item and C_Item.GetItemNameByID then
+                        local n = S.Call(C_Item.GetItemNameByID, itemID)
+                        if type(n) == "string" then name = n end
+                    end
+                    count, buyout = Num(S.Value(info.quantity)), Num(S.Value(info.buyoutAmount))
+                end
+                local amount = Num(bidAmount)
+                pendingBuy = { name = name or ("auction " .. tostring(auctionID)), count = count, amount = amount,
+                    buyout = (buyout and buyout > 0 and amount and amount >= buyout) and true or false, at = GetTime() }
             end)
         end
         if type(AH.ConfirmCommoditiesPurchase) == "function" then
@@ -362,7 +716,6 @@ local function HookAuctions()
     end
 end
 
-local function ShortName(link) return type(link) == "string" and (link:match("|h%[(.-)%]|h") or link) or "?" end
 Economy.ShortName = ShortName
 
 -- How well a letter's facts fit an open listing: count, deposit and buyout
@@ -402,7 +755,7 @@ local function SettleListing(c, itemName, status, received, arrived, hint)
         if a.status == "listed" and ShortName(a.name) == itemName
             and not (at and a.t and a.t > at + SOLD_MAIL_DELAY) then
             local score = Fit(a, hint)
-            local hours = at and a.t and type(a.duration) == "string" and tonumber(a.duration:match("^(%d+)"))
+            local hours = at and a.t and Economy.DurationHours(a.duration)
             if hours and at <= a.t + hours * 3600 + SOLD_MAIL_DELAY then score = score + 1 end
             if not bestScore or score > bestScore then best, bestScore = a, score end
         end
@@ -498,8 +851,43 @@ local MAIL_WAIT = 60
 local mailQueue = {}
 local sendMoney                -- copper set on the letter being written (SetSendMailMoney)
 
+-- Repair All: its cost, read in the same frame (the server has not answered
+-- yet, so the game still shows the cost before the repair). [VERIFY] Forever.
+-- The guild bank's repairs (first argument true) are not your money.
+local REPAIR_WAIT = 15
+local function HookRepair()
+    if type(hooksecurefunc) ~= "function" or type(RepairAllItems) ~= "function" then return end
+    hooksecurefunc("RepairAllItems", function(guild)
+        if not db().economyEnabled or guild then return end
+        local cost = type(GetRepairAllCost) == "function" and Num(S.Call(GetRepairAllCost)) or nil
+        pendingRepair = (cost and cost > 0) and { cost = cost, at = GetTime() } or nil
+    end)
+end
+
+-- The part of a vendor settle that is a pending repair, when it can be told:
+-- only items sold (none bought) and the money is their vendor value minus the
+-- repair (or, values unknown, money left although only items went out).
+-- Otherwise the repair's money has not come yet: it stays pending.
+local function RepairShare(e, dMoney)
+    local r = pendingRepair
+    if not r then return nil end
+    if GetTime() - r.at > REPAIR_WAIT then pendingRepair = nil return nil end
+    if e.gained or not e.lost then return nil end
+    local value, known = 0, true
+    for _, it in ipairs(e.lost) do
+        local p = SellPrice(it[1])
+        if p then value = value + p * it[2] else known = false end
+    end
+    if (known and dMoney == value - r.cost) or (not known and dMoney < 0 and dMoney + r.cost >= 0) then
+        pendingRepair = nil
+        return r.cost
+    end
+    return nil
+end
+
 local function HookMail()
     HookAuctions()
+    HookRepair()
     if type(hooksecurefunc) ~= "function" then return end
     -- withMoney / withItems: what this call takes from the letter.
     local function Taking(index, withMoney, withItems)
@@ -617,7 +1005,7 @@ local function ItemsOf(diff, sign)
 end
 
 local function Record(c, e)
-    -- Keep looting in one zone as one entry.
+    -- Keep looting in one zone as one entry (the last entry is always a table).
     local last = c.log[#c.log]
     -- Never across midnight: the entry's whole amount is shown on its day, as
     -- the day totals book each part on its own.
@@ -633,7 +1021,8 @@ local function Record(c, e)
         if e.detail and last.detail ~= e.detail then last.detail = nil end
     else
         c.log[#c.log + 1] = e
-        while #c.log > MAX_LOG do table.remove(c.log, 1) end
+        TrimLog(c)
+        if #c.log >= PACK_AT then Economy.QueuePack() end
     end
     Changed()
 end
@@ -724,7 +1113,19 @@ function Economy.Settle()
     local now = time()
     local e = { t = now, kind = kind or "other", amount = dMoney, zone = S.Call(GetZoneText), level = Num(S.Call(UnitLevel, "player")),
         detail = kind and detail[kind] or nil, gained = ItemsOf(diff, 1), lost = ItemsOf(diff, -1) }
-    if e.kind == "vendor" and dMoney < 0 and not e.gained and not e.lost then e.kind = "repair" end
+    if e.kind == "vendor" and dMoney < 0 and not e.gained and not e.lost then
+        e.kind = "repair"
+        pendingRepair = nil
+    elseif e.kind == "vendor" then
+        -- Auto-repair and auto-sell in one go: the repair under Repairs, the rest under Vendor.
+        local cost = RepairShare(e, dMoney)
+        if cost then
+            AddDay(c, now, -cost, "repair", money - dMoney - cost)
+            Record(c, { t = now, kind = "repair", amount = -cost, zone = e.zone, level = e.level, detail = e.detail })
+            dMoney = dMoney + cost
+            e.amount = dMoney
+        end
+    end
     if e.kind == "mail" then
         local itemLetters = ItemLetters(e.gained)
         local letters
@@ -787,6 +1188,17 @@ function Economy.Settle()
             post.paid = (post.paid or 0) - dMoney
             SpreadDeposit(post)
             local listing = post.made[#post.made]
+            e.sub, e.listing = "posted", listing and listing.id
+            e.detail = "deposit for " .. tostring(listing and listing.name or post.name)
+        elseif pendingPost and not pendingPost.done and nowT - pendingPost.at < 15 and (pendingPost.stacks or 1) > 1
+            and not e.lost and dMoney < 0 and not (pendingBuy and nowT - pendingBuy.at < 15) then
+            -- A batch of deposits with no item leaving, in the middle of a post of
+            -- several listings: no listing of its own (the items come in another
+            -- settle, which makes them); the money is the post's.
+            local post = pendingPost
+            post.paid, post.at = (post.paid or 0) - dMoney, nowT
+            SpreadDeposit(post)
+            local listing = post.made and post.made[#post.made]
             e.sub, e.listing = "posted", listing and listing.id
             e.detail = "deposit for " .. tostring(listing and listing.name or post.name)
         elseif pendingPost and not pendingPost.done and nowT - pendingPost.at < 15 then
@@ -868,8 +1280,47 @@ function Economy.Settle()
     Record(c, e)
 end
 
+-- Tracking turned off drops every window, money and bag event: turned on
+-- again, nothing from before is trusted (a window may have closed unseen, the
+-- money moved). It starts over from a new baseline instead of booking the gap
+-- as one change of the window that was open when it stopped. A window still
+-- open then (the shows and closes are followed while off) is read again, so
+-- what happens in it next is booked to it.
+local wasOff = false
+local shown = {}               -- [kind] = true while its window is open, followed even while off
+local function Tracking()
+    if not db().economyEnabled then
+        wasOff = true
+        return false
+    end
+    if wasOff then
+        wasOff = false
+        open, closed, detail = {}, {}, {}
+        pendingPost, pendingBuy, pendingRepair, pendingAt, trade, sendMoney = nil, nil, nil, nil, nil, nil
+        baseMoney, baseBags, session = nil, nil, nil
+        for i = #mailQueue, 1, -1 do mailQueue[i] = nil end
+        for kind in pairs(shown) do SetWindow(kind, true) end
+    end
+    return true
+end
+
+local function NoteShown(kind, isOpen)
+    if isOpen and NPC_WINDOWS[kind] then
+        for other in pairs(NPC_WINDOWS) do shown[other] = nil end
+    end
+    shown[kind] = isOpen or nil
+end
+
 local function OnEvent(event, ...)
-    if not db().economyEnabled then return end
+    -- The login time is needed for the baseline even while tracking is off:
+    -- turned on later, it starts without waiting for a loading screen.
+    if event == "PLAYER_ENTERING_WORLD" then loginAt = loginAt or GetTime() end
+    if WINDOWS[event] then NoteShown(WINDOWS[event][1], WINDOWS[event][2])
+    elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+        local kind = INTERACTION_KINDS[...]
+        if kind then NoteShown(kind, event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW") end
+    end
+    if not Tracking() then return end
     if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
         local kind = INTERACTION_KINDS[...]
         if kind then
@@ -896,14 +1347,16 @@ local function OnEvent(event, ...)
 end
 
 local function Tick()
-    if not db().economyEnabled then return end
+    if not Tracking() then return end
     local now = GetTime()
     if not baseMoney then
-        if loginAt and now - loginAt >= 2 then
+        -- Not before this character's key is known (Forever: its surname):
+        -- the balance would go into another character's day.
+        local c = loginAt and now - loginAt >= 2 and Economy.Char()
+        if c then
             baseMoney, baseBags = Money(), ScanBags()
             session = baseMoney and { money = baseMoney, at = GetTime() } or nil
-            local c = Economy.Char()
-            if c and baseMoney then AddDay(c, time(), 0, "other", baseMoney) end
+            if baseMoney then AddDay(c, time(), 0, "other", baseMoney) end
         end
         return
     end
@@ -940,7 +1393,7 @@ end
 -- unknown. An unknown duration counts as the longest (48 h).
 function Economy.ListingOver(a, now)
     if not a or a.status ~= "listed" or not a.t then return false end
-    local hours = type(a.duration) == "string" and tonumber(a.duration:match("^(%d+)")) or 48
+    local hours = Economy.DurationHours(a.duration) or 48
     return (now or time()) > a.t + hours * 3600 + SOLD_MAIL_DELAY
 end
 
@@ -1009,6 +1462,8 @@ function Economy.FormatMoney(copper, signed)
     if not copper then return "-" end
     local sign = copper < 0 and "-" or (signed and copper > 0 and "+" or "")
     copper = math.abs(copper)
+    -- Inside a tooltip: the game's coins (ns.Money), as every other price there.
+    if ns.InCoins and ns.InCoins() then return sign .. ns.Money(copper, "coins") end
     local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
     local parts = {}
     if g > 0 then parts[#parts + 1] = "|cffffd100" .. g .. "g|r" end
@@ -1066,10 +1521,12 @@ end
 -- without Economy.Changed still show.
 function Economy.Signature()
     local parts = {}
+    -- Packing moves entries, it changes none: the count is of all of them.
     for k, c in pairs(db().economy or {}) do
-        local log = c.log or {}
-        local last = log[#log]
-        parts[#parts + 1] = k .. "/" .. #log .. "/" .. (last and (last.t2 or last.t) or 0) .. "/"
+        local n = Economy.Count(c)
+        local last = Economy.Last(c)
+        last = type(last) == "table" and last or nil
+        parts[#parts + 1] = k .. "/" .. n .. "/" .. (last and (last.t2 or last.t) or 0) .. "/"
             .. (last and last.amount or 0) .. "/" .. (c.auctions and #c.auctions or 0)
     end
     return table.concat(parts, ":")
@@ -1158,7 +1615,7 @@ end
 local function StatusText()
     local c = Economy.Char()
     local inc, exp = Economy.Totals(c, nil)
-    return string.format("This character: %d transactions; in %s, out %s.", c and #c.log or 0, FormatMoney(inc), FormatMoney(exp))
+    return string.format("This character: %d transactions; in %s, out %s.", Economy.Count(c), FormatMoney(inc), FormatMoney(exp))
 end
 
 local function BuildSettings(parent, y)
@@ -1204,8 +1661,35 @@ for event in pairs(WINDOWS) do events[#events + 1] = event end
 
 ns.Data.Source("economy", { sig = Economy.Signature })
 
+-- The auction logs alone (posts, deposits, letters that close them): source
+-- "economy.auctions", what the Auction desk and your sales read. Any economy
+-- change (a vendor sale, loot, a quest) rebuilt every desk plan before; now
+-- only one that moved a number in an auction log. The stamp is a walk over
+-- the logs (at most 1000 auctions a character) on an economy change, no text.
+local function Num(v) return type(v) == "number" and v or 0 end
+function Economy.AuctionStamp()
+    local h = 0
+    for _, c in pairs(db().economy or {}) do
+        local list = type(c) == "table" and c.auctions
+        if type(list) == "table" then
+            h = (h * 31 + #list + Num(c.nextAuction)) % 2147483647
+            for i = 1, #list do
+                local a = list[i]
+                if type(a) == "table" then
+                    local status = type(a.status) == "string" and (#a.status * 7 + a.status:byte(1)) or 0
+                    h = (h * 31 + Num(a.id) + Num(a.count) * 3 + Num(a.deposit) * 5 + Num(a.received) * 11 + Num(a.buyout) * 13
+                        + Num(a.closedAt) + Num(a.ended) * 17 + Num(a.t) + status) % 2147483647
+                end
+            end
+        end
+    end
+    return h
+end
+
 ns.RegisterModule("Economy", {
     defaults = { economyEnabled = true, economy = {} },
+    -- After Store.Load: the settled entries packed over the frames after login.
+    init = function() Economy.QueuePack() end,
     events = events,
     onEvent = OnEvent,
     tick = Tick,

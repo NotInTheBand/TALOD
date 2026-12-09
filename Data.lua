@@ -29,7 +29,17 @@ ns.Data = Data
 --    the value it had and is rebuilt here; the window redraws when it is.
 -- Builds pause at Data.Step (Data.Memo and Data.List's add call it). It must
 -- never be reached through pcall: Lua 5.1 cannot yield across one.
-local BUDGET_MS = 4     -- per frame
+-- Per frame. The frame rule is 4 ms: a slice ends a little past its budget
+-- (one step), so the budget is set under it. A stretch between two steps can
+-- be 2 ms on a big save (one item's statistics over a long price history, or
+-- the garbage collector's share of what a stretch allocates), so half.
+local BUDGET_MS = 2
+-- Jobs a window waits on (a big list's sort, its rows read ahead): the same.
+Data.UI_BUDGET = 2
+-- What building one of a window's views (or its title bar) may take on a big
+-- save: the `expect` of the Data.Step before one (it measured 1-1.7 ms).
+Data.VIEW_MS = 1.5
+local START_MS = 1      -- a slice this old starts no further job
 local SLOW_MS = 8       -- a build this slow is rebuilt in the background
 local WARM_DELAY = 5    -- seconds after login before the warm-up
 local WARM_TRIES = 3    -- a warm-up whose data keeps changing under it gives up (the window builds on open)
@@ -79,6 +89,7 @@ end
 function Data.ResetTimings() wipe(timings) end
 
 local jobs, queued = {}, {}   -- waiting jobs in order; name -> job
+local seq = 0                 -- the order jobs were asked for in (job.seq)
 local current                 -- the job being run (it may span frames)
 local thread, sliceEnd        -- its coroutine while resumed; when its slice ends
 local startAt = math.huge     -- set at login
@@ -87,14 +98,53 @@ local drawingSources          -- that window's sources
 local windows = {}            -- Data.Window windows' redraws for rebuilt data
 local landed = {}             -- memo names rebuilt since the last "ready" redraw
 local driver
+local RunToEnd                -- below
 
--- Where a build may pause: when it runs as a job and its slice is used up.
-function Data.Step()
-    if thread and sliceEnd and coroutine.running() == thread then
+-- Where a build may pause: when it runs as a job and its slice is used up,
+-- or would be by the time the next step is over (a step as long as the last
+-- one), so a slice ends inside its budget rather than one step past it.
+-- Data.TEST_YIELD (the offline harness's yielding mode, no clock there):
+-- every step yields and the job is resumed at once, so a yield reached
+-- through pcall / xpcall fails in the tests as it would on a slow frame.
+-- expect (optional, ms): how long the stretch after this step may take when
+-- the last one says nothing of it (the next of a window's views to build): the
+-- slice ends here unless that much is left. Never in a slice that has barely
+-- started, so a stretch longer than the budget still gets its turn.
+-- Returns true when it paused (the walk goes on in a later frame).
+local stepAt
+local sliceStart                -- when this frame's slice started
+local EXPECT_AFTER = 0.25       -- ms of a slice used before `expect` can end it
+function Data.Step(expect)
+    if thread and coroutine.running() == thread then
+        if not sliceEnd then
+            if Data.TEST_YIELD then coroutine.yield() return true end
+            return
+        end
         local t = Clock()
-        if t and t >= sliceEnd then coroutine.yield() end
+        if not t then return end
+        local gap = stepAt and (t - stepAt) or 0
+        if expect and expect > gap and sliceStart and t - sliceStart >= EXPECT_AFTER then gap = expect end
+        stepAt = t
+        if t + gap >= sliceEnd then
+            stepAt = nil
+            coroutine.yield()
+            return true
+        end
     end
 end
+
+-- A job that keeps its own smaller share of a frame (the version check's
+-- signature steps) gives up its turn here: the other jobs run in the rest of
+-- this frame's slice, and it goes on from where it stopped in a later frame
+-- (never twice in one frame), in its turn: ahead of the jobs asked for after
+-- it, even one that started meanwhile and has not ended.
+local PAUSE = {}
+function Data.Pause()
+    if thread and coroutine.running() == thread then coroutine.yield(PAUSE) end
+end
+
+-- True while a job of that name is waiting, running or paused.
+function Data.Pending(name) return queued[name] ~= nil end
 
 local function Versions(names)
     local parts = {}
@@ -110,48 +160,168 @@ local function Queue(job)
     job.versions = Versions(job.sources or {})
     local old = queued[job.name]
     if old then
-        -- Not started yet: the newest request replaces it (a newer key).
-        if old ~= current then for k, v in pairs(job) do old[k] = v end end
+        -- Not started yet: the newest request replaces it (a newer key). A
+        -- paused one that had started (opts.paused) starts over with the new
+        -- request. One that gave up its turn (Data.Pause) is started and left
+        -- to finish, like the running one: the request runs after it.
+        if old ~= current and not old.yielded then
+            for k, v in pairs(job) do old[k] = v end
+            old.thread = nil
+        elseif old.thread and coroutine.running() == old.thread then
+            -- Asked from inside the running job itself (its last steps start
+            -- the next one): queued once this one has ended, never dropped.
+            old.follow = job
+        else
+            -- Asked again while it runs (its data changed, a page redrew): kept,
+            -- and queued once this one ends or is dropped. Ignoring it left a
+            -- page on "Loading..." when the running one was then dropped.
+            old.newer = job
+        end
         return
     end
     queued[job.name] = job
+    seq = seq + 1
+    job.seq = seq
     jobs[#jobs + 1] = job
     if driver then driver:Show() end
 end
 
-local function Finish(job)
-    current, queued[job.name] = nil, nil
-    job.thread = nil
+-- Back in line by when it was asked for: ahead of every job asked for after it.
+local function InLine(job)
+    for i, j in ipairs(jobs) do
+        if (j.seq or 0) > (job.seq or 0) then table.insert(jobs, i, job) return end
+    end
+    jobs[#jobs + 1] = job
 end
 
--- Once the queue is empty, open windows redraw with what was rebuilt.
-local function Landed()
-    if not next(landed) then return end
-    for _, redraw in ipairs(windows) do ns.SafeCall(redraw) end
-    wipe(landed)
+local function Finish(job)
+    current, queued[job.name] = nil, nil
+    job.thread, job.yielded = nil, nil
 end
+
+-- Once the queue is empty, open windows redraw with what was rebuilt: from
+-- the next frame on, one open window per frame. A redraw in the frame of the
+-- last job, or every open window in one frame, went past the budget. They
+-- also redraw to ask again for a Data.Lazy rebuild that was dropped (its data
+-- changed under it): nothing else may come to ask, and the page would keep
+-- the old value.
+-- True while more windows wait for their turn.
+local redrawAt                -- the last window redrawn for what landed (nil: start over)
+local askAgain = false
+local function Landed()
+    if not next(landed) and not askAgain then return false end
+    -- A new round takes the ask; one raised during the round asks once more.
+    if not redrawAt then askAgain = false end
+    local i = redrawAt or 0
+    while i < #windows do
+        i = i + 1
+        local ok, drew = pcall(windows[i])
+        if not ok then ns.SafeCall(error, drew, 0) end
+        if ok and drew then
+            redrawAt = i
+            if i < #windows then return true end
+        end
+    end
+    redrawAt = nil
+    wipe(landed)
+    return false
+end
+
+-- A job's own per-frame budget (opts.budget: ms, or a function returning
+-- ms); nil = the shared BUDGET_MS.
+local function JobBudget(job)
+    local b = job.budget
+    if type(b) == "function" then
+        local ok, v = pcall(b)
+        b = ok and v or nil
+    end
+    return type(b) == "number" and b > 0 and b or nil
+end
+
+local slices = 0   -- counts slices: a job that paused in this one is not resumed in it again
 
 local function RunSlice()
     drawing = nil
-    if GetTime() < startAt or (InCombatLockdown and InCombatLockdown()) then return end
+    if InCombatLockdown and InCombatLockdown() then return end
+    -- Before the warm-up's start only jobs that cannot wait run (opts.early:
+    -- Sell junk sorting your bags at a vendor opened right after login).
+    local warming = GetTime() < startAt
+    if warming and not (current and current.early) then
+        local found
+        for i, j in ipairs(jobs) do
+            if j.early then found = i break end
+        end
+        if not found then return end
+        if found > 1 then table.insert(jobs, 1, table.remove(jobs, found)) end
+    end
+    slices = slices + 1
+    -- A job that gave up its turn (Data.Pause) in an earlier frame goes on
+    -- before a job asked for after it, even one in the middle of its walk:
+    -- that one waits in line, started (never restarted or replaced).
+    if current then
+        for _, j in ipairs(jobs) do
+            if j.pausedIn and j.pausedIn < slices and (j.seq or 0) < (current.seq or 0) and (not warming or j.early) then
+                current.yielded = true
+                InLine(current)
+                current = nil
+                break
+            end
+        end
+    end
     local t0 = Clock()
+    sliceStart = t0
     sliceEnd = t0 and (t0 + BUDGET_MS)
     local last = t0   -- for /talod perf: the slice's own clock reads, no extra ones
+    local skipped = 0 -- paused jobs passed over this frame
+    local worked      -- a job ran in this slice
     while true do
         local ran
         local job = current
         if not job then
-            job = table.remove(jobs, 1)
-            if not job then
-                driver:Hide()
-                Landed()
+            if not jobs[1] then
+                -- Nothing left to build: from the next frame on, one window
+                -- per frame redraws with what landed.
+                -- A redraw may queue a job (a slow memo, a list's sort): the
+                -- driver stays shown for it (a hidden frame gets no OnUpdate).
+                if not worked and not Landed() and not jobs[1] and not current then driver:Hide() end
                 return
             end
+            -- A job's first stretch before it can pause (a window's frames,
+            -- a memo's setup) may take ms: after another job ran, the next
+            -- one waits for a fresh slice unless this one is still young.
+            if worked and t0 and Clock() - t0 >= START_MS then return end
+            -- The first in line, passing over a job that gave up its turn in
+            -- this slice (Data.Pause): it goes on next frame, never twice in one.
+            local at
+            for i, j in ipairs(jobs) do
+                if j.pausedIn ~= slices and (not warming or j.early) then at = i break end
+            end
+            if not at then return end
+            job = table.remove(jobs, at)
+            job.yielded, job.pausedIn = nil, nil
             current = job
-            if job.again then job.versions = Versions(job.sources or {}) end
-            job.thread = coroutine.create(job.run)
+            if not job.thread then
+                if job.again then job.versions = Versions(job.sources or {}) end
+                job.thread = coroutine.create(job.run)
+            end
         end
-        if Versions(job.sources or {}) ~= job.versions then
+        -- A paused job (opts.paused: one that must wait a while) keeps its
+        -- place in its own walk and waits at the back; the jobs behind it run.
+        local okPaused, isPaused = true, false
+        if job.paused then okPaused, isPaused = pcall(job.paused) end
+        if okPaused and isPaused then
+            current = nil
+            jobs[#jobs + 1] = job
+            skipped = skipped + 1
+            if skipped >= #jobs then return end
+            job = nil
+        elseif t0 then
+            -- Its own budget (or the shared one), counted from the start of
+            -- this frame's slice: a job behind a big-budget one gets no more
+            -- than its own.
+            sliceEnd = t0 + (JobBudget(job) or BUDGET_MS)
+        end
+        if job and Versions(job.sources or {}) ~= job.versions then
             -- Its data changed since it was asked for, or while it was
             -- paused: a table it was walking may have new keys, and `next`
             -- cannot go on over those.
@@ -160,33 +330,62 @@ local function RunSlice()
             -- forever: garbage every frame for nothing.
             job.tries = (job.tries or 0) + 1
             if job.again and job.tries < WARM_TRIES then Queue(job) end
+            if job.lazy then askAgain = true end
+            if job.follow then local nx = job.follow job.follow = nil Queue(nx) end
+            if job.newer then
+                -- The request made meanwhile is the current one.
+                local nx = job.newer
+                job.newer = nil
+                Queue(nx)
+            elseif job.done and (job.doneAlways or job.dropDone) then
+                -- A caller waiting on it hears that it ended (it asks again;
+                -- dropDone: told on a drop, not after an error, which would
+                -- only fail again).
+                ns.SafeCall(job.done)
+            end
             job = nil
         end
         if job then
             thread = job.thread
-            ran = job.name
+            stepAt = nil
+            ran, worked = job.name, true
             local ok, err = coroutine.resume(thread)
+            while ok and Data.TEST_YIELD and not sliceEnd and coroutine.status(thread) == "suspended" do
+                ok, err = coroutine.resume(thread)
+            end
             thread = nil
-            if not ok then
+            if ok and err == PAUSE and coroutine.status(job.thread) == "suspended" then
+                -- It gives up its turn: back in line by when it was asked for (ahead of the jobs asked for after
+                -- it), still queued (Data.Pending), resumed in a later frame from its own coroutine (no pcall between resume and yield).
+                -- The rest of this slice goes to the jobs behind it.
+                current, job.yielded, job.pausedIn = nil, true, slices
+                InLine(job)
+                if driver then driver:Show() end
+                job = nil
+            elseif not ok then
                 Finish(job)
                 ns.SafeCall(error, "background " .. job.name .. ": " .. tostring(err), 0)
+                if job.follow then local nx = job.follow job.follow = nil Queue(nx) end
+                -- A caller waiting on the job hears of its end either way.
+                if job.done and job.doneAlways then ns.SafeCall(job.done) end
+                if job.newer then local nx = job.newer job.newer = nil Queue(nx) end
             elseif coroutine.status(job.thread) == "dead" then
                 Finish(job)
+                if job.follow then local nx = job.follow job.follow = nil Queue(nx) end
                 if job.done then ns.SafeCall(job.done) end
-                -- The last one: redraw now. Waiting for the next frame's
-                -- slice left a moment where nothing was busy and the rebuilt
-                -- data not yet shown.
-                if not jobs[1] then
-                    driver:Hide()
-                    Landed()
-                    return
-                end
+                if job.newer then local nx = job.newer job.newer = nil Queue(nx) end
+                -- The last one: the windows redraw from the next frame on
+                -- (Data.Busy stays true until they have).
+                if not jobs[1] then return end
             end
         end
         local t = Clock()
         if ran and last and t and t - last >= 1 then Data.Time("background", ran, t - last) end
         last = t
         if not t or t >= sliceEnd then return end
+        -- It paused because its next stretch would pass the end (Data.Step):
+        -- resumed now, it would run that stretch anyway.
+        if job and job.thread and coroutine.status(job.thread) == "suspended" then return end
     end
 end
 
@@ -197,12 +396,90 @@ driver:SetScript("OnUpdate", RunSlice)
 -- Runs fn() as a background job (replacing one of that name not started
 -- yet), dropped when one of `sources` changes before it is done. For a
 -- module's own long walk: put Data.Step() in its loops.
-function Data.Background(name, fn, sources)
-    Queue({ name = name, run = fn, sources = sources })
+-- opts (optional): budget = ms per frame for this job (or a function giving
+-- them; default BUDGET_MS), paused = function() -> true while the job must
+-- wait (it resumes where it stopped; other jobs run meanwhile), done =
+-- function called once the job has ended and left the queue (also after an
+-- error, or when dropped because its data changed; not when cancelled), so it
+-- may queue a job of the same name; early = runs before the warm-up's start
+-- too (work a player is waiting on, like Sell junk at a vendor).
+function Data.Background(name, fn, sources, opts)
+    Queue({ name = name, run = fn, sources = sources, budget = opts and opts.budget, paused = opts and opts.paused,
+        done = opts and opts.done, doneAlways = opts and opts.done and true or nil, early = opts and opts.early })
+end
+
+-- "running" (resumed this frame or mid-walk), "waiting" (queued) or nil.
+function Data.JobState(name)
+    local job = queued[name]
+    if not job then return nil end
+    return (job == current or job.thread) and "running" or "waiting"
+end
+
+-- Drops a job of that name, started or not (its walk ends where it paused).
+function Data.Cancel(name)
+    local job = queued[name]
+    if not job then return false end
+    for i = #jobs, 1, -1 do if jobs[i] == job then table.remove(jobs, i) end end
+    if current == job then current = nil end
+    queued[name] = nil
+    job.thread = nil
+    return true
+end
+
+-- A started job paused between slices, run to its end now (a window opened
+-- while its frames were being built: the rest are built first, in the click).
+local prebuilds = {}
+function RunToEnd(job)
+    if queued[job.name] ~= job or not job.thread or coroutine.status(job.thread) ~= "suspended" then return end
+    if thread ~= nil then return end          -- from inside a job: it finishes in its own slices
+    local wasEnd = sliceEnd
+    thread, sliceEnd, stepAt = job.thread, nil, nil
+    local ok, err = true, nil
+    while ok and coroutine.status(job.thread) == "suspended" do ok, err = coroutine.resume(job.thread) end
+    thread, sliceEnd = nil, wasEnd
+    for i = #jobs, 1, -1 do if jobs[i] == job then table.remove(jobs, i) end end
+    if current == job then current = nil end
+    queued[job.name], job.thread = nil, nil
+    if not ok then ns.SafeCall(error, "background " .. job.name .. ": " .. tostring(err), 0) end
+    if job.done then ns.SafeCall(job.done) end
+end
+
+-- Every window build paused mid-way finished now (Nav.Go, before a page opens).
+function Data.FinishBuilds()
+    for _, job in ipairs(prebuilds) do RunToEnd(job) end
 end
 
 -- True while background work is waiting or running.
-function Data.Busy() return current ~= nil or #jobs > 0 end
+function Data.Busy() return current ~= nil or #jobs > 0 or next(landed) ~= nil end
+
+-- True while a background job of that name waits or runs.
+function Data.Queued(name) return queued[name] ~= nil end
+
+-- True inside a background job's own thread (its walk may yield there).
+local function InJob() return thread ~= nil and coroutine.running() == thread end
+Data.InJob = InJob
+
+-- Watchers called from inside a job's thread would redraw there, and a
+-- redraw reads memos, whose Data.Step may yield: through the redraw's
+-- xpcall that is an error ("attempt to yield across a C-call boundary") and
+-- a half-drawn window. Changes made by a job tell their watchers on the next
+-- frame instead, outside the thread.
+local deferred, deferList, flushAsked = {}, {}, false
+local function Flush()
+    flushAsked = false
+    local list = deferList
+    deferred, deferList = {}, {}
+    for _, name in ipairs(list) do Data.Notify(name) end
+end
+local function Defer(name)
+    if not deferred[name] then
+        deferred[name] = true
+        deferList[#deferList + 1] = name
+    end
+    if flushAsked then return end
+    flushAsked = true
+    if C_Timer and C_Timer.After then C_Timer.After(0, Flush) end
+end
 
 ---------------------------------------------------------------------------
 -- Memo and coalesced calls
@@ -211,6 +488,15 @@ function Data.Busy() return current ~= nil or #jobs > 0 end
 -- changes, or `maxAge` seconds pass when given (for what the key cannot see,
 -- like "days ago" moving on). Callers must not change the result.
 local memo, serial = {}, 0
+local lazy = {}     -- [memo name] = ms: rebuilt in the background once a build took this long (Data.Lazy)
+
+-- A memo an open window shows that is rebuilt on every event (a reply on
+-- Recruit > Invited): once a build of it took `ms` or more, an open window
+-- keeps the value it had and the new one comes from the background in steps,
+-- so the event's frame stays within the budget even when one build is under
+-- SLOW_MS. A quick build (a short list) stays in place.
+local LAZY_MS = 2
+function Data.Lazy(name, ms) lazy[name] = ms or LAZY_MS end
 
 local function Make(name, key, build)
     serial = serial + 1
@@ -224,11 +510,13 @@ local function Make(name, key, build)
     -- one, callers may already hold it.
     if c and c.key == key and c.serial > mine then return c.value end
     memo[name] = { key = key, at = GetTime(), value = value, serial = mine,
-        slow = t0 ~= nil and t1 ~= nil and t1 - t0 >= SLOW_MS }
+        slow = t0 ~= nil and t1 ~= nil and t1 - t0 >= (lazy[name] or SLOW_MS) }
     return value
 end
 
-function Data.Memo(name, key, build, maxAge)
+-- srcs: the sources the value comes from (default: the open window's); a
+-- background rebuild is dropped only when one of these changes under it.
+function Data.Memo(name, key, build, maxAge, srcs)
     Data.Step()
     local c = memo[name]
     if c and c.key == key and (not maxAge or GetTime() - c.at < maxAge) then return c.value end
@@ -236,8 +524,9 @@ function Data.Memo(name, key, build, maxAge)
     -- new one from the background. One whose key moved on again as soon as
     -- it landed is built here: a key that never holds must not loop.
     if c and c.slow and drawing and not (drawing == "ready" and landed[name]) then
-        Queue({ name = "memo:" .. name, sources = drawingSources,
-            run = function() Make(name, key, build) end, done = function() landed[name] = true end })
+        Queue({ name = "memo:" .. name, sources = srcs or drawingSources, lazy = lazy[name] ~= nil,
+            run = function() Make(name, key, build) end, done = function() landed[name] = true redrawAt = nil end,
+            dropDone = true })
         return c.value
     end
     return Make(name, key, build)
@@ -249,6 +538,41 @@ end
 function Data.Peek(name)
     local c = memo[name]
     return c and c.value or nil
+end
+
+-- A memo built only in the background: its value when built for `key` (and
+-- younger than maxAge), else nil while a job builds it (asked for in a
+-- window's redraw: the open windows redraw when it lands; done(value), when
+-- given, runs then too). For counts a page shows that would otherwise walk a
+-- whole store in the click. Without a clock (the test mock) it is built at
+-- once. The second value: what it held for an older key, if any.
+function Data.Later(name, key, build, maxAge, done, sources)
+    local c = memo[name]
+    if c and c.key == key and (not maxAge or GetTime() - c.at < maxAge) then return c.value end
+    if not Clock() or InJob() then return Make(name, key, build) end
+    local forWindow = drawing ~= nil
+    Queue({ name = "memo:" .. name, sources = sources or drawingSources,
+        run = function()
+            -- Another job may have built it for this key meanwhile.
+            local m = memo[name]
+            if m and m.key == key and (not maxAge or GetTime() - m.at < maxAge) then return end
+            Make(name, key, build)
+        end,
+        done = function()
+            if forWindow then
+                landed[name] = true
+                redrawAt = nil
+            end
+            if done then local m = memo[name] done(m and m.value) end
+        end, dropDone = true })
+    return nil, c and c.value
+end
+
+-- True when the memo holds a value built for `key` (and younger than maxAge):
+-- Data.Memo would return it without a build.
+function Data.Has(name, key, maxAge)
+    local c = memo[name]
+    return c ~= nil and c.key == key and (not maxAge or GetTime() - c.at < maxAge)
 end
 
 -- Drops every memo whose name starts with `prefix` (all of them without one).
@@ -303,9 +627,15 @@ function Data.Source(name, opts)
 end
 
 -- The data changed: lists built on it are rebuilt, windows showing it redraw.
+-- Goes up with every change of any source (Navigation's kept page statuses).
+local changes = 0
+function Data.Serial() return changes end
+
 function Data.Changed(name)
     local s = Get(name)
     s.version = s.version + 1
+    changes = changes + 1
+    if InJob() then return Defer(name) end
     for _, fn in ipairs(s.watchers) do ns.SafeCall(fn, name) end
 end
 
@@ -314,9 +644,11 @@ end
 function Data.Bump(name)
     local s = Get(name)
     s.version = s.version + 1
+    changes = changes + 1
 end
 
 function Data.Notify(name)
+    if InJob() then return Defer(name) end
     for _, fn in ipairs(Get(name).watchers) do ns.SafeCall(fn, name) end
 end
 
@@ -363,6 +695,11 @@ function Data.Window(UI, names, opts)
         return tostring(message) .. "\n" .. (debugstack and debugstack(2, 12, 0) or "")
     end
     function UI.Refresh()
+        -- Asked from inside a job's thread: drawn on the next frame (see Defer).
+        if InJob() then
+            if C_Timer and C_Timer.After then C_Timer.After(0, function() if UI.IsShown() then UI.Refresh() end end) end
+            return
+        end
         local was, wasSources = drawing, drawingSources
         drawing, drawingSources = ready and "ready" or true, names
         ready = false
@@ -383,15 +720,37 @@ function Data.Window(UI, names, opts)
             if UI.IsShown() and (not opts.shows or opts.shows(src)) then soon() end
         end)
     end
+    -- True when it redrew.
     windows[#windows + 1] = function()
         if UI.IsShown() then
             ready = true
             UI.Refresh()
+            return true
         end
+        return false
     end
     local id = #windows
-    if opts.prebuild then Queue({ name = "prebuild:" .. id, run = opts.prebuild }) end
-    if opts.warm then Queue({ name = "warm:" .. id, run = opts.warm, sources = opts.warmSources or names, again = true }) end
+    if opts.prebuild then
+        -- A window's frames are built a view at a time (its Build may pause
+        -- between views): opened meanwhile, the rest is built first.
+        -- A window's title bar and first view come in a slice of their own,
+        -- not after other jobs in the same one (Data.Step's expect).
+        local job = { name = "prebuild:" .. id, run = function() Data.Step(Data.VIEW_MS) opts.prebuild() end }
+        prebuilds[#prebuilds + 1] = job
+        Queue(job)
+        for _, k in ipairs({ "ShowPage", "Show", "Toggle" }) do
+            local f = UI[k]
+            if type(f) == "function" then UI[k] = function(...) RunToEnd(job) return f(...) end end
+        end
+    end
+    -- opts.warmBudget: ms per frame for a warm-up nothing waits on whose
+    -- walk is long on a big save (smaller slices, so a frame that also pays
+    -- for something outside the addon's control, such as the Lua runtime
+    -- growing its tables, stays under the frame rule).
+    if opts.warm then
+        Queue({ name = "warm:" .. id, run = opts.warm, sources = opts.warmSources or names, again = true,
+            budget = opts.warmBudget })
+    end
 end
 
 
@@ -400,15 +759,24 @@ end
 -- filtering needs (time, id, header).
 -- One shared build function (Style.List calls it once, then drops it): a
 -- closure per row was garbage for every row of a big list on each rebuild.
+-- every (seconds): the row is formatted again when drawn that long after its
+-- last format (ages, late item names), without the list being rebuilt.
 local function BuildRow(self)
     local make, arg = self._make, self._arg
-    self._make, self._arg = nil, nil
+    if self._gen then self._genAt = self._gen.v end
+    if self._every then self._at = GetTime() end
+    if not (self._every or self._gen) then self._make, self._arg = nil, nil end
     for k, v in pairs(make(arg)) do self[k] = v end
 end
 
-function Data.Row(make, arg, fields)
+-- gen (optional): a shared { v = number }; moving v on formats every such row
+-- again before it is next sorted, searched or drawn (Style.List).
+function Data.Row(make, arg, fields, every, gen)
     local row = fields or {}
     row._make, row._arg, row.build = make, arg, BuildRow
+    if every or gen then row._rebuild = BuildRow end
+    if every then row._every = every end
+    if gen then row._gen = gen end
     return row
 end
 
@@ -422,8 +790,15 @@ end
 --            row made by spec.row(arg); raw(row) a ready row (headers),
 --   row      function(arg) -> row fields,
 --   empty    text when there are no rows,
+--   after    function(extra) run inside the same build once the rows are in
+--            (derived data that must change with them, e.g. groups),
+--   soon     true: a build the current rows lack runs as a background job
+--            (the build must step: add does, raw does not), the last rows
+--            (or "Loading…") stay meanwhile and the window redraws when it
+--            lands; extra.loading is then true,
 -- }
 -- Returns the extra table (counts, totals) with .rows.
+local LOADING = { rows = {}, loading = true }
 function Data.List(list, spec)
     local key = spec.key
     if type(key) == "table" then
@@ -432,7 +807,7 @@ function Data.List(list, spec)
         key = table.concat(parts, "|")
     end
     local full = Data.Key(spec.sources) .. "|" .. tostring(key)
-    local v = Data.Memo(spec.name, full, function()
+    local function Build()
         local rows = {}
         local function add(arg, fields)
             Data.Step()
@@ -441,8 +816,28 @@ function Data.List(list, spec)
         local function raw(row) rows[#rows + 1] = row end
         local extra = spec.build(add, raw) or {}
         extra.rows = rows
+        if spec.after then spec.after(extra) end
         return extra
-    end, spec.maxAge)
+    end
+    if spec.soon and Clock() and not InJob() and not Data.Has(spec.name, full, spec.maxAge) then
+        local job, name = "list:" .. spec.name, spec.name
+        -- Always asked: a newer request (filters, data) replaces a waiting one
+        -- or follows a running one.
+        Queue({ name = job, sources = spec.sources,
+            run = function() Data.Memo(name, full, Build, spec.maxAge, spec.sources) end,
+            done = function() landed[name] = true redrawAt = nil end, dropDone = true, budget = Data.UI_BUDGET })
+        local c = memo[name]
+        local v = c and c.value
+        if list then
+            list:SetItems(v and #v.rows > 0 and v.rows or { { text = HEX.muted .. "Loading…|r" } })
+        end
+        if not v then return LOADING end
+        local out = {}
+        for k, x in pairs(v) do out[k] = x end
+        out.loading = true
+        return out
+    end
+    local v = Data.Memo(spec.name, full, Build, spec.maxAge, spec.sources)
     if list then
         -- The placeholder goes outside the memo: the kept table never changes.
         list:SetItems(#v.rows > 0 and v.rows or (spec.empty and { { text = HEX.muted .. spec.empty .. "|r" } } or {}))

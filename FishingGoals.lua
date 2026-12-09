@@ -558,11 +558,16 @@ local lastCheck = 0
 local function Tick()
     if not db().fishExtravaganzaChat or GetTime() - lastCheck < 30 then return end
     lastCheck = GetTime()
-    local st = Goals.Extravaganza()
+    local clock = Goals.ServerClock()
+    local st = Goals.Extravaganza(clock)
     if not st or not (st.on or st.untilStart <= SOON) then return end
-    -- The event's start, as a key: one reminder per event.
-    local startsAt = time() + (st.on and -(D.extravaganza.length - st.left) or st.untilStart) * 60
-    local key = date("%Y-%m-%d", startsAt)
+    -- The event's start as a key, on the server's calendar: one reminder per
+    -- event. (Your own clock's date can change between "starts in" and "is
+    -- on" when your midnight falls in between.)
+    local minute = clock.hour * 60 + clock.min
+    local startMinute = minute + (st.on and -(D.extravaganza.length - st.left) or st.untilStart)
+    local shift = startMinute < 0 and "-1" or startMinute >= 1440 and "+1" or ""
+    local key = clock.month .. "-" .. clock.day .. shift
     local store = Store()
     if store.reminded == key then return end
     store.reminded = key

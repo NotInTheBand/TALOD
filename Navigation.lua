@@ -120,6 +120,16 @@ local PAGES = {
             Tab("skills", "Skills", "skill-ups, training and ranks"),
             Tab("log", "Log", "everything you made, and when"),
         } },
+    -- optional: LootUI.lua is a new file (a game restart loads it). Until then
+    -- the page is left out of every list and opens nothing.
+    { key = "loot", label = "Loot", group = "Character", glyph = "diamond", module = "LootUI", section = "loot", optional = true,
+        desc = "Where your next gear drops: the dungeon journal, the open world's rares and your wishlist.",
+        tabs = {
+            Tab("foryou", "For you", "where to go for your next upgrades", { "Overview", "All upgrades" }),
+            Tab("journal", "Journal", "dungeons and raids: bosses, their drops, quests", { "Dungeons", "Raids" }),
+            Tab("world", "Open world", "rares to hunt and gear quests, zone by zone"),
+            Tab("wishlist", "Wishlist", "the items you want, by where they drop"),
+        } },
 
     { key = "gold", label = "Gold", group = "Trade", glyph = "coins", module = "EconomyUI", section = "gold",
         desc = "Where your gold comes from and where it goes, for one character or all.",
@@ -134,6 +144,8 @@ local PAGES = {
             Tab("today", "Today", "your listings, best resets, deals"),
             Tab("buy", "Buy", "deals under the usual price; cheap bids", { "Deals", "Bids" }),
             Tab("sell", "Sell", "your bags: Auction House or vendor"),
+            Tab("junk", "Sell junk", "what Sell junk sold this session; your Always sell and Never sell lists",
+                { "Sold", "Always sell", "Never sell" }),
             Tab("mine", "My auctions", "each auction: lowest or undercut; what sells", { "Auctions", "By item" }),
             Tab("prices", "Prices", "an item's price, supply, graph and control plans"),
         } },
@@ -178,7 +190,7 @@ Nav.SECTIONS = ns.Cmd.SECTIONS
 
 -- What a route may name besides pages and Settings sections: the floating
 -- pieces (float/<key>) and the other surfaces.
-Nav.FLOATING = { panel = "Enemies nearby panel", flag = "PvP flag indicator", hud = "Fishing HUD",
+Nav.FLOATING = { panel = "Overview", flag = "PvP flag indicator", hud = "Fishing HUD",
     mini = "Mini recruit window", tracker = "Craft tracker", scan = "Auction House scan panel",
     notice = "Recruit-reply notice", update = "Update notice", copy = "Copy box", report = "Report window" }
 Nav.SURFACES = { minimap = true, rail = true, home = true, passive = true, ["passive/tooltip"] = true,
@@ -232,6 +244,7 @@ local function Module(page) return page and page.module and ns[page.module] or n
 
 function Nav.Hidden(page)
     local M = Module(page)
+    if page.optional and not M then return true end
     if M and type(M.PageHidden) == "function" then return Try(M.PageHidden) and true or false end
     return false
 end
@@ -385,15 +398,37 @@ STATUS.recruit = function()
         count = tostring(n), tone = "accent" }
 end
 
--- { text, tone, count, tab, view, age } or nil.
-function Nav.Status(pageKey)
-    local page = Nav.Page(pageKey)
-    if not page then return nil end
-    -- A window built by a background job (Data's warm-up) runs inside a
-    -- coroutine: a status read may step a memo there, which cannot yield
-    -- through the error guard. The status comes with the next redraw.
-    local co, main = coroutine.running()
-    if co and not main then return nil end
+-- Loot: wishlist and drops seen; gains stay "?" until they are known.
+STATUS.loot = function()
+    local L = ns.Loot
+    if not (L and L.HomeStatus) then return nil end
+    return L.HomeStatus()
+end
+
+-- Statuses are kept: the page list and Home redraw every 3 s while a page is
+-- open, and reading every page's status each time (the Auction House one walks
+-- your listings) was a 3-6 ms frame with nothing happening. A kept status is
+-- read again when one of its page's STATUS_SOURCES changed (a page not listed:
+-- any source, Data.Serial) or STATUS_AGE passed (ages, "today", settings), one
+-- page per tick (Navigation's tick below), never all at once. LIVE pages read
+-- game state no data source tracks (enemies in view, your group, the fishing
+-- session): cheap, read every time.
+local STATUS_AGE = 30
+local LIVE = { enemies = true, groups = true, fishing = true }
+local STATUS_SOURCES = {
+    gold = { "economy" },
+    ah = { "prices", "economy", "economy.auctions" },
+    gear = { "gear" },
+    prof = { "skills", "crafts", "crafttrack" },
+    loot = { "loot", "lootSeen", "lootItems" },
+    recruit = { "guild", "guild.replies", "guild.chat" },
+    members = {},
+    audit = { "audit", "guild" },
+    about = {},
+}
+local statusCache = {}        -- page key -> { st, serial, at }
+
+local function ReadStatus(page)
     local M = Module(page)
     local st
     -- The enemy line also carries your PvP flag, so Home keeps its own reading
@@ -405,6 +440,64 @@ function Nav.Status(pageKey)
     end
     if type(st) ~= "table" then return nil end
     return st
+end
+
+-- What the page's status reads has this version (a number, or a string of them).
+local function Serial(key)
+    local D = ns.Data
+    if not (D and D.Serial) then return 0 end
+    local list = STATUS_SOURCES[key]
+    if not list then return D.Serial() end
+    local n = 0
+    for _, name in ipairs(list) do n = n + D.Version(name) end
+    return n
+end
+
+local function StatusNow(page)
+    local st = ReadStatus(page)
+    statusCache[page.key] = { st = st, serial = Serial(page.key), at = GetTime() }
+    return st
+end
+
+-- A kept status that is out of date (data changed, or too old); nil when none is kept.
+local function Stale(key)
+    local c = statusCache[key]
+    if not c then return nil end
+    return c.serial ~= Serial(key) or GetTime() - c.at >= STATUS_AGE
+end
+
+-- { text, tone, count, tab, view, age } or nil. The kept one unless `fresh`
+-- (a page never read yet is read now).
+function Nav.Status(pageKey, fresh)
+    local page = Nav.Page(pageKey)
+    if not page then return nil end
+    local c = statusCache[page.key]
+    -- A window built by a background job (Data's warm-up) runs inside a
+    -- coroutine: a status read may step a memo there, which cannot yield
+    -- through the error guard. The kept one, else it comes with the next redraw.
+    local co, main = coroutine.running()
+    if co and not main then return c and c.st or nil end
+    if c and not fresh and not LIVE[page.key] then return c.st end
+    return StatusNow(page)
+end
+
+-- One out-of-date kept status read again (the oldest first); true when one was.
+local function SameStatus(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    return a.text == b.text and a.count == b.count and a.tone == b.tone and a.age == b.age
+end
+function Nav.RefreshOneStatus()
+    local pick
+    for _, page in ipairs(PAGES) do
+        if not LIVE[page.key] and Stale(page.key) and not Nav.Hidden(page)
+            and (not pick or statusCache[page.key].at < statusCache[pick.key].at) then
+            pick = page
+        end
+    end
+    if not pick then return false end
+    local was = statusCache[pick.key].st
+    return not SameStatus(was, StatusNow(pick)), pick.key
 end
 
 ---------------------------------------------------------------------------
@@ -507,6 +600,9 @@ function Nav.Go(pageKey, tabKey, viewKey, arg)
     -- name (a word, an old caller): it says itself why it is out of reach.
     local page = byKey[pageKey]
     if not page then return false end
+    if page.optional and not Module(page) then return false end
+    -- A window whose frames were being built after login is finished first.
+    if ns.Data and ns.Data.FinishBuilds then ns.Data.FinishBuilds() end
 
     -- Settings has no tabs: a tab there is a section.
     local tab = Nav.Tab(page, tabKey)
@@ -859,8 +955,13 @@ end
 -- secure: carries secure buttons, so it is shown / hidden out of combat only.
 -- setting: the saved key it switches (bound as a quick switch on Home).
 local PIECES = {
-    { key = "panel", label = "Enemies nearby panel", setting = "panelShown", secure = true, section = "enemies",
-        state = function(on) return on and (db().panelLocked and "shown · locked" or "shown") or "hidden" end },
+    { key = "panel", label = "Overview", setting = "panelShown", secure = true, section = "enemies",
+        state = function(on)
+            if not on then return "hidden" end
+            local tab = ns.Overview and ns.Overview.Current()
+            local text = tab and ("shown · " .. tab.name .. " tab") or "shown"
+            return db().panelLocked and (text .. " · locked") or text
+        end },
     { key = "flag", label = "PvP flag indicator", setting = "flagIndicator", section = "alerts" },
     { key = "hud", label = "Fishing HUD", setting = "fishHud", secure = true, section = "fishing",
         state = function(on) return on and "while fishing" or "hidden" end },
@@ -1150,7 +1251,6 @@ function Nav.ShowHome()
 end
 -- Older names.
 Nav.ShowMenu = Nav.ShowHome
-Nav.RefreshMenu = function() Nav.RefreshHome() end
 
 -- /talod menu: closes Home when it is open, else shows it in place of
 -- whatever main window is open.
@@ -1319,6 +1419,12 @@ end
 
 local function ShowResults(text)
     local found = Nav.Find(text)
+    -- No page by that name: one row hands the text to the Loot search (LootUI is a new file: guarded).
+    local typed = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if #found == 0 and typed ~= "" and ns.LootUI and ns.LootUI.Search then
+        found = { { kind = "Loot", label = "Search loot for '" .. typed .. "'", path = "Character › Loot",
+            go = function() ns.LootUI.Search(typed) end } }
+    end
     palette.found = found
     palette.selected = found[1] and 1 or nil
     for i = 1, MAX_RESULTS do
@@ -1448,7 +1554,6 @@ function Nav.OpenGoTo(text)
 end
 
 function Nav.GoToShown() return palette ~= nil and palette:IsShown() end
-function Nav.Palette() return palette end
 
 -- /talod find <text>: one entry named exactly that goes there; anything else
 -- opens Go to with the text. Returns the matches.
@@ -1469,6 +1574,33 @@ function Nav.GoTo(text)
 end
 
 ---------------------------------------------------------------------------
+-- Key bindings (Bindings.xml): "Open <name>" and "Loot page" click these
+-- hidden buttons. They only open a window: no game action, so no secure
+-- button; Loot's opens nothing until its files are loaded (game restart).
+---------------------------------------------------------------------------
+local openButton = CreateFrame("Button", ns.FRAME .. "OpenButton", UIParent)
+openButton:SetSize(1, 1)
+openButton:SetAlpha(0)
+openButton:EnableMouse(false)
+openButton:SetScript("OnClick", function() Nav.Go() end)
+local lootButton = CreateFrame("Button", ns.FRAME .. "LootButton", UIParent)
+lootButton:SetSize(1, 1)
+lootButton:SetAlpha(0)
+lootButton:EnableMouse(false)
+lootButton:SetScript("OnClick", function()
+    if ns.Loot and ns.Loot.Open then ns.Loot.Open()
+    elseif not Nav.Go("loot") then
+        -- The key does something visible even before the page's files load.
+        ns.Print("the Loot page opens after a game restart (its files are new).")
+    end
+end)
+_G["BINDING_HEADER_" .. ns.SLASH_KEY] = ns.NAME
+-- An older Brand.lua (a /reload before the restart that loads it) has no
+-- BINDING_OPEN / BINDING_LOOT: the same names, built the same way.
+_G["BINDING_NAME_" .. (ns.BINDING_OPEN or (ns.NAME:upper() .. "_OPEN"))] = "Open " .. ns.NAME .. " (where you left it)"
+_G["BINDING_NAME_" .. (ns.BINDING_LOOT or (ns.NAME:upper() .. "_LOOT"))] = "Loot page"
+
+---------------------------------------------------------------------------
 -- Module
 ---------------------------------------------------------------------------
 local function Slash(command)
@@ -1478,6 +1610,7 @@ local function Slash(command)
 end
 
 local sinceRefresh = 0
+local statusMoved      -- a kept status changed: redraw at the next tick
 
 ns.RegisterModule("Navigation", {
     -- navLast: the page Nav.Go() reopens; navMovedSeen: the pages-moved notice was dismissed.
@@ -1491,14 +1624,19 @@ ns.RegisterModule("Navigation", {
         local f = Nav.Current()
         if f and f ~= home and f.navRail then RefreshRail(f.navRail) end
     end,
-    -- Statuses move (enemies, replies): the open window's list and Home follow, every 3 s.
+    -- Statuses move (enemies, replies): the open window's list and Home follow,
+    -- every 3 s, or at the next tick when a kept status read again changed.
+    -- One out-of-date status is read per tick (see Nav.Status).
     tick = function()
         sinceRefresh = sinceRefresh + (ns.C and ns.C.TICK_INTERVAL or 0.2)
-        if sinceRefresh < 3 then return end
-        sinceRefresh = 0
         local f = Nav.Current()
         if not f then return end
-        if f == home then Nav.RefreshHome() elseif f.navRail then RefreshRail(f.navRail) end
+        if sinceRefresh >= 3 or statusMoved then
+            sinceRefresh, statusMoved = 0, false
+            if f == home then Nav.RefreshHome() elseif f.navRail then RefreshRail(f.navRail) end
+            return
+        end
+        if Nav.RefreshOneStatus() then statusMoved = true end
     end,
     events = { "PLAYER_REGEN_ENABLED" },
     onEvent = function(event)

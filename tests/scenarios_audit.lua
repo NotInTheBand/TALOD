@@ -222,6 +222,7 @@ local function guildSetup(rank)
     local ns = boot(16001)
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
+    MOCK.RosterSettle()
     return ns
 end
 
@@ -230,7 +231,7 @@ local function msg(text, sender, dist) MOCK.FireEvent("CHAT_MSG_ADDON", "TALODG"
 scenarios.audit_share_officer = function()
     local ns = guildSetup(1)
     local A = ns.Audit
-    local payload = MOCK.now .. ";1.60.1.70124;45;acquired=" .. (900 * GOLD) .. ";peak=" .. (950 * GOLD) .. ";looted=" .. (100 * GOLD)
+    local payload = MOCK.now .. ";" .. A.Build() .. ";45;acquired=" .. (900 * GOLD) .. ";peak=" .. (950 * GOLD) .. ";looted=" .. (100 * GOLD)
         .. ";quests=" .. (50 * GOLD) .. ";vendors=" .. (40 * GOLD) .. ";auctions=0;questCount=200;kills=5000;dungeons=20;bogus=7"
     msg("A0~stats", "Pal-Mockrealm")
     msg("A1~stats~" .. payload, "Pal-Mockrealm")
@@ -291,4 +292,67 @@ scenarios.audit_slash = function()
     T.slash("audit")
     check(not ns.AuditUI.IsShown(), "toggled closed")
     check(ns.Cmd.Resolve("irs") == nil, "no irs alias")
+end
+
+-- Auditor (guild-trust-3 leftover): sudden-gold jumps compare only looks you
+-- took (inspects, your own), never a member's shared looks, so shared looks
+-- in between cannot hide a jump; and shared looks have a cap of their own,
+-- so many of them never push your inspects out.
+scenarios.audit_jumps_inspects_only = function()
+    local ns = forever()
+    local A = ns.Audit
+    local who = "Sly-Mockrealm"
+    local t0 = time()
+    local function look(t, src, acquired, peak)
+        return { t = t, src = src, n = 9, level = 20, build = "x", d = {}, miss = {},
+            v = { acquired = acquired * GOLD, peak = peak * GOLD, looted = 20 * GOLD, quests = 15 * GOLD, vendors = 5 * GOLD, auctions = 0 } }
+    end
+    A.Save({ full = who }, look(t0, "inspect", 100, 90))
+    -- Six shared looks spread the 400 g rise into small steps.
+    for i = 1, 6 do A.Save({ full = who }, look(t0 + i * 36000, "shared", 100 + i * 57, 90 + i * 57)) end
+    A.Save({ full = who }, look(t0 + 3 * 86400, "inspect", 500, 490))
+    check(A.FlagsOf(who).keys:find("jump:"), "the jump between the two inspects is found: " .. A.FlagsOf(who).keys)
+    -- 25 shared looks after the inspects: both inspects stay.
+    for i = 1, 25 do A.Save({ full = who }, look(t0 + 4 * 86400 + i * 600, "shared", 500 + i, 490 + i)) end
+    local inspects, shared = 0, 0
+    for _, s in ipairs(A.Record(who).snaps) do
+        if s.src == "shared" then shared = shared + 1 else inspects = inspects + 1 end
+    end
+    check(inspects == 2, "shared looks never push inspects out: " .. inspects)
+    check(shared <= 20, "shared looks capped on their own: " .. shared)
+end
+
+-- Only shared looks (their own figures): the sudden-gold rule is unchecked,
+-- never a green "No flags". A jump inside their figures is said as their
+-- word (weight 0); two inspects still flag it.
+scenarios.audit_jump_shared_only = function()
+    local ns = forever()
+    local A = ns.Audit
+    local t0 = time()
+    local function look(t, src, acquired, peak)
+        local v = {}
+        for _, k in ipairs(A.GOLD_KEYS) do v[k] = 1 * GOLD end
+        for _, k in ipairs(A.ACTIVITY_KEYS) do v[k] = 50 end
+        v.acquired, v.peak, v.looted, v.quests, v.vendors, v.auctions = acquired * GOLD, peak * GOLD, 20 * GOLD, 15 * GOLD, 5 * GOLD, 0
+        return { t = t, src = src, n = 30, level = 60, build = A.Build(), d = {}, miss = {}, v = v }
+    end
+    -- Two of your inspects: the jump is a flag.
+    A.Save({ full = "Seen-Mockrealm" }, look(t0, "inspect", 100, 90))
+    A.Save({ full = "Seen-Mockrealm" }, look(t0 + 2 * 86400, "inspect", 280, 270))
+    local f = A.FlagsOf("Seen-Mockrealm")
+    check(f.keys:find("jump:", 1, true) and f.level == "look", "two inspects: flagged: " .. f.keys .. " " .. f.level)
+    -- The same figures shared: unchecked, said as their word.
+    A.Save({ full = "Told-Mockrealm" }, look(t0, "shared", 100, 90))
+    A.Save({ full = "Told-Mockrealm" }, look(t0 + 2 * 86400, "shared", 280, 270))
+    f = A.FlagsOf("Told-Mockrealm")
+    check(f.level ~= "none", "shared looks only: never No flags: " .. f.level .. " " .. f.checked .. "/" .. f.rules)
+    check(not ("," .. f.keys):find(",jump:", 1, true), "not a flag: " .. f.keys)
+    local note
+    for _, e in ipairs(f.list) do if e.key:find("^sharedjump:") then note = e end end
+    check(note and note.weight == 0 and note.text:find("their word", 1, true), "said as their word: " .. f.keys)
+    -- An inspect and a later shared look: still unchecked.
+    A.Save({ full = "Mixed-Mockrealm" }, look(t0, "inspect", 100, 90))
+    A.Save({ full = "Mixed-Mockrealm" }, look(t0 + 2 * 86400, "shared", 280, 270))
+    f = A.FlagsOf("Mixed-Mockrealm")
+    check(f.level ~= "none", "one inspect: never No flags: " .. f.level)
 end

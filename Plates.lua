@@ -142,6 +142,7 @@ end
 function Plates.TargetText(compact)
     local f = ns.ReadPlayerUnit("target")
     if not f or f.dead then return nil end
+    ns.SyncRangeRefusal()
     local e = f.key and ns.Spotter.Get(f.key)
     local lo, hi, ok
     if e and e.rangeOK ~= nil then

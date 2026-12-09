@@ -588,6 +588,12 @@ function UI.ControlRows(plan)
     out[#out + 1] = { label = "Supply", text = string.format("%d units in %d auctions", L.units, L.auctions or 0)
         .. (L.bidOnly > 0 and (HEX.muted .. "  + " .. L.bidOnly .. " bid only|r") or "")
         .. (L.mine > 0 and (HEX.accent .. "  · " .. L.mine .. " yours|r") or "") }
+    -- Forever's commodity rows name no seller and count only this character's
+    -- units as the owner's: an alt's auctions there look like anyone's.
+    if ns.IS_FOREVER and L.commodity then
+        out[#out + 1] = { label = "", text = HEX.muted .. "Yours: only this character's own auctions are known for this item; "
+            .. "your other characters' count as other sellers.|r" }
+    end
     local h = plan.holders
     if h then
         local held = h.share >= Desk.CONTROL_SHARE

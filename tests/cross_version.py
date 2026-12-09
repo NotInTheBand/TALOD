@@ -24,6 +24,21 @@ old version and some of the new while they are being copied. So:
       changes either; with the new TOC beside an old file that fails to load,
       that module's settings go back to their defaults (set aside in
       store.quarantine), never a store.
+  (h) the packed stores (economy, gear: store v3 since 0.33.0) on a trip
+      old -> new -> old -> new: every record the old version had comes back,
+      the old version parks the packed stores untouched, and what it gathered
+      meanwhile is merged back; with every mixed set before the last load.
+  (k) Sell junk's Always sell / Never sell lists (the marks in sellJunkMarks,
+      the dates beside them in the store sellJunkMarkedAt): each old version
+      (BASE and OLD_ALSO) loads them with every page open and keeps both as
+      they were; the new version again reads them unchanged.
+  (j) whisper delivery marks (a recruit's sentOk, a chat line's ok; the cold
+      string's field appended last): the old version (BASE, and each of
+      OLD_ALSO) loads them with every page open and keeps them, a cold string
+      byte for byte. The mixed loads (e) run on a file holding them.
+Packed records are compared as records (tests/cross_version.lua XV.Unpack
+reads them on its own); the update's own notes in store (v3, legacy lines)
+are left out of the comparisons.
 (a) to (d) run on both clients (Era, Forever). The old version is read from
 git (`git archive BASE`); without git or the commit (a release package) the
 check says SKIP. Update BASE (and the two versions) at each release.
@@ -41,20 +56,34 @@ from lupa import lua51
 TESTS = pathlib.Path(__file__).resolve().parent
 REPO = TESTS.parent
 # The version players run before this update (what a /reload replaces).
-BASE = "2e86a93"
-OLD_VERSION, NEW_VERSION = "0.30.1", "0.31.0"
+BASE = "07ad8be"
+OLD_VERSION, NEW_VERSION = "0.34.4", "0.34.10"
+# Other old versions that must read what this one saves ((j) only): commit, version.
+OLD_ALSO = [("e49c5ed", "0.33.1"), ("a2d5314", "0.34.1"), ("b812bdf", "0.34.2"), ("d95d5dc", "0.34.2"), ("d379cd0", "0.34.3")]
 FIXED_NOW = 1790000000
 VERBOSE = "-v" in sys.argv
 
 # Keys the new version adds, with their defaults (None: set at login, any
-# value). Anything else it adds, drops or changes is a failure.
-NEW_KEYS = {
-    "classicLook": "false",
-    "textSize": "12",
-    "compactRows": "false",
-    "navMovedSeen": None,   # set at the first login (an install without the old pages never sees the notice)
-    "navLast": None,        # the page /talod reopens
-}
+# value). Anything else it adds, drops or changes is a failure. 0.34.5 adds
+# none (its holder log versionChannels[realm|faction].w / wg sits inside a key
+# 0.34.3 added). 0.34.4 added sellJunkGrayDefault and switched sellJunkQuality.
+# 0.34.6 adds none; 0.34.7 adds the group announcement settings (Groups.lua); 0.34.8,
+# 0.34.9 and 0.34.10 add none. The next version adds the Overview settings
+# (Core.lua); its two tables hold edits and the selected tab, so any value.
+NEW_KEYS = {"groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
+            "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
+            "groupsAnnounceInstance": "true",
+            "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",
+            "overviewTabs": None, "overviewTab": None}
+
+# Stores the new version adds (Store.DEFS; an unversioned store is written as
+# version 2): their version line in store.v is the only trace they leave until
+# something is written to them. 0.34.5 adds none.
+NEW_STORES = ()
+
+# Stores whose packed form is newer than the old version reads (it parks them
+# whole). 0.34.0 already reads economy and gear packed (store v3): none now.
+PACKED = ()
 
 # Checked on its own: it must stay empty.
 SKIP_TOP = {"errorLog"}
@@ -109,11 +138,11 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, check=True).stdout
 
 
-def old_tree(dest):
+def old_tree(dest, base=BASE):
     """The old version's files under dest/<addon folder>; None when git or the commit is missing."""
     try:
-        git("cat-file", "-e", BASE + "^{commit}")
-        data = git("archive", "--format=tar", BASE)
+        git("cat-file", "-e", base + "^{commit}")
+        data = git("archive", "--format=tar", base)
     except (OSError, subprocess.CalledProcessError):
         return None
     # The addon's folder name comes from its TOC, not from where the checkout sits.
@@ -193,14 +222,15 @@ def module_views(files):
     return out
 
 
-def session(files, db, archive, version, windows=True, media=True, iface=11509):
-    """files: [(name, path)] in load order; iface: the client (11509 Era, 16001 Forever)."""
+def session(files, db, archive, version, windows=True, media=True, iface=11509, name=None, surname=None, settle=False):
+    """files: [(name, path)] in load order; iface: the client (11509 Era, 16001 Forever);
+    name / surname: the player (default Tester, no surname)."""
     lua = runtime(pathlib.Path(files[0][1]).parent.as_posix())
     lt = lua.table_from([lua.table_from({"name": n, "path": p}) for n, p in files])
     views = lua.table_from({m: lua.table_from(k) for m, k in module_views(files).items()})
     o = lua.table_from({"files": lt, "db": db_text(db), "archive": archive or "nil", "views": views,
                         "version": version, "windows": windows, "noMedia": not media,
-                        "iface": iface})
+                        "iface": iface, "playerName": name, "surname": surname, "settle": settle})
     return Run(lua.globals().XV.Session(o))
 
 
@@ -271,12 +301,59 @@ def addon_free(db):
         return db
     out = dict(db)
     out["store"] = re.sub(r'\["addon"\]="[^"]*",', "", db["store"], count=1)
+    for key in NEW_STORES:
+        out["store"] = re.sub(r'\["' + key + r'"\]=\d+,', "", out["store"])
+    return out
+
+
+# Written once per guild by the new version (when delivery tracking began):
+# left out of the comparisons, checked on its own in (j).
+SENT_SINCE = re.compile(r'\["sentSince"\]=\d+,')
+# Written once per guild when its names were looked over for a bare "-" at
+# the end (0.35.2): a marker only, left out of the comparisons too.
+REALM_V = re.compile(r'\["realmV"\]=\d+,')
+
+
+def norm(xv, db, drop_parked=False):
+    """The saved table with packed records as tables and without the update's own notes in store."""
+    out = dict(db)
+    if "guild" in out:
+        out["guild"] = REALM_V.sub("", SENT_SINCE.sub("", out["guild"]))
+    for k in PACKED:
+        if k in out:
+            out[k] = xv.Unpack(k, out[k])
+    if "store" in out:
+        out["store"] = xv.NormStore(out["store"], drop_parked)
+    return out
+
+
+def merged_free(xv, new_db, fresh_db):
+    """new_db (normalized) without the records the old version gathered into its fresh
+    stores while the packed ones were parked (fresh_db), which the update merged back."""
+    out = dict(new_db)
+    for k in PACKED:
+        if k in out and k in fresh_db:
+            out[k] = xv.WithoutMerged(k, out[k], fresh_db[k])
+    return out
+
+
+def still_parked(xv, db):
+    return [f"store: {k} still parked after the update back" for k in PACKED
+            if xv.ParkedData(db["store"], k) != "nil" or ('["' + k + '#older') in db["store"]]
+
+
+def parked_whole(xv, old_db, new_db):
+    """The old version parks the packed stores untouched: each is new_db's, record for record."""
+    out = []
+    for k in PACKED:
+        if xv.ParkedData(old_db["store"], k) != xv.Unpack(k, new_db.get(k, "nil")):
+            out.append(f"{k}: not parked whole by the old version")
     return out
 
 
 def diff(xv, a, b, skip=(), limit=6):
     """Differences between two saved tables, key by key: [text]."""
-    a, b = addon_free(a), addon_free(b)
+    a, b = norm(xv, addon_free(a)), norm(xv, addon_free(b))
     out = []
     for k in sorted(set(a) | set(b)):
         if k in skip or a.get(k) == b.get(k):
@@ -302,10 +379,15 @@ def check(new_root=None):
         old_root = old_tree(tmp)
         if not old_root:
             return "git or commit " + BASE + " not available (a release package?)"
-        return run_checks(old_root, pathlib.Path(new_root or REPO))
+        also = []
+        for i, (base, version) in enumerate(OLD_ALSO):
+            root = old_tree(pathlib.Path(tmp) / ("also%d" % i), base)
+            if root:
+                also.append((root, version))
+        return run_checks(old_root, pathlib.Path(new_root or REPO), also)
 
 
-def run_checks(old_root, new_root):
+def run_checks(old_root, new_root, also=()):
     results = []
 
     def result(name, problems):
@@ -315,8 +397,426 @@ def run_checks(old_root, new_root):
     old_files, new_files = file_set(old_root), file_set(new_root)
     A = both_ways(xv, fix, archive, old_files, new_files, 11509, "era", result)
     both_ways(xv, fix, archive, old_files, new_files, 16001, "forever", result)
-    result("cross_version_e_mixed_loads", mixed(xv, A, old_files, new_files))
+    result("cross_version_e_mixed_loads", mixed(xv, with_delivery(A), old_files, new_files))
+    forever_names(xv, fix, archive, old_files, new_files, result)
+    result("cross_version_g_kept_copies", kept_copies(xv, A, old_files, new_files))
+    result("cross_version_h_packed_round_trip", packed_round_trip(xv, A, old_files, new_files))
+    result("cross_version_i_auto_no", auto_no(xv, A, old_files, new_files))
+    result("cross_version_j_delivery_marks", delivery_marks(A, [(old_files, OLD_VERSION)]
+                                                            + [(file_set(r), v) for r, v in also], new_files))
+    result("cross_version_k_junk_lists", junk_lists(A, [(old_files, OLD_VERSION)]
+                                                    + [(file_set(r), v) for r, v in also if v.startswith("0.34")], new_files))
     return results
+
+
+# Two items on the lists, one of them from before dates were kept (no date).
+JUNK_MARKS = '{[7001]="always",[7002]="never",[7003]="always",}'
+JUNK_TIMES = '{[7001]=%d,[7002]=%d,}' % (FIXED_NOW - 86400, FIXED_NOW - 3600)
+
+
+def junk_lists(A, olds, new_files):
+    """(k) The lists' marks and dates: new -> old (each 0.34 version) -> new on
+    both clients, every page open, nothing lost or changed."""
+    p = []
+    for old_files, version in olds:
+        for iface in (11509, 16001):
+            start = dict(A.db)
+            start["sellJunkMarks"] = JUNK_MARKS
+            start["sellJunkMarkedAt"] = JUNK_TIMES
+            N = session(new_files, start, A.archive, NEW_VERSION, iface=iface)
+            O = session(old_files, N.db, N.archive, version, iface=iface)
+            E = session(new_files, O.db, O.archive, NEW_VERSION, iface=iface)
+            for label, r in (("new", N), (f"old {version} after new", O), ("new again", E)):
+                p += r.problems(f"{iface} {label}")
+                if r.db.get("sellJunkMarks") != JUNK_MARKS:
+                    p.append(f"{iface} {label}: marks changed: {r.db.get('sellJunkMarks')}")
+                if r.db.get("sellJunkMarkedAt") != JUNK_TIMES:
+                    p.append(f"{iface} {label}: dates changed: {r.db.get('sellJunkMarkedAt')}")
+    return p
+
+
+AUTO_NO_LUA = """
+local XV = ...
+return function(guildText, now)
+    local g = XV.Parse(guildText) or {}
+    g.guilds = type(g.guilds) == "table" and g.guilds or {}
+    local key = next(g.guilds) or "Brave Souls-Mockrealm"
+    local gd = g.guilds[key] or {}
+    g.guilds[key] = gd
+    gd.recruits = type(gd.recruits) == "table" and gd.recruits or {}
+    -- Marked declined (auto) from a clear no: saidNo is the time, negative.
+    -- One today (kept live), one a month old (settled: may be packed cold).
+    for name, age in pairs({ ["Nonow-Mockrealm"] = 60, ["Nolate-Mockrealm"] = 30 * 86400 }) do
+        local t = now - age
+        gd.recruits[name] = { status = "skipped", t = t, saidNo = -t, noFrom = "asked", invited = t - 30, by = "Tester",
+            whisper = "hi, want to join?", replied = t, chat = { { t = t - 30, me = true, text = "hi, want to join?" },
+            { t = t, text = "no thanks" } } }
+    end
+    return XV.Serialize(g)
+end
+"""
+
+
+def auto_no(xv, A, old_files, new_files):
+    """(i) A player marked declined (auto) (saidNo negative, the record's own
+    format) on both clients: the new version keeps it (live or packed cold),
+    the old version reads it (every page open) and keeps it, forward again it
+    is still auto. Nothing else in the file changes because of it."""
+    lua = lua51.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute((TESTS / "cross_version.lua").read_text(encoding="utf-8"))
+    mark = lua.execute(AUTO_NO_LUA, lua.globals().XV)
+    db = dict(A.db)
+    db["guild"] = mark(db.get("guild", "nil"), FIXED_NOW)
+    stamps = [str(-(FIXED_NOW - 60)), str(-(FIXED_NOW - 30 * 86400))]
+    p = []
+    for iface in (11509, 16001):
+        H = Run.__new__(Run)
+        H.db, H.archive = db, A.archive
+        N = session(new_files, H.db, H.archive, NEW_VERSION, iface=iface)
+        O = session(old_files, N.db, N.archive, OLD_VERSION, iface=iface)
+        E = session(new_files, O.db, O.archive, NEW_VERSION, iface=iface)
+        for label, r in (("new", N), ("old after new", O), ("new again", E)):
+            p += r.problems(f"{iface} {label}")
+            text = r.db.get("guild", "")
+            for st in stamps:
+                if st not in text:
+                    p.append(f"{iface} {label}: the auto mark {st} was lost")
+    return p
+
+
+# A cold recruit string as the new version packs it: the old 25 fields, then
+# sentOk; the second chat line carries ok (a fifth part).
+DELIVERY_T = FIXED_NOW - 30 * 86400
+DELIVERY_COLD = "|".join(["sdeclined", "n%d" % DELIVERY_T, "n%d" % DELIVERY_T, "sTester", "n20", "sMAGE"] + [""] * 13
+                         + ["shi there", "W", "n%d" % DELIVERY_T, "", "",
+                            "#n%d;T;W;n1~n%d;T;sok;n1;T" % (DELIVERY_T, DELIVERY_T + 60), "n%d" % (DELIVERY_T + 1)])
+DELIVERY_LIVE = FIXED_NOW - 30
+
+DELIVERY_LUA = """
+local XV = ...
+return function(guildText, now, cold)
+    local g = XV.Parse(guildText) or {}
+    g.guilds = type(g.guilds) == "table" and g.guilds or {}
+    local key = next(g.guilds) or "Brave Souls-Mockrealm"
+    local gd = g.guilds[key] or {}
+    g.guilds[key] = gd
+    gd.recruits = type(gd.recruits) == "table" and gd.recruits or {}
+    gd.cold = type(gd.cold) == "table" and gd.cold or {}
+    gd.dict = type(gd.dict) == "table" and gd.dict or {}
+    -- Echoed a moment ago (live), and a settled one packed with the mark.
+    gd.recruits["Sentnow-Mockrealm"] = { status = "asked", t = now - 40, invited = now - 40, by = "Tester",
+        whisper = "hi there", echo = "hi there", echoT = now - 40, sentOk = now - 30,
+        chat = { { t = now - 40, me = true, text = "hi there", c = 1 }, { t = now - 20, me = true, text = "ok", c = 1, ok = true } } }
+    gd.cold["Sentold-Mockrealm"] = cold
+    return XV.Serialize(g)
+end
+"""
+
+
+def with_delivery(A):
+    """(a)'s session with the delivery marks added to its guild data."""
+    lua = lua51.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute((TESTS / "cross_version.lua").read_text(encoding="utf-8"))
+    mark = lua.execute(DELIVERY_LUA, lua.globals().XV)
+    H = Run.__new__(Run)
+    H.db, H.archive = dict(A.db), A.archive
+    H.errors, H.windows, H.stores = [], [], list(A.stores)
+    H.db["guild"] = mark(H.db.get("guild", "nil"), FIXED_NOW, DELIVERY_COLD)
+    return H
+
+
+def delivery_marks(A, olds, new_files):
+    """(j) The new version, then each old one, then the new one again, on both
+    clients: no error with every page open, the live mark kept, the cold
+    string (with its appended field) kept byte for byte, and when tracking
+    began (sentSince, written once by the first new load) kept and never
+    written again."""
+    H = with_delivery(A)
+    live, cold = '["sentOk"]=%d' % DELIVERY_LIVE, '"%s"' % DELIVERY_COLD
+    since, moved = '["sentSince"]=%d,' % FIXED_NOW, '["sentSince"]=%d,' % (FIXED_NOW - 1000)
+    p = []
+    for old_files, version in olds:
+        for iface in (11509, 16001):
+            # A fixture from a version that already writes sentSince (0.34.1 on)
+            # starts without it here, as a save from before delivery tracking.
+            start = dict(H.db)
+            start["guild"] = SENT_SINCE.sub("", start.get("guild", ""))
+            if "sentSince" in start["guild"]:
+                p.append(f"{iface}: sentSince could not be taken out of the fixture")
+            N = session(new_files, start, H.archive, NEW_VERSION, iface=iface)
+            O = session(old_files, N.db, N.archive, version, iface=iface)
+            # An earlier start than this run's clock: the next new load must keep it.
+            back = dict(O.db)
+            back["guild"] = back.get("guild", "").replace(since, moved)
+            E = session(new_files, back, O.archive, NEW_VERSION, iface=iface)
+            for label, r, want, other in (("new", N, since, moved), (f"old {version} after new", O, since, moved),
+                                          ("new again", E, moved, since)):
+                text = r.db.get("guild", "")
+                if want not in text or other in text:
+                    p.append(f"{iface} {label}: sentSince not kept as written ({want})")
+            for label, r in (("new", N), (f"old {version} after new", O), ("new again", E)):
+                p += r.problems(f"{iface} {label}")
+                text = r.db.get("guild", "")
+                if live not in text:
+                    p.append(f"{iface} {label}: the live recruit's sentOk was lost")
+                if cold not in text:
+                    p.append(f"{iface} {label}: the cold string with sentOk changed or was lost")
+                if '["ok"]=true' not in text:
+                    p.append(f"{iface} {label}: the chat line's ok was lost")
+    return p
+
+
+KEEP_LUA = """
+local XV = ...
+return function(storeText, journalText, guildText, now)
+    local s = XV.Parse(storeText) or {}
+    s.parked = type(s.parked) == "table" and s.parked or {}
+    s.v = type(s.v) == "table" and s.v or {}
+    -- A journal a newer version parked, readable again now (saved-data-3).
+    s.parked.journal = { v = s.v.journal or 1, data = XV.Parse(journalText), t = now - 100, ver = "0.99.0" }
+    -- A guild store whose update failed, kept whole (saved-data-2).
+    s.parked["guild#failed"] = { v = 1, failed = 2, data = XV.Parse(guildText), t = now - 50, ver = "0.32.0" }
+    -- The journal at its cap: one failed update (the oldest copy) and three
+    -- trips to an older version; restoring the parked journal adds a fourth.
+    local j = XV.Parse(journalText)
+    s.parked["journal#failed"] = { v = 1, failed = 2, data = j, t = now - 400, ver = "0.31.0" }
+    s.parked["journal#older"] = { v = 1, data = j, t = now - 300, ver = "0.31.0", older = true, mark = "oldestcopy" }
+    s.parked["journal#older2"] = { v = 1, data = j, t = now - 200, ver = "0.31.0", older = true }
+    s.parked["journal#older3"] = { v = 1, data = j, t = now - 150, ver = "0.31.0", older = true }
+    return XV.Serialize(s)
+end
+"""
+
+
+def kept_copies(xv, A, old_files, new_files):
+    """(g) Kept copies in store.parked (saved-data-2 / -3): the new version
+    keeps what an older version gathered while a store was parked whole
+    ("<key>#older") and leaves a failed update's copy ("<key>#failed") alone;
+    the old version leaves both as they are; forward again nothing changes."""
+    lua = lua51.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute((TESTS / "cross_version.lua").read_text(encoding="utf-8"))
+    make = lua.execute(KEEP_LUA, lua.globals().XV)
+    db = dict(A.db)
+    db["store"] = make(db["store"], db["journal"], db["guild"], FIXED_NOW)
+    N = session(new_files, db, A.archive, NEW_VERSION)
+    p = N.problems("new")
+    parked = xv.Parse(N.db["store"]).parked
+    keys = sorted(str(k) for k in parked.keys()) if parked else []
+    if not any(k.startswith("journal#older") for k in keys):
+        p.append("new: what the older version gathered is not kept whole: " + ", ".join(keys))
+    if "journal" in keys:
+        p.append("new: the parked journal was not restored")
+    if "guild#failed" not in keys:
+        p.append("new: the failed update's copy is gone")
+    if "journal#failed" not in keys:
+        p.append("new: past the cap, the journal's failed-update copy is gone: " + ", ".join(keys))
+    if sum(1 for k in keys if k.startswith("journal#older")) != 3:
+        p.append("new: older journal copies not capped at 3: " + ", ".join(keys))
+    if any(parked[k].mark == "oldestcopy" for k in parked.keys()):
+        p.append("new: the oldest older copy was kept past the cap")
+    q = xv.Parse(N.db["store"]).quarantine
+    if not any(e.key == "journal" and "oldestcopy" in str(e.value) for e in (q.values() if q else [])):
+        p.append("new: the oldest older copy is not in the set-aside entries")
+    O = session(old_files, N.db, N.archive, OLD_VERSION)
+    p += O.problems("old")
+    # The packed stores are parked by the old version on top (checked in (c)).
+    o_parked = xv.Pick(xv.NormStore(O.db["store"], True), "parked")
+    if o_parked != xv.Pick(N.db["store"], "parked"):
+        p.append("old: kept copies changed: " + "; ".join(xv.Diff(xv.Pick(N.db["store"], "parked"), o_parked, 4).values()))
+    E = session(new_files, O.db, O.archive, NEW_VERSION)
+    p += E.problems("new again")
+    if xv.Pick(E.db["store"], "parked") != xv.Pick(N.db["store"], "parked"):
+        p.append("new again: kept copies changed: " + "; ".join(xv.Diff(xv.Pick(N.db["store"], "parked"), xv.Pick(E.db["store"], "parked"), 4).values()))
+    return p
+
+
+HEAVY_LUA = """
+local XV = ...
+local function copy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, x in pairs(v) do out[k] = copy(x) end
+    return out
+end
+-- Older records before each list of the fixture's characters, many times its own, so a new
+-- version packs most of them (it keeps the newest as tables).
+local function Grow(list, n, start, step, also)
+    if type(list) ~= "table" or #list == 0 then return list end
+    local out = {}
+    for i = 1, n do
+        local r = copy(list[(i - 1) % #list + 1])
+        if type(r) == "table" then
+            r.t = start + i * step
+            if r.t2 then r.t2 = r.t + 30 end
+            if also then also(r) end
+            out[#out + 1] = r
+        end
+    end
+    for _, r in ipairs(list) do out[#out + 1] = r end
+    return out
+end
+return function(econText, gearText, now)
+    local e, g = XV.Parse(econText) or {}, XV.Parse(gearText) or {}
+    local start = now - 40 * 86400
+    for _, c in pairs(e) do
+        if type(c) == "table" then c.log = Grow(c.log, 400, start, 600) end
+    end
+    for _, c in pairs(g) do
+        if type(c) == "table" then
+            c.snapshots = Grow(c.snapshots, 60, start, 3000)
+            c.ledger = Grow(c.ledger, 90, start, 2000, function(r) r.snapTime = r.snapTime and r.t end)
+            c.acquired = Grow(c.acquired, 70, start, 2500)
+        end
+    end
+    return XV.Serialize(e), XV.Serialize(g)
+end
+"""
+
+
+def packed_count(xv, text, key):
+    """Records packed in a store's text (strings starting with their time)."""
+    return len(re.findall(r'"n1\d{9}\|', text))
+
+
+def packed_round_trip(xv, A, old_files, new_files):
+    """(h) Packed stores on a heavy file: old -> new (packed) -> old (parked whole) ->
+    new (restored, what the old version gathered merged back), and every mixed set
+    on the packed file followed by a full new load. Records compared as records."""
+    lua = lua51.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute((TESTS / "cross_version.lua").read_text(encoding="utf-8"))
+    grow = lua.execute(HEAVY_LUA, lua.globals().XV)
+    db = dict(A.db)
+    db["economy"], db["gear"] = grow(db["economy"], db["gear"], FIXED_NOW)
+
+    def run(files, r, version):
+        return session(files, r.db, r.archive, version, windows=False, settle=True)
+
+    H = Run.__new__(Run)
+    H.db, H.archive = db, A.archive
+    Bo, Bn = run(old_files, H, OLD_VERSION), run(new_files, H, NEW_VERSION)
+    p = Bo.problems("old") + Bn.problems("new")
+    for k in PACKED:
+        if packed_count(xv, Bn.db.get(k, ""), k) < 50:
+            p.append(f"{k}: the new version packed (almost) nothing: the check would prove nothing")
+    p += [f"new vs old: {x}" for x in diff(xv, Bo.db, Bn.db, skip=set(NEW_KEYS) | SKIP_TOP)]
+    C, D = run(old_files, Bn, OLD_VERSION), run(old_files, Bo, OLD_VERSION)
+    p += C.problems("old after new") + parked_whole(xv, C.db, Bn.db)
+    E, F = run(new_files, C, NEW_VERSION), run(new_files, D, NEW_VERSION)
+    p += E.problems("new again") + still_parked(xv, E.db)
+    p += [f"new again: {x}" for x in diff(xv, F.db, merged_free(xv, norm(xv, E.db), C.db), skip=set(NEW_KEYS) | SKIP_TOP)]
+    # Twice more: old -> new keeps ending in the same records.
+    C2 = run(old_files, E, OLD_VERSION)
+    E2 = run(new_files, C2, NEW_VERSION)
+    p += C2.problems("old, second trip") + E2.problems("new, second trip") + parked_whole(xv, C2.db, E.db) + still_parked(xv, E2.db)
+    for k in PACKED:
+        a = xv.WithoutMerged(k, xv.WithoutMerged(k, xv.Unpack(k, E2.db[k]), C2.db[k]), C.db[k])
+        b = xv.WithoutMerged(k, xv.Unpack(k, E.db[k]), C.db[k])
+        if a != b:
+            p.append(f"second trip: {k}: " + "; ".join(xv.Diff(b, a, 4).values()))
+    # A /reload during the copy, on the packed file: nothing lost, and the next full load ends
+    # where a whole new load would (plus what an old Store.lua gathered while it parked them).
+    G = run(new_files, Bn, NEW_VERSION)
+    for label, files, version in mixed_sets(old_files, new_files):
+        M = run(files, Bn, version)
+        for k in PACKED:
+            kept = xv.Unpack(k, M.db.get(k, "nil")) in (xv.Unpack(k, Bn.db[k]), xv.Unpack(k, G.db[k]))
+            if not kept and xv.ParkedData(M.db.get("store", "nil"), k) != xv.Unpack(k, Bn.db[k]):
+                p.append(f"{label}: {k} neither kept nor parked whole")
+        N = run(new_files, M, NEW_VERSION)
+        p += [f"{label}, then new: {x}" for x in N.problems("then new") + still_parked(xv, N.db)]
+        for k in PACKED:
+            a = xv.Unpack(k, N.db[k])
+            if xv.ParkedData(M.db.get("store", "nil"), k) != "nil":
+                a = xv.WithoutMerged(k, a, M.db.get(k, "nil"))
+            if a != xv.Unpack(k, G.db[k]):
+                p.append(f"{label}, then new: {k}: " + "; ".join(xv.Diff(xv.Unpack(k, G.db[k]), a, 4).values()))
+    return p
+
+
+PER_CHAR = ("gear", "skills", "economy", "ahOwned", "craftTrack", "fishSwap")
+
+
+def forever_names(xv, fix, archive, old_files, new_files, result):
+    """(f) Forever characters by full name: the fixture's character played as
+    "Tester Stone" (the game gives the surname as UnitName's second value; the
+    old version keys on the first name only). It keeps its old key, so the old
+    version finds everything the new one saved, and back; a new character with
+    a surname gets a key of its own that the old version leaves alone; mixed
+    loads with the surname lose nothing."""
+    F = 16001
+
+    def run(files, r, version, name=None, surname="Stone", windows=True):
+        return session(files, r.db, r.archive, version, windows=windows, iface=F, name=name, surname=surname)
+
+    # The new version records the old key's owner and, with the full name, the
+    # character's GUID (tells it from a namesake while its surname is unreadable).
+    def chars_ok(paths):
+        return all(x.startswith(".own") or re.match(r"\.info\[\d+\]\.guid:", x) for x in paths)
+
+    def compare(a, b, label, packed=True, fresh=None):
+        a_db, b_db = (a.db, b.db) if packed else (norm(xv, a.db, True), norm(xv, b.db, True))
+        if fresh is not None:
+            b_db = merged_free(xv, norm(xv, b_db), fresh.db)
+        out = []
+        for k in diff(xv, a_db, b_db, skip=set(NEW_KEYS) | SKIP_TOP | (set() if packed else set(PACKED))):
+            key = k.split(":", 1)[0]
+            if key == "chars" and chars_ok(xv.Diff(addon_free(a.db)["chars"], addon_free(b.db)["chars"], 20).values()):
+                continue
+            out.append(f"{label}: {k}")
+        return out
+
+    A = session(old_files, fix, archive, OLD_VERSION, iface=F, surname="Stone")
+    Bo, Bn = run(old_files, A, OLD_VERSION), run(new_files, A, NEW_VERSION, windows=True)
+    p = Bn.problems("new") + Bo.problems("old") + compare(Bo, Bn, "new vs old on the old file")
+    if '"Tester-Mockrealm"' not in xv.Pick(Bn.db["chars"], "own"):
+        p.append("chars: the old key's owner not recorded")
+    for k in PER_CHAR:
+        if '["Tester Stone-Mockrealm"]=' in Bn.db.get(k, ""):
+            p.append(f"{k}: a second record for the same character")
+    C, D = run(old_files, Bn, OLD_VERSION), run(old_files, Bo, OLD_VERSION)
+    p += C.problems("old after new") + compare(D, C, "old after new vs old after old", packed=False)
+    for label, r in (("new", Bn), ("old after new", C)):
+        if '["guid"]=' not in r.db.get("chars", ""):
+            p.append(f"chars: the character's GUID not kept ({label})")
+    p += parked_whole(xv, C.db, Bn.db)
+    E = run(new_files, C, NEW_VERSION)
+    p += E.problems("new again") + compare(run(new_files, D, NEW_VERSION), E, "forward again", fresh=C)
+    p += still_parked(xv, E.db)
+
+    # A new character with a surname: its own key, which the old version keeps as it is.
+    N = run(new_files, A, NEW_VERSION, name="Newbie", surname="Fresh")
+    p += N.problems("new character")
+    if '["Newbie Fresh-Mockrealm"]=' not in N.db.get("gear", ""):
+        p.append("gear: the new character's key not used")
+    O = run(old_files, N, OLD_VERSION, name="Newbie", surname="Fresh")
+    p += O.problems("old on the new character")
+    for k in PER_CHAR:
+        before, after = xv.Pick(N.db.get(k, "nil"), "Newbie Fresh-Mockrealm"), xv.Pick(O.db.get(k, "nil"), "Newbie Fresh-Mockrealm")
+        if k in PACKED:
+            # Parked whole by the old version: the record is there as the new version left it.
+            before = xv.Pick(xv.Unpack(k, N.db.get(k, "nil")), "Newbie Fresh-Mockrealm")
+            after = xv.Pick(xv.ParkedData(O.db["store"], k), "Newbie Fresh-Mockrealm")
+        if before != after:
+            p.append(f"{k}: the new character's record changed by the old version: " + "; ".join(xv.Diff(before, after, 3).values()))
+    result("cross_version_f_forever_names", p)
+
+    # Mixed loads with the surname: the stores as a whole version leaves them.
+    Bo2, Bn2 = run(old_files, A, OLD_VERSION, windows=False), run(new_files, A, NEW_VERSION, windows=False)
+    q = []
+    for label, files, version in mixed_sets(old_files, new_files):
+        M = run(files, A, version, windows=False)
+        for k in sorted(set(Bn2.stores) | {"chars"}):
+            if M.db.get(k) in (A.db.get(k), Bo2.db.get(k), Bn2.db.get(k)):
+                continue
+            if k == "chars" and chars_ok(xv.Diff(Bo2.db[k], M.db[k], 20).values()):
+                continue
+            q.append(f"{label}: {k} changed: " + "; ".join(xv.Diff(Bo2.db[k], M.db[k], 4).values()))
+        N2 = run(new_files, M, NEW_VERSION, windows=False)
+        q += [f"{label}, then new: {x}" for x in N2.problems("then new")]
+        for k in PER_CHAR:
+            if '["Tester Stone-Mockrealm"]=' in N2.db.get(k, ""):
+                q.append(f"{label}, then new: {k}: a second record for the same character")
+    result("cross_version_f_forever_names_mixed", q)
 
 
 def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
@@ -357,17 +857,22 @@ def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
 
     # (c) The old version on what the new one saved, against old after old:
     # the same, and the new keys still there for the way back.
+    # The packed stores are newer than the old version reads: it parks them
+    # whole and gathers into fresh ones (compared in (d)).
     C, D = old(Bn), old(Bo)
     p = C.problems("old after new")
-    p += diff(xv, D.db, C.db, skip=set(NEW_KEYS) | SKIP_TOP)
+    p += diff(xv, norm(xv, D.db, True), norm(xv, C.db, True), skip=set(NEW_KEYS) | SKIP_TOP | set(PACKED))
+    p += parked_whole(xv, C.db, Bn.db)
     p += [f"{k}: not kept by the old version" for k in NEW_KEYS if C.db.get(k) != Bn.db.get(k)]
     p += archive_diff(xv, D.archive, C.archive)
     result("cross_version_c_old_reads_new_" + client, p)
 
     # (d) Forward again: the same as without the trip back (the new keys as
-    # the first new session left them).
+    # the first new session left them), plus what the old version gathered
+    # while the packed stores were parked (merged back).
     E, F = new(C), new(D)
-    p = E.problems("new again") + diff(xv, F.db, E.db, skip=set(NEW_KEYS) | SKIP_TOP)
+    p = E.problems("new again") + diff(xv, F.db, merged_free(xv, norm(xv, E.db), C.db), skip=set(NEW_KEYS) | SKIP_TOP)
+    p += still_parked(xv, E.db)
     p += archive_diff(xv, F.archive, E.archive) + new_keys(E, "after the trip back")
     result("cross_version_d_forward_again_" + client, p)
     return A
@@ -378,10 +883,13 @@ def mixed_sets(old_files, new_files):
     version) is copied after the Lua files; the half-copied sets are also tried
     with the new TOC."""
     old_path = dict(old_files)
-    changed = [n for n, p in new_files if pathlib.Path(p).read_bytes() != pathlib.Path(old_path[n]).read_bytes()]
+    # A file the old TOC did not list is not loaded before a game restart: a /reload during the
+    # copy runs without it (and the old files must not need it).
+    changed = [n for n, p in new_files
+               if n in old_path and pathlib.Path(p).read_bytes() != pathlib.Path(old_path[n]).read_bytes()]
 
     def with_new(names):
-        return [(n, p if n in names else old_path[n]) for n, p in new_files]
+        return [(n, p if n in names else old_path[n]) for n, p in new_files if n in old_path]
 
     out = []
     for n in changed:
@@ -416,11 +924,12 @@ def mixed(xv, A, old_files, new_files):
         # The next /reload loads every new file: where a whole new load ends.
         N = run(new_files, M, NEW_VERSION)
         p = N.problems("then new")
+        n_db, g_db, bn_db = norm(xv, addon_free(N.db)), norm(xv, addon_free(G.db)), norm(xv, addon_free(Bn.db))
         for k in sorted(set(N.db) | set(G.db)):
             if k in NEW_KEYS or k in SKIP_TOP:
                 continue
-            a, b = addon_free(N.db).get(k), addon_free(G.db).get(k)
-            if a == b or a == Bn.db.get(k):
+            a, b = n_db.get(k), g_db.get(k)
+            if a == b or a == bn_db.get(k):
                 continue
             paths = list(xv.Diff(b, a, 4).values()) if a and b else ["gone" if a is None else "added"]
             # Only with the new TOC beside an old file that fails to load (the

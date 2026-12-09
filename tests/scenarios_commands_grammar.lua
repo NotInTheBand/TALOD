@@ -154,7 +154,7 @@ scenarios.commands_grammar_first_words = function()
     local ns = boot(11509)
     local Cmd = ns.Cmd
     local map = loadMap()
-    check(#Cmd.FIRST_WORDS == #map.first_words, "17 first words")
+    check(#Cmd.FIRST_WORDS == #map.first_words, "18 first words")
     for i, w in ipairs(map.first_words) do
         check(Cmd.FIRST_WORDS[i] == w, "first word " .. w)
         check(Cmd.FIRST[w], "grammar for " .. w)

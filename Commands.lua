@@ -41,6 +41,7 @@ Cmd.PAGES = {
     { key = "groups", label = "Groups", section = "groups" },
     { key = "gear", label = "Gear", section = "gear" },
     { key = "prof", label = "Professions", section = "professions" },
+    { key = "loot", label = "Loot", section = "loot" },
     { key = "gold", label = "Gold", section = "gold" },
     { key = "ah", label = "Auction House", section = "ah" },
     { key = "recruit", label = "Recruit", section = "guild" },
@@ -57,7 +58,7 @@ Cmd.SECTIONS = {
     { key = "general", label = "General" }, { key = "enemies", label = "Enemies" },
     { key = "alerts", label = "Alerts and safety" }, { key = "fishing", label = "Fishing" },
     { key = "groups", label = "Groups" }, { key = "gear", label = "Gear" },
-    { key = "professions", label = "Professions" }, { key = "gold", label = "Gold" },
+    { key = "professions", label = "Professions" }, { key = "loot", label = "Loot" }, { key = "gold", label = "Gold" },
     { key = "ah", label = "Auction House" }, { key = "guild", label = "Guild" },
     { key = "audit", label = "Audit" }, { key = "data", label = "Data" },
     { key = "advanced", label = "Advanced" },
@@ -83,7 +84,7 @@ Cmd.LIST = {
     { id = "unlist", page = "enemies", words = { "unlist" }, long = "enemies unlist", help = { { "<name>", "take a player off your lists" } } },
     { id = "note", page = "enemies", words = { "note" }, long = "enemies note", help = { { "<name> <text>", "note on a player (no text clears it)" } } },
     { id = "who", page = "enemies", words = { "who" }, long = "enemies who", help = { { "<name>", "what your journal knows about a player" } } },
-    { id = "panel", page = "enemies", words = { "panel" }, path = "enemies panel", help = { { "on|off|lock|unlock|reset", "enemies-nearby panel" } } },
+    { id = "panel", page = "enemies", words = { "panel" }, path = "enemies panel", help = { { "on|off|lock|unlock|reset", "the Overview" }, { "<tab>", "the Overview on that tab: enemies, combat, group, friendly, all, or a tab you named" } } },
     { id = "clear", page = "enemies", words = { "clear" }, path = "enemies clear", help = { { "", "empty the nearby list" } } },
     { id = "alerts", page = "enemies", words = { "alerts", "alert" }, path = "enemies alerts", help = { { "on|off|test", "enemy spotted alerts" } } },
     { id = "badges", page = "enemies", words = { "badges" }, path = "enemies badges", help = { { "on|off", "nameplate badges" } } },
@@ -114,7 +115,10 @@ Cmd.LIST = {
 
     -- Groups.lua
     { id = "groups", page = "groups", words = { "groups", "party", "raid" }, help = {
-        { "[now|history [parties|raids]]", "your parties and raids: who, where, how long, chat, loot", old = "[now|parties|raids]" } } },
+        { "[now|history [parties|raids]]", "your parties and raids: who, where, how long, chat, loot", old = "[now|parties|raids]" },
+        { "announce [on|off]", "tell your group when you are out of mana or eating / drinking (no word: its settings)" },
+        { "announce oom on|off|<percent>", "the out-of-mana line, or its threshold (5-30)" },
+        { "announce drink|eat on|off", "the drinking / eating line" } } },
 
     -- Character (Gear.lua, Enhance.lua, Skills.lua, Professions.lua)
     { id = "gear", page = "gear", words = { "gear" }, help = {
@@ -129,12 +133,26 @@ Cmd.LIST = {
     { id = "skills", page = "prof", words = { "skills" }, path = "prof skills", help = { { "", "the character window on the skills tab" } } },
     { id = "crafts", page = "prof", words = { "crafts", "crafting" }, path = "prof log", help = { { "", "your crafting log" } } },
 
+    -- Loot (Loot.lua; the page itself is LootUI.lua)
+    { id = "loot", page = "loot", words = { "loot", "drops" }, help = {
+        { "", "the Loot page: where your next gear drops, the dungeon journal, your wishlist" },
+        { "foryou|journal|world|wishlist", "that tab (also for, dungeons, raids, rares, wish)" },
+        { "<instance>", "the Journal on that instance (e.g. dm, sfk, smgy)" },
+        { "find <text>", "search items, bosses, quests and places" },
+        { "item <link|name>", "where an item comes from" },
+        { "wish add|remove <item>", "add an item to your wishlist, or take it off" },
+    } },
+
     -- Money and the Auction House (Economy.lua, Prices.lua, AuctionDesk.lua, AHHelper.lua)
     { id = "economy", page = "gold", words = { "economy", "gold" }, path = "gold", help = { { "", "the gold window: money, auctions, trades (all characters)" } } },
     { id = "ah", page = "ah", words = { "ah", "desk" }, help = {
         { "[item]", "the Auction desk: your listings, deals, margins, buyout and control costs" },
         { "scan", "the scan panel (full scan, search list); opens by itself at the AH" },
         { "log", "every full scan: done (with counts) or why it failed" },
+        { "junk", "Sell junk: whether it may sell now and what it sold this session (the list: Auction House > Sell junk)" },
+        { "junk lists", "Sell junk's Always sell and Never sell lists" },
+        { "junk always|never add|remove <item>", "put an item on a list or take it off (a link, an ID or the whole name)" },
+        { "junk conjured <item>", "sell a conjured item that is on Always sell, until you log out or reload (a link, an ID or the whole name)" },
     } },
     { id = "price", page = "ah", words = { "price", "prices", "market" }, path = "ah prices", help = {
         { "[item]", "the Market window (prices you have seen, selling, crafting profit, deals)" } } },
@@ -227,6 +245,13 @@ Cmd.FIRST = {
     prof = { page = "prof", subs = {
         plan = Tab("plan", "plan"), skills = Tab("skills", "skills"), log = Tab("log", "crafts"),
         crafts = "crafts", profit = Tab("profit", "plan", "profit") } },
+    loot = { page = "loot", subs = {
+        foryou = Tab("foryou", "loot", "foryou"), ["for"] = Tab("foryou", "loot", "foryou"),
+        journal = Tab("journal", "loot", "journal"), dungeons = { id = "loot", rest = "dungeons" },
+        raids = { id = "loot", rest = "raids" }, world = Tab("world", "loot", "world"), rares = Tab("world", "loot", "world"),
+        wishlist = Tab("wishlist", "loot", "wishlist"), wish = { id = "loot", rest = "wish" },
+        find = { id = "loot", rest = "find" }, item = { id = "loot", rest = "item" } },
+        other = function(rest) return "loot", rest end },
     gold = { page = "gold", subs = {
         overview = Tab("overview", "economy", "overview"), transactions = Tab("transactions", "economy", "transactions"),
         trades = Tab("trades", "economy", "trades") } },
@@ -262,9 +287,12 @@ Cmd.FIRST = {
 }
 
 -- The documented first words and short forms, in help order.
-Cmd.FIRST_WORDS = { "home", "find", "help", "enemies", "fish", "groups", "gear", "prof", "gold", "ah", "recruit", "guild",
+Cmd.FIRST_WORDS = { "home", "find", "help", "enemies", "fish", "groups", "gear", "prof", "loot", "gold", "ah", "recruit", "guild",
     "audit", "settings", "data", "debug", "about" }
 Cmd.SHORT_FORMS = { "kos", "avoid", "unlist", "note", "who" }
+
+-- The page's other word reads the same.
+Cmd.FIRST.drops = Cmd.FIRST.loot
 
 local byId, byWord, bareId = {}, {}, nil
 for _, c in ipairs(Cmd.LIST) do

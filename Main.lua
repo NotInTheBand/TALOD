@@ -34,6 +34,7 @@ end
 local function Tick()
     if not initialized then return end
     ns.BeginTickReads()
+    ns.SyncRangeRefusal()
     if db().enabled then ns.SafeCall(ns.Spotter.Tick) end
     local Clock, Time = ns.Data.Clock, ns.Data.Time
     for _, module in ipairs(ns.modules) do
@@ -65,11 +66,13 @@ function Main.SetMaxNameplateDistance()
 end
 
 -- Saved data that has a default but is the player's history, not a setting.
--- Everything without a default (error log, AH scan log, the fishing sound /
--- auto loot values to put back, ...) is runtime data and is kept as well, so
--- a new data store can never be wiped by a settings reset.
+-- Every store in Store.DEFS is kept as well (a store with a module default,
+-- like the tracked craft, the swap weapon or the sharing consent, is data,
+-- not a setting), and so is everything without a default (error log, the
+-- fishing sound / auto loot values to put back, ...): a new data store can
+-- never be wiped by a settings reset.
 Main.DATA_KEYS = { "players", "journal", "census", "gear", "skills", "economy", "fishing", "guild", "prices", "ahFullScan", "ladders", "ahOwned", "ahBids",
-    "profPlanTargets", "profPlanFrom", "profPlanExcluded", "versionNews", "versionAskedAt" }
+    "profPlanTargets", "profPlanFrom", "profPlanExcluded", "versionNews", "versionAskedAt", "versionChannels" }
 -- Positions saved without a default: a reset moves those frames back too.
 Main.POSITION_KEYS = { fishHudPos = true, fishHudDock = true, guildNoticePos = true, guildMiniPos = true, navPos = true, navSize = true }
 
@@ -111,7 +114,8 @@ function Main.ResetSettings()
     local old, kept = db(), {}
     for _, key in ipairs(Main.DATA_KEYS) do kept[key] = old[key] end
     for key, value in pairs(old) do
-        if ns.defaults[key] == nil and not Main.POSITION_KEYS[key] then kept[key] = value end
+        local store = ns.Store and ns.Store.Def and ns.Store.Def(key)
+        if store or (ns.defaults[key] == nil and not Main.POSITION_KEYS[key]) then kept[key] = value end
     end
     local fresh = ns.SetDB({})
     for key, value in pairs(kept) do fresh[key] = value end
@@ -124,7 +128,7 @@ function Main.ResetSettings()
     if ns.GuildUI and ns.GuildUI.ResetMini then ns.GuildUI.ResetMini() end
     -- The look and text size are read once into Style: apply the reset ones.
     if ns.Style and ns.Style.ApplySettings then ns.Style.ApplySettings() end
-    ns.Print("settings reset (journal, lists, census, gear, skills, economy, prices, fishing and guild kept).")
+    ns.Print("settings reset (journal, lists, census, gear, skills, economy, prices, fishing, guild, tracked craft and sharing choices kept).")
     ns.Refresh()
 end
 
@@ -315,8 +319,24 @@ function Main.Run(command, rest, nav)
             ns.Refresh()
         elseif value == "reset" then
             ns.Panel.ResetPosition()
+        elseif value ~= "on" and value ~= "off" and ns.Overview and ns.Overview.Find(value) then
+            -- A tab: shows the Overview on it.
+            local tab = ns.Overview.Find(value)
+            if ns.Overview.Def(tab.id) and db().overviewTabs and type(db().overviewTabs.hidden) == "table"
+                and db().overviewTabs.hidden[tab.id] then
+                ns.Overview.Hide(tab, false)
+            end
+            ns.Overview.Select(tab.id)
+            if not db().panelShown then
+                if ns.Nav and ns.Nav.SetPiece and ns.Nav.SetPiece("panel", true) == "wait" then
+                    ns.Print("Overview: shows when combat ends.")
+                elseif not (ns.Nav and ns.Nav.SetPiece) then
+                    db().panelShown = true
+                end
+            end
+            ns.Refresh()
         else
-            Toggle("panelShown", value, ns.Cmd.Text("panel") .. " on|off|lock|unlock|reset")
+            Toggle("panelShown", value, ns.Cmd.Text("panel") .. " on|off|lock|unlock|reset|<tab>")
         end
 
     elseif command == "alerts" then
@@ -405,7 +425,7 @@ end
 local function MaybePrintHints()
     if not db().welcomeShown then
         db().welcomeShown = true
-        ns.Print("v" .. ns.VERSION .. " — enemy players near you show in the |cffffffffEnemies nearby|r panel and raise an alert. "
+        ns.Print("v" .. ns.VERSION .. " — enemy players near you show in the |cffffffffOverview|r and raise an alert. "
             .. "Type |cffffffff" .. ns.Cmd.PREFIX .. "|r for settings, |cffffffff" .. ns.Cmd.Text("help") .. "|r for commands.")
     end
     if not db().distanceHintShown then

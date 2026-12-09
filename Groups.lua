@@ -216,12 +216,25 @@ end
 
 local function Num(v) return type(v) == "number" and v == v end
 
+-- The member this unit slot held at its last readable read, still here.
+local function SlotKey(s, unit)
+    for key, l in pairs(live) do
+        if l.unit == unit and s.m[key] and s.m[key].here then return key end
+    end
+    return nil
+end
+
 local function ReadMember(s, unit, raidIndex, now, clock)
-    local exists = S.Call(UnitExists, unit)
+    local exists, existsHidden = S.Call(UnitExists, unit)
+    -- A slot the game hides this pass (or a member still loading, named
+    -- "Unknown") has not left: it stays its last member, nothing else is read.
+    if existsHidden then return SlotKey(s, unit) end
     if not exists then return nil end
     if S.Call(UnitIsUnit, unit, "player") then return nil end
     local key = UnitKey(unit)
     if not key then
+        local last = SlotKey(s, unit)
+        if last then return last end
         s.hidden = (s.hidden or 0) + 1
         return nil
     end
@@ -645,10 +658,378 @@ ns.Cleanup.Add({ id = "groups", label = "Party and raid history", source = "grou
     run = function(cutoff, apply) return Groups.DropOld(cutoff, apply) end })
 
 ---------------------------------------------------------------------------
+-- Mana calls: one group-chat line when you run out of mana and when you sit
+-- down to eat or drink, so the group knows to wait (the master switch
+-- groupsAnnounce is off until the player turns it on; each kind has its own).
+-- Only your own mana and buffs are read; a hidden value says nothing, never
+-- "out of mana".
+--   Out of mana: one line per drop below the threshold, armed again once mana
+--   is back REARM points above it. Already low at login or /reload: no line.
+--   Out of mana where the game hides your current mana (WoW Forever: the
+--   maximum and whether a spell can be paid for stay readable): one line when
+--   your cheapest own mana spell can no longer be paid for (the
+--   second return of C_Spell.IsSpellUsable; IsUsableSpell on older clients),
+--   armed again once it has been castable for SPELL_REARM seconds. The line
+--   has no percent and the threshold does not apply. The cheapest spell is
+--   picked from your known spells by mana cost, again after SPELLS_CHANGED. A
+--   cost or a "not enough mana" the game hides, or no mana spell known: nothing.
+--   Eating / drinking: one line per rest. Back-to-back waters (a new drink
+--   within REST_GAP of the last one ending) are the same rest.
+-- No line that cannot be read goes out (a hidden value never reaches chat).
+-- Sent through ns.Outbox.Group. A line the game refuses is not retried for
+-- FAIL_WAIT; after FAIL_MAX refusals that kind is paused until /reload, with
+-- one chat notice, so a client that never takes them is not asked again and
+-- again.
+---------------------------------------------------------------------------
+local REARM = 20               -- percentage points above the threshold before the next OOM line
+local CALL_GAP = 15            -- seconds between two lines of the same kind
+local REST_GAP = 20            -- a new drink / meal this soon after the last one ended is the same rest
+local FAIL_WAIT, FAIL_MAX = 60, 3
+local MANA = (Enum and Enum.PowerType and Enum.PowerType.Mana) or 0
+local FOOD_SPELL, DRINK_SPELL = 433, 430   -- the "Food" and "Drink" buffs, read for their names in your language
+local SPELL_REARM = 5          -- seconds castable again before the next hidden-mana OOM line
+local USABLE_GAP = 0.25        -- the spell's "not enough mana" is read at most this often
+local PICK_GAP = 1             -- the spellbook is read again at most this often after SPELLS_CHANGED
+local OOM_HIDDEN_TEXT = "{rt8} OOM {rt8} I'm OUT OF MANA - give me a moment to drink before the next pull!"
+local calls = { armed = true, primed = false, at = {}, eating = false, drinking = false,
+    fails = {}, failAt = {}, paused = {}, spellArmed = true, spellPrimed = false }
+Groups.calls = calls
+
+local function SpellName(id, fallback)
+    local name
+    if C_Spell and C_Spell.GetSpellName then name = S.Call(C_Spell.GetSpellName, id) end
+    if type(name) ~= "string" and GetSpellInfo then name = S.CallMulti(1, GetSpellInfo, id) end
+    return type(name) == "string" and name ~= "" and name or fallback
+end
+
+-- The channel a line goes to, or nil when it should not go.
+function Groups.CallChannel()
+    local d = db()
+    if not d then return nil end
+    local inGroup = IsInGroup and S.Call(IsInGroup)
+    if inGroup ~= true then return nil end
+    if d.groupsAnnounceInstance then
+        if not IsInInstance then return nil end
+        local inInstance, kind = S.CallMulti(2, IsInInstance)
+        if inInstance ~= true or (kind ~= "party" and kind ~= "raid") then return nil end
+    end
+    -- A raid (battleground or instance raid included) speaks only with raid chat on.
+    local raid = IsInRaid and S.Call(IsInRaid)
+    if raid == true and not d.groupsAnnounceRaid then return nil end
+    local home = S.Call(IsInGroup, LE_PARTY_CATEGORY_HOME or 1)
+    local inst = LE_PARTY_CATEGORY_INSTANCE and S.Call(IsInGroup, LE_PARTY_CATEGORY_INSTANCE)
+    if home ~= true and inst == true then return "INSTANCE_CHAT" end
+    if raid == true then return "RAID" end
+    return "PARTY"
+end
+
+local KIND_LABEL = { oom = "out of mana", food = "eating / drinking" }
+
+local function Say(kind, text)
+    -- A hidden value never goes to chat, whatever built the line.
+    if type(text) ~= "string" or not S.IsReadable(text) then return false end
+    local now = GetTime()
+    if calls.paused[kind] then return false end
+    if calls.at[kind] and now - calls.at[kind] < CALL_GAP then return false end
+    if calls.failAt[kind] and now - calls.failAt[kind] < FAIL_WAIT then return false end
+    local channel = Groups.CallChannel()
+    if not channel then return false end
+    -- The client's own chat lockdown (newer engine): wait, it is not a refusal.
+    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and S.Call(C_ChatInfo.InChatMessagingLockdown) == true then
+        return false
+    end
+    local ok, why = ns.Outbox.Group(text, channel)
+    if ok then
+        calls.at[kind], calls.fails[kind], calls.failAt[kind] = now, 0, nil
+    elseif why == "failed" then
+        calls.fails[kind] = (calls.fails[kind] or 0) + 1
+        calls.failAt[kind] = now
+        if calls.fails[kind] >= FAIL_MAX then
+            calls.paused[kind] = true
+            ns.Print("the game did not take the " .. KIND_LABEL[kind] .. " line in group chat; that announcement is "
+                .. "paused until /reload.")
+        end
+    end
+    return ok
+end
+Groups.SayLine = Say     -- for the scenarios: the guard every line passes
+
+-- Your mana as a whole percentage; or nil, true when the game hides it (a mana
+-- bar is there, its value is not given); or nil (no mana bar, dead, not known).
+local function ReadMana()
+    local max = S.Call(UnitPowerMax, "player", MANA)
+    if type(max) ~= "number" or max <= 0 then return nil end
+    local cur, secret = S.Call(UnitPower, "player", MANA)
+    local dead = S.Call(UnitIsDeadOrGhost, "player")
+    if dead ~= false then return nil end
+    if type(cur) ~= "number" then return nil, secret == true end
+    return math.floor(cur / max * 100 + 0.5)
+end
+
+-- Your mana as a whole percentage, or nil (no mana bar, dead, hidden).
+function Groups.ManaPct() return (ReadMana()) end
+
+local function ReadNum(v)
+    v = S.Value(v)
+    return type(v) == "number" and v or nil
+end
+
+-- One spell's mana cost: a number, false (no mana cost), or nil (hidden or
+-- not readable).
+local function ManaCost(id)
+    local fn = (C_Spell and C_Spell.GetSpellPowerCost) or GetSpellPowerCost
+    if type(fn) ~= "function" then return nil end
+    local costs, secret = S.Call(fn, id)
+    if secret then return nil end
+    if type(costs) ~= "table" then return false end
+    for _, c in ipairs(costs) do
+        if not S.IsReadable(c) or type(c) ~= "table" then return nil end
+        local kind, cost = c.type, c.cost
+        if S.IsSecret(kind) or S.IsSecret(cost) then return nil end
+        if kind == MANA then
+            if type(cost) == "number" and cost > 0 then return cost end
+            return false
+        end
+    end
+    return false
+end
+
+-- Which known spells may be the cheapest: any active spell with a mana cost.
+-- (A narrower pick goes here, and only with calls proven in the real client.)
+local function Counts(id, index, bank)
+    return true
+end
+
+-- Every spell you know (the spellbook's own lines and slots), visit(id, index,
+-- bank). Only with the client's own names for the spellbook (its bank and item
+-- type constants, or the older BOOKTYPE_SPELL): false when they are missing,
+-- and then which spells you know is not known.
+local function EachKnownSpell(visit)
+    local book = C_SpellBook
+    local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player
+    local SPELL = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell
+    if book and book.GetNumSpellBookSkillLines and book.GetSpellBookSkillLineInfo and book.GetSpellBookItemInfo
+        and bank ~= nil and SPELL ~= nil then
+        for line = 1, ReadNum(S.Call(book.GetNumSpellBookSkillLines)) or 0 do
+            local info = S.Call(book.GetSpellBookSkillLineInfo, line)
+            local offset = type(info) == "table" and ReadNum(info.itemIndexOffset) or 0
+            local count = type(info) == "table" and ReadNum(info.numSpellBookItems) or 0
+            for index = offset + 1, offset + count do
+                local item = S.Call(book.GetSpellBookItemInfo, index, bank)
+                if type(item) == "table" and S.Value(item.itemType) == SPELL and S.Value(item.isPassive) ~= true
+                    and S.Value(item.isOffSpec) ~= true then
+                    local id = ReadNum(item.spellID)
+                    if id then visit(id) end
+                end
+            end
+        end
+        return true
+    end
+    bank = BOOKTYPE_SPELL
+    if type(GetNumSpellTabs) ~= "function" or type(GetSpellTabInfo) ~= "function"
+        or type(GetSpellBookItemInfo) ~= "function" or bank == nil then return false end
+    for tab = 1, ReadNum(S.Call(GetNumSpellTabs)) or 0 do
+        local _, _, offset, count = S.CallMulti(4, GetSpellTabInfo, tab)
+        offset, count = ReadNum(offset) or 0, ReadNum(count) or 0
+        for index = offset + 1, offset + count do
+            local kind, id = S.CallMulti(2, GetSpellBookItemInfo, index, bank)
+            if kind == "SPELL" and ReadNum(id) then visit(id, index, bank) end
+        end
+    end
+    return true
+end
+
+-- The cheapest known spell paid in mana: its id, or false (none known, or a
+-- cost or the spellbook not readable: then which is cheapest is not known;
+-- cheap.why says which: "none" or "hidden").
+local pick = { best = nil, cost = nil, hidden = false }
+local function Visit(id, index, bank)
+    if pick.hidden then return end
+    local cost = ManaCost(id)
+    if cost == nil then pick.hidden = true return end
+    if cost and (not pick.cost or cost < pick.cost) and Counts(id, index, bank) then
+        pick.best, pick.cost = id, cost
+    end
+end
+
+local cheap = { dirty = true, at = nil, id = nil, why = nil }
+function Groups.OomSpell()
+    local now = GetTime()
+    if cheap.dirty and not (cheap.at and now - cheap.at < PICK_GAP) then
+        cheap.dirty, cheap.at = false, now
+        pick.best, pick.cost, pick.hidden = nil, nil, false
+        if not EachKnownSpell(Visit) then pick.hidden = true end
+        cheap.id = (not pick.hidden and pick.best) or false
+        cheap.why = (pick.hidden and "hidden") or (not pick.best and "none") or nil
+    end
+    return cheap.id
+end
+
+-- SPELLS_CHANGED: pick the cheapest spell again when next needed.
+function Groups.SpellsChanged() cheap.dirty = true end
+
+-- Whether a spell cannot be paid for: true, false, or nil (not known).
+local function NoMana(id)
+    local fn = (C_Spell and C_Spell.IsSpellUsable) or IsUsableSpell
+    if type(fn) ~= "function" then return nil end
+    local ok, usable, noMana = pcall(fn, id)
+    if not ok or S.IsSecret(usable) or S.IsSecret(noMana) then return nil end
+    if noMana == true or noMana == 1 then return true end
+    if noMana == false then return false end
+    if usable == true or usable == 1 then return false end
+    return nil
+end
+
+-- For Settings: "shown" (your mana can be read), "spell" (hidden; the
+-- cheapest-spell signal works), "nospell" (hidden, and no spell that costs
+-- mana is known), "hidden" (hidden, and the signal is not known either:
+-- nothing is said), or nil (no mana bar, or not known now).
+function Groups.OomState()
+    local pct, hidden = ReadMana()
+    if pct then return "shown" end
+    if not hidden then return nil end
+    if UnitPowerType and S.Call(UnitPowerType, "player") ~= MANA then return nil end
+    local id = Groups.OomSpell()
+    if id and NoMana(id) ~= nil then return "spell" end
+    if not id and cheap.why == "none" then return "nospell" end
+    return "hidden"
+end
+Groups.HIDDEN_WHY = "the game hides your mana here"
+Groups.NO_SPELL_WHY = "you know no spell that costs mana"
+
+-- Hidden mana: one line when your cheapest spell can no longer be paid for.
+local function CheckSpellMana()
+    -- A form's bar (rage, energy): what the spells say is not about mana.
+    if UnitPowerType and S.Call(UnitPowerType, "player") ~= MANA then return end
+    local now = GetTime()
+    if calls.usableAt and now - calls.usableAt < USABLE_GAP then calls.pending = true return end
+    local id = Groups.OomSpell()
+    if not id then return end
+    calls.usableAt, calls.pending = now, false
+    local noMana = NoMana(id)
+    if noMana == nil then return end                 -- not known: say nothing, change nothing
+    if not calls.spellPrimed then
+        -- The first reading after login / reload: already out says nothing.
+        calls.spellPrimed = true
+        if noMana then calls.spellArmed, calls.usableSince = false, nil return end
+    end
+    if not noMana then
+        if not calls.spellArmed and not calls.usableSince then calls.usableSince = now end
+        return
+    end
+    if not calls.spellArmed and calls.usableSince and now - calls.usableSince >= SPELL_REARM then
+        calls.spellArmed = true
+    end
+    calls.usableSince = nil
+    if calls.spellArmed and Say("oom", OOM_HIDDEN_TEXT) then
+        calls.spellArmed, calls.armed = false, false   -- one line per drop, whichever way mana is read
+    end
+end
+
+local function HealthPct()
+    local max, cur = S.Call(UnitHealthMax, "player"), S.Call(UnitHealth, "player")
+    if type(max) ~= "number" or max <= 0 or type(cur) ~= "number" then return nil end
+    return math.floor(cur / max * 100 + 0.5)
+end
+
+function Groups.CheckMana()
+    local d = db()
+    if not (d and d.groupsAnnounce and d.groupsAnnounceOom) then
+        -- Off: turning it on again reads like a login (already out says nothing).
+        calls.pending, calls.spellPrimed = false, false
+        return
+    end
+    local pct, hidden = ReadMana()
+    if not pct then
+        if hidden then CheckSpellMana() end
+        return
+    end
+    local limit = tonumber(d.groupsAnnounceOomPct) or 10
+    if not calls.primed then
+        -- The first reading after login / reload: already low says nothing.
+        calls.primed = true
+        if pct <= limit then calls.armed = false return end
+    end
+    if pct >= limit + REARM then calls.armed = true return end
+    if pct > limit or not calls.armed then return end
+    if Say("oom", "{rt8} OOM {rt8} I'm OUT OF MANA (" .. pct .. "%) - give me a moment to drink before the next pull!") then
+        calls.armed, calls.spellArmed, calls.usableSince = false, false, nil   -- the hidden path too
+    end
+end
+
+-- One pass over your buffs: seconds left on food and on drink (false = none,
+-- nil = not known because some buffs are hidden).
+local auraBuf = {}
+local function RestBuffs()
+    local foodName, drinkName = SpellName(FOOD_SPELL, "Food"), SpellName(DRINK_SPELL, "Drink")
+    local food, drink = false, false
+    local n, hidden = ns.ReadAuras("player", "HELPFUL", 40, auraBuf)
+    for i = 1, n do
+        local a = auraBuf[i]
+        local left = (type(a.expires) == "number" and a.expires > 0) and math.max(0, a.expires - GetTime()) or 0
+        if a.name == foodName and food == false then food = left end
+        if (a.name == drinkName or a.name == "Refreshment") and drink == false then drink = left end
+    end
+    if hidden > 0 then
+        if food == false then food = nil end
+        if drink == false then drink = nil end
+    end
+    return food, drink
+end
+
+function Groups.CheckFood()
+    local d = db()
+    if not (d and d.groupsAnnounce and (d.groupsAnnounceDrink or d.groupsAnnounceEat)) then
+        calls.eating, calls.drinking = false, false
+        return
+    end
+    -- Nobody sits down to eat in a fight; UNIT_AURA fires constantly there.
+    if InCombatLockdown and InCombatLockdown() then return end
+    local food, drink = RestBuffs()
+    if food == nil or drink == nil then return end      -- hidden: say nothing, change nothing
+    local now = GetTime()
+    local nowEat, nowDrink = food ~= false, drink ~= false
+    local resting = nowEat or nowDrink
+    local wasResting = calls.eating or calls.drinking
+    if wasResting and not resting then calls.restEnd = now end
+    local fresh = not wasResting and resting and not (calls.restEnd and now - calls.restEnd < REST_GAP)
+    local newEat = fresh and nowEat and d.groupsAnnounceEat
+    local newDrink = fresh and nowDrink and d.groupsAnnounceDrink
+    calls.eating, calls.drinking = nowEat, nowDrink
+    if not (newEat or newDrink) then return end
+    local wait = math.floor(math.max(newEat and food or 0, newDrink and drink or 0) + 0.5)
+    local mana, hp = Groups.ManaPct(), HealthPct()
+    local what, mark
+    if newEat and newDrink then
+        what, mark = "EATING + DRINKING", "{rt6}"
+    elseif newDrink then
+        what, mark = "DRINKING", "{rt6}"
+    else
+        what, mark = "EATING", "{rt4}"
+    end
+    local parts = {}
+    -- Only a percent that can be read goes in the line (none where mana is hidden).
+    if newDrink and type(mana) == "number" and S.IsReadable(mana) then parts[#parts + 1] = "mana " .. mana .. "%" end
+    if newEat and type(hp) == "number" and S.IsReadable(hp) then parts[#parts + 1] = "health " .. hp .. "%" end
+    local text = mark .. " " .. what .. " " .. mark .. " "
+        .. (#parts > 0 and (table.concat(parts, ", ") .. " - ") or "")
+        .. (wait > 0 and ("wait ~" .. wait .. "s before pulling!") or "wait for me before pulling!")
+    Say("food", text)
+end
+
+---------------------------------------------------------------------------
 -- Module
 ---------------------------------------------------------------------------
 local function OnEvent(event, ...)
-    if CHANNELS[event] then
+    if event == "UNIT_POWER_UPDATE" or event == "UNIT_POWER_FREQUENT" then
+        if (...) == "player" then Groups.CheckMana() end
+    elseif event == "SPELL_UPDATE_USABLE" then
+        Groups.CheckMana()              -- returns at once while off
+    elseif event == "SPELLS_CHANGED" then
+        Groups.SpellsChanged()
+    elseif event == "UNIT_AURA" then
+        if (...) == "player" then Groups.CheckFood() end
+    elseif CHANNELS[event] then
         local text, sender = ...
         Groups.NoteChat(event, text, sender)
     elseif event == "CHAT_MSG_LOOT" then
@@ -658,12 +1039,49 @@ local function OnEvent(event, ...)
     end
 end
 
-local events = { "CHAT_MSG_LOOT", "GROUP_ROSTER_UPDATE", "RAID_ROSTER_UPDATE", "PARTY_MEMBERS_CHANGED" }
+local events = { "CHAT_MSG_LOOT", "GROUP_ROSTER_UPDATE", "RAID_ROSTER_UPDATE", "PARTY_MEMBERS_CHANGED",
+    "UNIT_POWER_UPDATE", "UNIT_AURA", "SPELL_UPDATE_USABLE", "SPELLS_CHANGED" }
 for event in pairs(CHANNELS) do events[#events + 1] = event end
 table.sort(events)
 
+local function OnOff(v) return v and "on" or "off" end
+
+local function AnnounceStatus()
+    local d = db()
+    return "announce to group chat: " .. OnOff(d.groupsAnnounce) .. " (out of mana " .. OnOff(d.groupsAnnounceOom)
+        .. " below " .. (tonumber(d.groupsAnnounceOomPct) or 10) .. "%, drinking " .. OnOff(d.groupsAnnounceDrink)
+        .. ", eating " .. OnOff(d.groupsAnnounceEat) .. (d.groupsAnnounceInstance and ", dungeons and raids only" or "")
+        .. (d.groupsAnnounceRaid and ", raid chat in raids" or "") .. ")"
+end
+
+-- announce [on|off] | oom on|off|<percent> | drink on|off | eat on|off
+local function SlashAnnounce(rest)
+    local d = db()
+    local a, b = (rest or ""):lower():match("^(%S*)%s*(%S*)")
+    local keys = { oom = "groupsAnnounceOom", drink = "groupsAnnounceDrink", eat = "groupsAnnounceEat" }
+    if a == "on" or a == "off" then
+        d.groupsAnnounce = a == "on"
+    elseif keys[a] and (b == "on" or b == "off") then
+        d[keys[a]] = b == "on"
+        if b == "on" then d.groupsAnnounce = true end
+    elseif a == "oom" and tonumber(b) then
+        d.groupsAnnounceOomPct = math.max(5, math.min(30, math.floor(tonumber(b))))
+    elseif a == "" then
+        if ns.Options and ns.Options.OpenSection then ns.Options.OpenSection("groups") end
+    else
+        ns.Print("try " .. ns.Cmd.Text("groups", "announce on|off") .. ", " .. ns.Cmd.Text("groups", "announce oom 15")
+            .. " or " .. ns.Cmd.Text("groups", "announce drink off"))
+        return
+    end
+    ns.Print(AnnounceStatus())
+    if ns.GroupsUI and ns.GroupsUI.Refresh then ns.GroupsUI.Refresh() end
+end
+Groups.AnnounceStatus = AnnounceStatus
+
 local function Slash(command, rest)
     if command ~= "groups" then return false end
+    local word, more = (rest or ""):match("^(%S*)%s*(.-)$")
+    if word and word:lower() == "announce" then SlashAnnounce(more) return true end
     local arg = (rest or ""):lower():match("^(%S*)")
     local views = { now = "now", history = "history", parties = "party", party = "party", raids = "raid", raid = "raid" }
     if ns.GroupsUI then ns.GroupsUI.Show(views[arg]) end
@@ -671,13 +1089,19 @@ local function Slash(command, rest)
 end
 
 ns.RegisterModule("Groups", {
-    defaults = { groupsLog = true, groupsChat = true, groupsLoot = true, groupsLootQuality = 2 },
+    defaults = { groupsLog = true, groupsChat = true, groupsLoot = true, groupsLootQuality = 2,
+        groupsAnnounce = false, groupsAnnounceOom = true, groupsAnnounceOomPct = 10, groupsAnnounceDrink = true,
+        groupsAnnounceEat = false, groupsAnnounceRaid = false, groupsAnnounceInstance = true },
     init = function()
         ns.Data.Source("groups")
         ns.Data.Source("groups.live")
         loginAt = GetTime()
     end,
-    tick = Step,
+    tick = function()
+        -- A hidden-mana read skipped by its 0.25 s gap is done on the next tick.
+        if calls.pending then Groups.CheckMana() end
+        Step()
+    end,
     events = events,
     onEvent = OnEvent,
     slash = Slash,

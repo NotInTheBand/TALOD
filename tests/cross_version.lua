@@ -56,6 +56,12 @@ function XV.Parse(text)
 end
 
 -- Where two saved values differ: up to `max` paths ("a.b[3]: x -> y").
+-- One entry of a saved table, as text ("nil" when missing).
+function XV.Pick(text, key)
+    local t = XV.Parse(text)
+    return XV.Serialize(type(t) == "table" and t[key] or nil)
+end
+
 function XV.Diff(textA, textB, max)
     local out = {}
     local function Show(v)
@@ -113,6 +119,162 @@ function XV.SerializeTop(t)
 end
 
 ---------------------------------------------------------------------------
+-- Packed records (economy log, gear lists; store v3 since 0.33.0), read
+-- here on their own, not with the addon's code: the comparisons see the
+-- records whatever their packing. A record: fields joined by "|" (the fixed
+-- ones, then a tree of the rest); a field: "" nil, T / F, n<number>,
+-- s<text with %XX>, d<i> (the owner's `links`), "#...~" a table (values,
+-- then key:value, joined by ","), "@a;b;..." a map in a fixed key order.
+---------------------------------------------------------------------------
+local STAT_KEYS = { "str", "agi", "sta", "int", "spi", "hp", "mana", "armor", "def", "dodge", "parry", "block", "ap", "rap",
+    "crit", "rcrit", "hit", "dmgMin", "dmgMax", "speed", "dps", "spell", "heal", "scrit", "shit", "regen", "resFire",
+    "resNature", "resFrost", "resShadow", "resArcane" }
+local SLOT_IDS = {}
+for i = 1, 19 do SLOT_IDS[i] = i end
+local PACKED = {
+    economy = { { live = "log", pack = "packed", fields = { "t", "kind", "amount", "zone", "level", "detail", "t2", "count",
+        "value", "sub", "listing", "refund", "gained", "lost", "gave", "got", "gaveMoney", "gotMoney" } } },
+    gear = {
+        { live = "snapshots", pack = "snapPack", fields = { "t", "level", "zone", "reason", "name", "items", "stats", "buffs",
+            "buffList", "talents", "passives", "form", "weapon", "partial", "repaired" }, maps = { items = SLOT_IDS, stats = STAT_KEYS } },
+        { live = "ledger", pack = "ledgerPack", fields = { "t", "kind", "level", "zone", "snapTime", "changes", "delta", "itemDelta",
+            "hidden", "repaired", "buffsChanged", "levelChanged", "talentsChanged", "formChanged", "weaponChanged", "offline",
+            "talentsBefore", "talentsAfter", "talentsGained", "talentsLost", "passivesGained", "passivesLost" } },
+        { live = "acquired", pack = "acquiredPack", fields = { "t", "link", "kind", "zone", "level", "detail", "cost" } },
+    },
+}
+
+local function Unesc(s) return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
+local function Tok(t, links)
+    if t == "" then return nil end
+    local tag, rest = t:sub(1, 1), t:sub(2)
+    if tag == "s" then return Unesc(rest) end
+    if tag == "n" then return assert(tonumber(rest), "number " .. t) end
+    if tag == "T" then return true end
+    if tag == "F" then return false end
+    if tag == "d" then return assert(links[tonumber(rest)], "link " .. t) end
+    error("token " .. t)
+end
+local function Value(s, i, links)
+    if s:sub(i, i) == "#" then
+        local t, n = {}, 0
+        i = i + 1
+        if s:sub(i, i) == "~" then return t, i + 1 end
+        while true do
+            local v
+            v, i = Value(s, i, links)
+            if s:sub(i, i) == ":" then
+                local k = v
+                v, i = Value(s, i + 1, links)
+                t[k] = v
+            else
+                n = n + 1
+                t[n] = v
+            end
+            local c = s:sub(i, i)
+            i = i + 1
+            if c == "~" then return t, i end
+            assert(c == ",", "table")
+        end
+    end
+    local j = s:find("[~,:;]", i) or (#s + 1)
+    return Tok(s:sub(i, j - 1), links), j
+end
+local function Record(s, kind, links)
+    local f = {}
+    for part in (s .. "|"):gmatch("([^|]*)|") do f[#f + 1] = part end
+    local rec = {}
+    for i, k in ipairs(kind.fields) do
+        local x = f[i]
+        if x:sub(1, 1) == "@" then
+            local m, n = {}, 0
+            for t in (x:sub(2) .. ";"):gmatch("([^;]*);") do n = n + 1 m[kind.maps[k][n]] = Tok(t, links) end
+            rec[k] = m
+        elseif x:sub(1, 1) == "#" then rec[k] = (Value(x, 1, links))
+        else rec[k] = Tok(x, links) end
+    end
+    if f[#f] ~= "" then for k, v in pairs((Value(f[#f], 1, links))) do rec[k] = v end end
+    return rec
+end
+
+-- One store's saved text with its packed records as tables (live lists
+-- after the packed ones), as 0.32.0 kept them.
+function XV.Unpack(key, text)
+    local d = XV.Parse(text)
+    if type(d) ~= "table" or not PACKED[key] then return text end
+    for _, c in pairs(d) do
+        if type(c) == "table" then
+            for _, kind in ipairs(PACKED[key]) do
+                local all = {}
+                for _, s in ipairs(type(c[kind.pack]) == "table" and c[kind.pack] or {}) do
+                    all[#all + 1] = type(s) == "string" and Record(s, kind, c.links or {}) or s
+                end
+                if #all > 0 or c[kind.pack] then
+                    for _, r in ipairs(type(c[kind.live]) == "table" and c[kind.live] or {}) do all[#all + 1] = r end
+                    c[kind.live] = all
+                end
+                c[kind.pack] = nil
+            end
+            c.links = nil
+        end
+    end
+    return XV.Serialize(d)
+end
+
+-- The store's meta without what the update to v3 itself adds: the versions
+-- of economy / gear back to 2, their legacy notes and (keys) parked copies.
+function XV.NormStore(text, dropParked)
+    local m = XV.Parse(text)
+    if type(m) ~= "table" then return text end
+    for _, key in ipairs({ "economy", "gear" }) do
+        if type(m.v) == "table" and m.v[key] == 3 then m.v[key] = 2 end
+        if dropParked and type(m.parked) == "table" then
+            for slot in pairs(m.parked) do
+                if slot == key or tostring(slot):find("^" .. key .. "#") then m.parked[slot] = nil end
+            end
+        end
+    end
+    if type(m.legacy) == "table" then
+        local keep = {}
+        for _, e in ipairs(m.legacy) do
+            if not (type(e) == "table" and (e.key == "economy" or e.key == "gear")) then keep[#keep + 1] = e end
+        end
+        m.legacy = keep
+    end
+    return XV.Serialize(m)
+end
+
+-- A parked store's data (store.parked[key].data), unpacked.
+function XV.ParkedData(storeText, key)
+    local m = XV.Parse(storeText)
+    local p = type(m) == "table" and type(m.parked) == "table" and m.parked[key]
+    if type(p) ~= "table" then return "nil" end
+    return XV.Unpack(key, XV.Serialize(p.data))
+end
+
+-- `text` (an unpacked store) without the records of `fresh` (what an older
+-- version gathered into a fresh store while it was parked, then merged back).
+function XV.WithoutMerged(key, text, freshText)
+    local d, fresh = XV.Parse(text), XV.Parse(freshText)
+    if type(d) ~= "table" or type(fresh) ~= "table" or not PACKED[key] then return text end
+    for name, f in pairs(fresh) do
+        local c = d[name]
+        if type(c) == "table" and type(f) == "table" then
+            for _, kind in ipairs(PACKED[key]) do
+                local drop = {}
+                for _, r in ipairs(type(f[kind.live]) == "table" and f[kind.live] or {}) do drop[XV.Serialize(r)] = true end
+                if next(drop) and type(c[kind.live]) == "table" then
+                    local keep = {}
+                    for _, r in ipairs(c[kind.live]) do if not drop[XV.Serialize(r)] then keep[#keep + 1] = r end end
+                    c[kind.live] = keep
+                end
+            end
+        end
+    end
+    return XV.Serialize(d)
+end
+
+---------------------------------------------------------------------------
 -- Loading the files as the game does: a file that errors is reported and
 -- the next one still loads; an event handler that errors does not stop the
 -- other frames.
@@ -153,7 +315,7 @@ XV.Try = Try
 
 ---------------------------------------------------------------------------
 -- One session: o = { files, db (text), archive (text), version, iface,
--- windows = true (open every page) }.
+-- windows = true (open every page), settle = true (until the background work is done) }.
 ---------------------------------------------------------------------------
 function XV.Session(o)
     MOCK.iface = o.iface or 11509
@@ -171,7 +333,9 @@ function XV.Session(o)
         before[tostring(e.message)] = e.count or 1
     end
     _G[ADDON_NAME .. "ArchiveDB"] = XV.Parse(o.archive)
-    MOCK.units.player = { exists = true, guid = "Player-1-0001", name = "Tester", level = 20, faction = "Alliance" }
+    -- o.surname: a Forever character's surname (the game gives it as UnitName's second value).
+    MOCK.units.player = { exists = true, guid = "Player-1-0001", name = o.playerName or "Tester", realm = o.surname,
+        level = 20, faction = "Alliance" }
     MOCK.SetGuild()
     MOCK.inGuild = true
     local ns = XV.LoadFiles(o.files)
@@ -182,6 +346,14 @@ function XV.Session(o)
     Try("timers", MOCK.RunTimers)
     if o.windows then XV.OpenAll(ns) end
     for _ = 1, 4 do Try("tick", MOCK.Tick, 0.5) end
+    -- o.settle: play on until the background work after login is done (packing included).
+    -- Frames without game time: how many frames that takes (each version's slice
+    -- budget) must not change what is saved (time online counted per day).
+    local n = 0
+    while o.settle and ns.Data and ns.Data.Busy and ns.Data.Busy() and n < 3000 do
+        Try("tick", MOCK.Tick, 0)
+        n = n + 1
+    end
     XV.Fire("PLAYER_LOGOUT")
     -- Errors this session caught (the saved log may hold an earlier one's).
     local log = type(TALODDB) == "table" and TALODDB.errorLog or {}

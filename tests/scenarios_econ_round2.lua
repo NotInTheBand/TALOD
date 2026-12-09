@@ -503,8 +503,12 @@ end
 scenarios.econ_r2_forever_names = function()
     local ns = setup(16001)
     local E = ns.Economy
+    -- No surname readable (the mock's player has none): no name without it is noted.
+    check(E.Char().full == nil, "no surname-less server name: " .. tostring(E.Char().full))
+    MOCK.units.player.realm = "Stone"   -- the surname, as the game gives it on Forever
     local me = E.Char()
-    check(type(me.full) == "string" and me.full == ns.Guild.Me(), "your server name is noted: " .. tostring(me.full))
+    check(type(me.full) == "string" and me.full == ns.Guild.Me() and me.full:find(" ", 1, true),
+        "your server name is noted: " .. tostring(me.full))
     TALODDB.economy["Alt-" .. GetRealmName()] = { log = {}, days = {}, full = "Alt Shadeleaf-" .. GetRealmName() }
     check(E.IsOwn("Alt Shadeleaf"), "mail from 'First Surname' of your alt")
     check(not E.IsOwn("Alt Otherkin"), "another family is not your alt")
