@@ -1,0 +1,210 @@
+# TALOD trace map
+
+Where to look when something in TALOD breaks: which file a page, a command, an event or a saved key
+belongs to, how data gets from the game into a window, and where errors land. For developers and
+future debugging. The suite-wide map (how TALOD's data reaches TALOA, the guild site and TALOE) is the
+suite's root `TRACEMAP.md`; the data sources TALOD copies from the web are in `docs/DATA.md`.
+
+Kept current by `tools/tracemap-check.ps1` at the suite root: the block at the end of this file says
+which files the map must cover and name. Change the code, then change this map in the same commit.
+
+## 1. Shape
+
+- WoW addon, Lua 5.1, one namespace table `ns` shared by every file. Two clients from one TOC
+  (`## Interface: 16001, 11509`): WoW Forever and Classic Era (`ns.IS_FOREVER` / `ns.IS_ERA`).
+- Load order is `TALOD.toc` order. `Brand.lua` loads first (every name: `ns.NAME`, `ns.DB_NAME`,
+  `ns.COMM_PREFIX`, `ns.VERSION_CHANNEL`); `Main.lua` loads last and routes everything.
+- Modules plug in with `ns.RegisterModule(name, { defaults, init, tick, refresh, events,
+  playerEvents, onEvent, slash })` (`Compat.lua`).
+- Saved data: `TALODDB` (account-wide, `ns.DB()`), every store defined in `Store.DEFS` (`Store.lua`).
+  Old data can move to the load-on-demand archive addon `TALOD_Archive` (`TALODArchiveDB`).
+- Slash command `/talod` (words and aliases in `Commands.lua`; the `SLASH_TALOD<n>` globals are set
+  in `Main.lua`). Key bindings: `Bindings.xml`.
+
+## 2. Entry points and call paths
+
+```
+ADDON_LOADED      → Main: defaults merged → Store.Load() (legacy keys, migrations, checks, seal digests)
+                  → every module's init, in TOC order
+game event        → Main frame → routes[event]: Spotter.OnEvent first, then each module.onEvent (TOC order)
+UNIT_* (player)   → Main's unit frame → module.playerEvents
+OnUpdate 0.25 s   → BeginTickReads → Spotter.Tick → every module.tick → EndTickReads
+Spotter emits     → "spotted"(entry, source, isNew, revealed) → Alerts, Journal, Fishing
+                  → "rekeyed"(entry, oldKey, newKey, listed, f) → Alerts.OnRekeyed, Journal.Rekeyed
+/talod <words>    → Cmd.Parse (Commands.lua) → Main.Run(id, rest, nav) → Nav.Go(page, tab) or module.slash(id, rest)
+minimap button    → Minimap.lua → Nav.Go / Options.Open
+page shown        → Nav.Go(page, tab, view, arg) (Navigation.lua, Nav.PAGES) → module ShowPage
+data for a window → writers call Data.Changed(source) → Data.lua memo / job → the page's Data.Watch
+PLAYER_LOGOUT     → every module → Store.SealAll() last
+```
+
+Everything a module runs goes through `ns.SafeCall` (`Compat.lua`); a failure is logged, not raised.
+
+### Pages
+
+| Page key | Built by | Settings section |
+|---|---|---|
+| `home` | `Navigation.lua` | general |
+| `enemies` | `Journal.lua` (`ns.EnemiesUI`), census tab from `Census.lua` | enemies |
+| `fishing` | `FishingUI.lua` (+ `FishingGoals.lua` Goals tab) | fishing |
+| `groups` | `GroupsUI.lua` | groups |
+| `gear` | `GearUI.lua` (+ `Enhance.lua` Enhance tab) | gear |
+| `prof` | window in `GearUI.lua`, tabs in `ProfessionsUI.lua`, Skills tab from `Skills.lua` | professions |
+| `gold` | `EconomyUI.lua` | gold |
+| `ah` | `MarketUI.lua` with parts from `AuctionDeskUI.lua` | ah |
+| `recruit`, `members` | `GuildUI.lua` | guild |
+| `audit` | `AuditUI.lua` | audit |
+| `loot` | `LootUI.lua` | loot |
+| `settings` | `Options.lua` | (itself) |
+| `about` | `Changelog.lua` (What's new, Commands), `Credits.lua` | none |
+
+`Nav.PAGES` in `Navigation.lua` is the source of truth; `tests/ui_map.lua` holds the same map as
+data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.FLOATING`, routes
+`float/<key>`): `panel` (`Panel.lua`), `flag` (`Safety.lua`), `hud` (`FishingUI.lua`), `mini`
+(`GuildUI.lua`), `tracker` (`CraftTrackUI.lua`), `scan` (`AHHelper.lua`), all with `Style.FloatBar`.
+
+## 3. Modules (TOC order)
+
+| File | Role |
+|---|---|
+| `Brand.lua` | The addon's name and every name built from it; brand textures (`ns.MEDIA`, `ns.TEX`) |
+| `Commands.lua` | Slash words, aliases, help lines, grammar (`ns.Cmd`, `Cmd.Parse`) |
+| `Compat.lua` | Client detection, secret-value reads (`ns.Secret`), `ns.SafeCall` and the error log, `ns.RegisterModule` |
+| `Core.lua` | Defaults, range brackets, enemy facts, threat score, money formatting, unknown values |
+| `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers, tamper seals, `/talod data` |
+| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices |
+| `Utils.lua` | Copy box (`ns.Utils.Copy`), shared helpers |
+| `Tooltip.lua` | Tooltip builders, lines under the game's item tooltips |
+| `Data.lua` | The one path from big logs to windows: sources, signatures, memos, background jobs |
+| `Navigation.lua` | Pages, Home, Go to, main window size and place |
+| `Outbox.lua` | The only sender of whispers and invites (pace, throttle hold, queue) |
+| `Spotter.lua` | Nearby enemy list, the "spotted" / "vanished" / "rekeyed" events |
+| `Alerts.lua` | Enemy-spotted alert rules and sounds |
+| `Journal.lua` | Sightings, kill-on-sight / avoid lists, notes; the Enemies page |
+| `Plates.lua` | Nameplate badges, target readout (Blizzard, Plater, EllesmereUI plates) |
+| `Overview.lua`, `OverviewUI.lua` | Overview data and its window |
+| `Panel.lua` | Enemies-nearby panel, secure click-to-target |
+| `Safety.lua` | PvP flag indicator and warnings |
+| `Options.lua` | The Settings page, widgets, setting bindings |
+| `Archive.lua` | Load, put and read entries in `TALOD_Archive` |
+| `Cleanup.lua` | Cleanup rules, automatic cleanup, memory cap |
+| `Census.lua` | Player census points and cells for heat maps |
+| `Conditions.lua` | Talents, passives, form, enchant, buffs read for gear snapshots |
+| `Gear.lua`, `GearUI.lua` | Gear snapshots, ledger, item sources; Gear and Professions windows |
+| `Skills.lua` | Skill lines and the skill-up log |
+| `EnhanceData.lua`, `Enhance.lua` | Generated enhancement data; enchants and kits that fit your gear |
+| `Prices.lua` | AH prices seen, ladders, own listings, bids, price history (Auctionator fallback) |
+| `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, crafting log; Professions tabs |
+| `Market.lua` | Market statistics, sale value, deals, crafting profit; the LootChat and SellJunk modules |
+| `PriceChart.lua` | Price graph with volume |
+| `MarketUI.lua` | The Auction House page |
+| `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker |
+| `AHHelper.lua` | AH scan panel, full scan, one search per click |
+| `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
+| `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page |
+| `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures |
+| `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records |
+| `GuildSync.lua` | Sharing between members over addon messages (consent, officer ranks, wire format at the top) |
+| `GuildActivity.lua` | Guild chat activity per member (officers only) |
+| `GuildChat.lua` | Guild chat kept for the session export (officers only, off by default) |
+| `GuildUI.lua` | Recruit and Members pages, guild mini window |
+| `Audit.lua`, `AuditUI.lua` | Members' statistics, gold flags, reviews |
+| `Groups.lua`, `GroupsUI.lua` | Party / raid records and the Groups page |
+| `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot, and the receipt check |
+| `LootData.lua`, `Loot.lua`, `LootUI.lua` | Generated drop data; loot records; the Loot page |
+| `Minimap.lua` | Minimap button (module `MinimapButton`) |
+| `Credits.lua` | About › Credits |
+| `ChangelogData.lua`, `Changelog.lua` | Generated changelog data; About page |
+| `Release.lua`, `Signature.lua`, `Version.lua` | Signed release note, RSA check in Lua, version check on a hidden channel |
+| `Probe.lua` | `/talod probe` API report |
+| `Main.lua` | Event routing, the tick, slash routing, reset, startup |
+| `TALOD_Archive/Holder.lua` | Holds `TALODArchiveDB` for the archive addon (`TALOD_Archive/TALOD_Archive.toc`) |
+
+Generated files (`EnhanceData.lua`, `ProfessionData.lua`, `FishingData.lua`, `LootData.lua`,
+`ChangelogData.lua`, the junk-quest block in `Market.lua`): edit the generator in `tools/`, never the
+file.
+
+## 4. Data that leaves TALOD or comes in
+
+| Direction | What | Where in the code |
+|---|---|---|
+| out → TALOA | `TALOD.lua` and `TALOD_Archive.lua` saved files (prices, ladders, economy, archive) | formats in `Store.lua`, `Prices.lua`, `Economy.lua`, `Archive.lua` |
+| out → TALOA | `ProfessionData.lua` vendor prices and items | `tools/gen_professions.py` |
+| out → guild site bot | TALOD-SESSION v1 bundle (ATT blocks from `Groups.lua`, CHAT block from `GuildChat.lua`) in the copy box | `Export.lua`, `ExportUI.lua` |
+| in ← guild site bot | receipt code (TIS-RCPT v2) the officer types back | `Export.lua` (Receipt) |
+| out ↔ other players | guild sharing addon messages (prefix `ns.COMM_PREFIX`) | `GuildSync.lua` |
+| out ↔ other players | version check on the hidden channel `ns.VERSION_CHANNEL` | `Version.lua`, `Signature.lua` |
+| out → players | whispers and guild / party invites (one click each) | `Outbox.lua`, `Guild.lua` |
+| in ← other addons | Auctionator prices (fallback), Plater / EllesmereUI plates, EllesmereUI sell setting (read only) | `Prices.lua`, `Plates.lua`, `Market.lua` |
+| in ← tester | answers from TALOT, read by hand | none (the suite map lists them) |
+
+## 5. Saved data (`TALODDB`)
+
+`Store.DEFS` in `Store.lua` is the list of every store: scope, version, migrations, checks, seals.
+The main keys: settings (flat, defaults in `Core.lua` and module `defaults`), `chars` (character
+numbers), `store` (versions, seals, quarantine, parked copies, legacy notes), `players`, `journal`,
+`census`, `gear[char]`, `skills[char]`, `economy[char]`, `prices[Realm-Faction][itemID]`,
+`ladders`, `ahBids`, `ahOwned[char]`, `fishing`, `craftTrack[char]`, `fishSwap[char]`, `guild`,
+`guildShare`, `guildActivity`, `audit`, `groups`, `errorLog`, `ahScanLog`, `lastProbe`.
+Packed strings (economy log, gear lists, guild events, cold recruits) are read only through their
+module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rule id] = { "t|c|key|value" } } }`.
+
+## 6. Where errors surface
+
+| Symptom | Where to look |
+|---|---|
+| Any Lua error inside TALOD | `TALODDB.errorLog` (30 newest, with stack and count) and `/talod errors` (`ns.SafeCall`, `Compat.lua`) |
+| Data reset, missing or "set aside" | `/talod data` (`Store.Report`): `store.legacy` notes, `store.quarantine`, `store.parked` (newer or failed versions kept whole) |
+| "edited" warning on a store | tamper seal (`Store.SealState`, `SealOf` in `Store.lua`) |
+| A game API behaves differently on a client | `/talod probe` (`Probe.lua`; last report in `TALODDB.lastProbe`) |
+| AH scan stopped or partial | `TALODDB.ahScanLog`, `/talod ah log` (`AHHelper.lua`) |
+| Sell junk refused or stopped | the one chat line and probe line "sell junk:" (`Market.Junk`, refusal window) |
+| A whisper or invite never went | `Outbox.lua` queue and throttle hold (`outboxBurst`) |
+| A window shows stale numbers | the writer did not call `Data.Changed`; `Data.lua` signatures catch it after maxAge |
+| The session bundle is refused by the bot | the bot names a rule; the same rules are kept in `Export.lua`; `tests/session_check.py` |
+
+## 7. Tests, tools and release
+
+| Path | What |
+|---|---|
+| `tests/run.py` | Runs every scenario in a fresh Lua state (needs `lupa`) plus file checks: brand, look, keys, outbox, container (sell), ignore, bindings, globals, release, bundle; `--only a,b`, `--no-cross` |
+| `tests/scenarios*.lua` | Scenarios by area (each `scenarios_<area>.lua` is found by `run.py`) |
+| `tests/wowmock.lua` | The game API mock (units, bags, clock, events, secret values) |
+| `tests/cross_version.py`, `tests/cross_version.lua` | Old version's saved data through the new code and back |
+| `tests/ui_map.lua` | The page and settings map as data |
+| `tests/raw_check.py`, `tests/keyguard_check.py`, `tests/session_check.py`, `tests/version_net.py` | Raw-call check, signing-key guard check, session bundle check, version-check network model |
+| `tests/game_globals.txt`, `tests/fixture_groups.lua`, `tests/alloc_overview.lua`, `tests/work_overview.lua` | Fixtures and measurements |
+| `tools/gen_professions.py`, `tools/gen_enhancements.py`, `tools/gen_fishing.py`, `tools/gen_loot.py`, `tools/gen_junk_keep.py`, `tools/forever_db2.py` | Data generators (sources in `docs/DATA.md`; cache in `tools/cache/`, never committed) |
+| `tools/census_viewer.py`, `tools/fishing_viewer.py`, `tools/data_report.py` | Ship with the addon: players run them on their saved data |
+| `tools/build_release.py`, `build.sh`, `tools/version.py`, `version.json` | Release zip, version bump and changelog data (`changelogs/<version>.md`) |
+| `tools/release_sign.py`, `SIGN_RELEASE.cmd` | Release signing and the git guard hooks it installs |
+| `.pkgmeta` | CurseForge / Wago packager: what ships |
+| `media/textures/` | Textures that ship; `media/branding/` source art; `media/gallery/` screenshots |
+
+```tracemap
+cover: /*.lua
+cover: /TALOD.toc
+cover: /Bindings.xml
+cover: /README.md
+cover: /CHANGELOG.md
+cover: /LICENSE
+cover: /.pkgmeta
+cover: /.gitignore
+cover: /.gitattributes
+cover: /build.sh
+cover: /SIGN_RELEASE.cmd
+cover: /version.json
+cover: /TALOD_Archive/
+cover: /changelogs/
+cover: /docs/DATA.md
+cover: /media/
+cover: /tests/
+cover: /tools/
+name: /*.lua
+name: /TALOD_Archive/*
+name: /tools/*.py
+name: /tests/*.py
+mention: SavedVariables: (\S+) in /TALOD.toc,/TALOD_Archive/TALOD_Archive.toc
+mention: \{ key = "([a-z]+)", label in /Navigation.lua
+mention: RegisterModule\("([A-Za-z]+)" in /*.lua
+```

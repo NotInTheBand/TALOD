@@ -30,9 +30,23 @@ StaticPopupDialogs[ns.POPUP .. "COPY"] = {
     OnShow = function(self, data)
         local box = self.editBox or (self.GetEditBox and self:GetEditBox())
         if not box then return end
+        -- The game's popup caps its box at 255 letters: a longer text (the
+        -- session export) would be cut, and the put-back below would never
+        -- match. 0 = no cap, for this showing only. [VERIFY] copybig: a box
+        -- of several hundred KB stays responsive.
+        if type(data) == "string" and #data > 255 and box.SetMaxLetters then
+            box:SetMaxLetters(0)
+            self.copyUncapped = true
+        end
         box:SetText(data or "")
         box:SetFocus()
         box:HighlightText()
+    end,
+    OnHide = function(self)
+        if not self.copyUncapped then return end
+        self.copyUncapped = nil
+        local box = self.editBox or (self.GetEditBox and self:GetEditBox())
+        if box and box.SetMaxLetters then box:SetMaxLetters(255) end
     end,
     EditBoxOnEnterPressed = function(self) self:GetParent():Hide() end,
     EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
@@ -138,10 +152,94 @@ function Utils.SortInSteps(list, less)
     return SortInSteps(list, D.Step, less)
 end
 
+-- Code points the session export may not carry in any field: control (Cc),
+-- format (Cf: soft hyphen, zero-width and bidi marks, tags), the line and
+-- paragraph separators U+2028 / U+2029, the default-ignorable characters
+-- (fillers, variation selectors) and every space other than U+0020 (Zs).
+-- They look like nothing or like a space, so a name holding one could pass
+-- for another. One list for the whole export: free text gets a space, a name
+-- or realm holding one is left out and counted.
+local FORMAT_RANGES = {
+    { 0x00A0, 0x00A0 }, { 0x00AD, 0x00AD }, { 0x034F, 0x034F }, { 0x0600, 0x0605 }, { 0x061C, 0x061C },
+    { 0x06DD, 0x06DD }, { 0x070F, 0x070F }, { 0x0890, 0x0891 }, { 0x08E2, 0x08E2 }, { 0x115F, 0x1160 },
+    { 0x1680, 0x1680 }, { 0x17B4, 0x17B5 }, { 0x180B, 0x180F }, { 0x2000, 0x200F }, { 0x2028, 0x202F },
+    { 0x205F, 0x206F }, { 0x3000, 0x3000 }, { 0x3164, 0x3164 }, { 0xFE00, 0xFE0F }, { 0xFEFF, 0xFEFF },
+    { 0xFFA0, 0xFFA0 }, { 0xFFF0, 0xFFFB }, { 0x110BD, 0x110BD }, { 0x110CD, 0x110CD }, { 0x13430, 0x1343F },
+    { 0x1BCA0, 0x1BCA3 }, { 0x1D173, 0x1D17A }, { 0xE0000, 0xE0FFF },
+}
+function Utils.FormatChar(cp)
+    if cp < 32 or (cp >= 127 and cp <= 159) then return true end
+    if cp < 160 then return false end
+    -- The common letters in between (CJK, Hangul syllables) skip the list.
+    if (cp >= 0x4E00 and cp <= 0x9FFF) or (cp >= 0xAC00 and cp <= 0xD7A3) then return false end
+    for _, r in ipairs(FORMAT_RANGES) do
+        if cp < r[1] then return false end
+        if cp <= r[2] then return true end
+    end
+    return false
+end
+
+-- No time in a session export is older than 2024-01-01 00:00 UTC (the
+-- receiving side refuses one): a row or record before it comes from a clock
+-- set wrong, and is left out and counted, never moved.
+Utils.EXPORT_FLOOR = 1704067200
+
+-- Combining marks (U+0300-036F, 1AB0-1AFF, 1DC0-1DFF, 20D0-20FF, FE20-FE2F).
+-- The receiving side compares names after Unicode normalization, which Lua
+-- cannot do: a name holding one is left out and counted, never guessed.
+function Utils.CombiningMark(cp)
+    return (cp >= 0x300 and cp <= 0x36F) or (cp >= 0x1AB0 and cp <= 0x1AFF) or (cp >= 0x1DC0 and cp <= 0x1DFF)
+        or (cp >= 0x20D0 and cp <= 0x20FF) or (cp >= 0xFE20 and cp <= 0xFE2F)
+end
+
+-- Removes entries from list until at most keep are left, each time the one
+-- with the oldest at (the first of equals). A list refreshed in place is not
+-- in time order: trimming from the front would drop what was just refreshed.
+function Utils.TrimOldest(list, keep)
+    while #list > keep do
+        local at, old = 1, nil
+        for i, x in ipairs(list) do
+            local t = type(x) == "table" and tonumber(x.at) or -math.huge
+            if old == nil or t < old then at, old = i, t end
+        end
+        table.remove(list, at)
+    end
+end
+
+-- a < b by bytes. Lua's < on strings follows the client's collation (strcoll):
+-- "abe" before "Zed", accents moved, a different order per locale. Text that
+-- must come out the same on every client (an export, a checksum) sorts with
+-- this. Four bytes a turn: keys there often share a long prefix.
+local byte = string.byte
+function Utils.ByteLess(a, b)
+    if a == b then return false end
+    local la, lb = #a, #b
+    local n = la < lb and la or lb
+    local i = 1
+    while i + 3 <= n do
+        local a1, a2, a3, a4 = byte(a, i, i + 3)
+        local b1, b2, b3, b4 = byte(b, i, i + 3)
+        if a1 ~= b1 then return a1 < b1 end
+        if a2 ~= b2 then return a2 < b2 end
+        if a3 ~= b3 then return a3 < b3 end
+        if a4 ~= b4 then return a4 < b4 end
+        i = i + 4
+    end
+    while i <= n do
+        local x, y = byte(a, i), byte(b, i)
+        if x ~= y then return x < y end
+        i = i + 1
+    end
+    return la < lb
+end
+
 -- step (optional): true (Data.Step), or a function called between pieces of
 -- the work in a background job, for lists of thousands. Data.Step outside a
 -- job never pauses, so then one plain sort is used.
-function Utils.SortBy(list, keyOf, step)
+-- bytes (optional): true compares the keys by bytes (Utils.ByteLess), the
+-- same order on every client; without it Lua's < (the client's collation).
+function Utils.SortBy(list, keyOf, step, bytes)
+    local keyLess = bytes and Utils.ByteLess or nil
     local keys, byKey = {}, {}
     local D = ns.Data
     if step == true then step = D and D.Step or nil end
@@ -160,7 +258,10 @@ function Utils.SortBy(list, keyOf, step)
         end
         local function less(a, b)
             local ka, kb = K[a], K[b]
-            if ka ~= kb then return ka < kb end
+            if ka ~= kb then
+                if keyLess then return keyLess(ka, kb) end
+                return ka < kb
+            end
             return a < b
         end
         order = SortInSteps(order, step, less)
@@ -180,7 +281,7 @@ function Utils.SortBy(list, keyOf, step)
         local k = key .. "\1" .. string.format("%07d", i)
         keys[i], byKey[k] = k, item
     end
-    if step then keys = SortInSteps(keys, step) else table.sort(keys) end
+    if step then keys = SortInSteps(keys, step, keyLess) else table.sort(keys, keyLess) end
     for i, k in ipairs(keys) do list[i] = byKey[k] end
     return list
 end

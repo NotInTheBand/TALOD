@@ -1,7 +1,43 @@
 {
-  "version": "0.35.2",
-  "date": "2026-11-29",
+  "version": "0.36.5",
+  "date": "2026-12-07",
   "history": [
+    {
+      "version": "0.36.5",
+      "date": "2026-12-07",
+      "from": "0.36.4",
+      "note": "Muted tag on the Overview bar; lighter first tick at a vendor; 0.36.4 summary says only what is proven"
+    },
+    {
+      "version": "0.36.4",
+      "date": "2026-12-07",
+      "from": "0.36.3",
+      "note": "Game dialogs and Escape no longer blocked"
+    },
+    {
+      "version": "0.36.3",
+      "date": "2026-12-07",
+      "from": "0.36.2",
+      "note": "Members tabs drawn together after the command"
+    },
+    {
+      "version": "0.36.2",
+      "date": "2026-12-01",
+      "from": "0.36.1",
+      "note": "Clear popup wording"
+    },
+    {
+      "version": "0.36.1",
+      "date": "2026-12-01",
+      "from": "0.36.0",
+      "note": "Export wording and warnings"
+    },
+    {
+      "version": "0.36.0",
+      "date": "2026-12-01",
+      "from": "0.35.2",
+      "note": "guild session export"
+    },
     {
       "version": "0.35.2",
       "date": "2026-11-29",

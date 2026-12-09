@@ -125,20 +125,27 @@ function Activity.NoteLine(name, t)
 end
 
 -- Members the roster shows online today: seen on a day you were watching.
+-- The same pass gives the session export its hours online (GuildChat.lua;
+-- you included), so the roster is walked once.
 local function NoteOnline(g, day)
     local chat = Store(g)
     local me = Guild.Me()
+    local seen = ns.GuildChat and ns.GuildChat.SeenBegin and ns.GuildChat.SeenBegin()
     for full, m in pairs(g.members) do
-        if m.online and not m.missing and full ~= me then
-            local rec = chat[full]
-            if not rec then
-                rec = { n = 0, d = {} }
-                chat[full] = rec
+        if m.online and not m.missing then
+            if seen then seen(full) end
+            if full ~= me then
+                local rec = chat[full]
+                if not rec then
+                    rec = { n = 0, d = {} }
+                    chat[full] = rec
+                end
+                rec.on = rec.on or {}
+                rec.on[day] = true
             end
-            rec.on = rec.on or {}
-            rec.on[day] = true
         end
     end
+    if seen then ns.GuildChat.SeenDone() end
 end
 
 local lastTick, lastOnline = nil, -math.huge

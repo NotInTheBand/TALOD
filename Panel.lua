@@ -936,16 +936,18 @@ local function Create()
         page = "enemies", title = "Overview", settings = "enemies",
         -- Alerts on / off: the same switch as Settings > Alerts and /talod alerts.
         -- The panel keeps listing enemies either way; only the notifications stop.
-        switch = { glyph = "bell", offGlyph = "belloff", offTone = "threshold",
+        switch = { glyph = "bell", offGlyph = "belloff", offLabel = "Muted",
             get = function() return db().alertsEnabled end,
             set = function(on)
                 db().alertsEnabled = on and true or false
                 ns.Print("enemy alerts " .. (db().alertsEnabled and "on." or "muted (the panel still lists enemies)."))
                 ns.Refresh()
             end,
+            -- Mute stops kill-on-sight alerts too (Alerts.ShouldAlert, vanish): said so.
             tooltip = function()
-                return db().alertsEnabled and { "Enemy alerts on", "Center text, sound and chat when an enemy appears. Click to mute." }
-                    or { "Enemy alerts muted", "The panel still lists every enemy. Click to turn alerts back on." }
+                return db().alertsEnabled and { "Enemy alerts on", "Center text, sound and chat when an enemy appears.", hint = "Click: mute" }
+                    or { "Enemy alerts muted", "No center text, sound or chat, kill-on-sight players and vanished stealthers included. "
+                        .. "The list and count still show every enemy.", hint = "Click: turn alerts on" }
             end },
         lock = { get = function() return db().panelLocked end,
             set = function(v) db().panelLocked = v and true or false ns.Refresh() end },
@@ -1095,7 +1097,7 @@ end
 local function UpdateEnemiesList(d, now)
     local list = ns.Spotter.Sorted()
     local maxRows = Panel.Rows(d)
-    frame.count:SetText(Panel.CountText(list))
+    frame.floatBar:SetCount(Panel.CountText(list))
     if frame:GetWidth() ~= WIDTH then frame:SetWidth(WIDTH) end
     local shown = math.min(#list, maxRows)
     local y = -HEADER
@@ -1145,7 +1147,7 @@ function Panel.Update()
     OV.Compute(def, list, now)
     if not enemiesTab then UI.Sort(list, def) end
     local maxRows = Panel.Rows(d)
-    frame.count:SetText(Panel.CountText(list))
+    frame.floatBar:SetCount(Panel.CountText(list))
 
     local width = Panel.Width(d, def)
     local L = not enemiesTab and UI.Layout(def, width) or nil

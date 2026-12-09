@@ -3055,6 +3055,14 @@ local function OnSystem(text)
     elseif kind == "join" or kind == "leave" then
         hints[FullName(a)] = { kind = kind, t = time() }
     end
+    -- Kept for the session export (officers only; the subject first).
+    if ns.GuildChat and (kind == "promote" or kind == "demote") then
+        ns.SafeCall(ns.GuildChat.NoteSystem, kind, FullName(b), FullName(a), c)
+    elseif ns.GuildChat and kind == "kick" then
+        ns.SafeCall(ns.GuildChat.NoteSystem, kind, FullName(a), FullName(b))
+    elseif ns.GuildChat and (kind == "join" or kind == "leave") then
+        ns.SafeCall(ns.GuildChat.NoteSystem, kind, FullName(a))
+    end
     -- The roster read may have logged the change before this message came.
     local subject = (kind == "kick") and a or b
     local h = (kind == "promote" or kind == "demote" or kind == "kick") and hints[FullName(subject)]
@@ -4114,13 +4122,19 @@ local function Hint(full, kinds)
     if h and kinds[h.kind] and time() - h.t <= HINT_SECONDS then return h end
 end
 
+-- Returns the entry: the roster read adds when it could have happened (lo /
+-- hi) and the rank indexes (ro / rn) for the session export (GuildChat.lua).
 local function Log(g, kind, full, from, to, by)
-    g.log[#g.log + 1] = { t = time(), k = kind, n = full, from = from, to = to, by = by, c = ns.Store.Me() }
+    local e = { t = time(), k = kind, n = full, from = from, to = to, by = by, c = ns.Store.Me() }
+    g.log[#g.log + 1] = e
     local extra = #g.log - MAX_LOG
     if extra > 50 then
         for i = 1, MAX_LOG do g.log[i] = g.log[i + extra] end
         for i = #g.log, MAX_LOG + 1, -1 do g.log[i] = nil end
     end
+    -- Seen while recording: the export's span reaches this entry.
+    if ns.GuildChat then ns.SafeCall(ns.GuildChat.Touch) end
+    return e
 end
 
 -- Seconds since a member was last online from (years, months, days, hours).
@@ -4189,12 +4203,14 @@ local function WriteRow(g, R, i, m, now, first, ranksStable)
         g.members[full] = m
         changed = true
         if not first then
-            Log(g, "join", full, nil, rowRankName)
+            local e = Log(g, "join", full, nil, rowRankName)
+            -- Not in the previous read: joined between it and this one.
+            e.lo, e.rn = g.lastRead, rowRank
             local r = Recruit(full)
             if r and r.status ~= "joined" then r.status, r.t = "joined", now end
         end
     else
-        if m.missing then m.missing, changed = nil, true end
+        if m.missing then m.missing, m.goneLo, changed = nil, nil, true end
         local level = type(rowLevel) == "number" and rowLevel > 0 and rowLevel or m.level
         if m.rank ~= rowRank or m.level ~= level or m.zone ~= (rowZone or m.zone) or m.note ~= rowNote
             or m.online ~= rowOnline or m.rankName ~= (rowRankName or m.rankName) then
@@ -4203,7 +4219,8 @@ local function WriteRow(g, R, i, m, now, first, ranksStable)
         if ranksStable and type(m.rank) == "number" and m.rank ~= rowRank then
             local kind = rowRank < m.rank and "promote" or "demote"
             local h = Hint(full, { promote = true, demote = true })
-            Log(g, kind, full, m.rankName, rowRankName, h and h.by)
+            local e = Log(g, kind, full, m.rankName, rowRankName, h and h.by)
+            e.lo, e.ro, e.rn = g.lastRead, m.rank, rowRank
             m.rankSince = now
         end
     end
@@ -4306,10 +4323,12 @@ ReadRosterSteps = function(whole)
         if not seen[full] then
             changed = true
             if not m.missing then
-                m.missing = now
+                -- Gone between the last read that had them and this one.
+                m.missing, m.goneLo = now, g.lastRead
             elseif now - m.missing >= LEAVE_CONFIRM then
                 local h = Hint(full, { kick = true, leave = true })
-                Log(g, h and h.kind == "kick" and "kick" or "leave", full, m.rankName, nil, h and h.by)
+                local e = Log(g, h and h.kind == "kick" and "kick" or "leave", full, m.rankName, nil, h and h.by)
+                e.lo, e.hi, e.ro = m.goneLo, m.missing, m.rank
                 members[full] = nil
             end
         end
@@ -5071,7 +5090,9 @@ function Guild.SetRank(full, target)
         ns.Print(Guild.Short(full) .. " cannot be moved to " .. c.name .. ": " .. c.why .. ".")
         return false
     end
-    local from = Guild.Data().members[full].rank
+    local g = Guild.Data()
+    local from = g and g.members[full] and g.members[full].rank
+    if type(from) ~= "number" then return false end
     local ok, refusal = false, nil
     if math.abs(target - from) == 1 then
         local up = target < from
@@ -5745,7 +5766,11 @@ local function Slash(command, rest)
     if command ~= "guild" then return false end
     local arg, more = (rest or ""):match("^(%S*)%s*(.-)$")
     arg = (arg or ""):lower()
-    if arg == "who" then
+    if arg == "export" then
+        -- Officers only; the screen and the receipt check are ExportUI's.
+        if ns.ExportUI then ns.ExportUI.Command(more)
+        else ns.Print("The export opens after a game restart (new files).") end
+    elseif arg == "who" then
         Guild.Who()
     elseif arg == "next" then
         Guild.RecruitStep("bind")

@@ -654,3 +654,164 @@ scenarios.sell_junk_p344_quest_answers = function() questAnswers(16001) end
 scenarios.sell_junk_p344_quest_answers_era = function() questAnswers(11509) end
 scenarios.sell_junk_p344_quest_answers_legacy = function() questAnswers(16001, true) end
 scenarios.sell_junk_p344_quest_answers_legacy_era = function() questAnswers(11509, true) end
+
+-- 0.36.5: the vendor's first tick keeps room for the game's own merchant
+-- window. The sort's first slice gets 1 ms; the slices after it take the
+-- shared budget, so the sale is not slowed. The budget each slice is given is
+-- read as the job asks for it (no clock, no noise); the first tick's whole
+-- frame, on the CPU clock at its cheapest over three visits, stays 0.5 ms
+-- under the limit.
+local function firstTicks(iface)
+    local ns = setup(iface)
+    local J = ns.Market.Junk
+    TALODDB.sellJunk = true
+    cookingPlan(ns)
+    -- The budget the sort asks for, slice by slice (nil = the shared one).
+    local given
+    local background = ns.Data.Background
+    ns.Data.Background = function(name, fn, sources, opts)
+        if name == J.SORT_JOB and given then
+            opts = opts or {}
+            local b = opts.budget
+            opts.budget = function()
+                local v = b
+                if type(b) == "function" then v = b() end
+                given[#given + 1] = v or "shared"
+                return v
+            end
+        end
+        return background(name, fn, sources, opts)
+    end
+    local firsts, seconds, frames, solds, budgets = {}, {}, {}, {}, {}
+    for visitNo = 1, 3 do
+        MOCK.sold = {}
+        MOCK.bags[0], MOCK.bags[1], MOCK.bags[2] = {}, {}, {}
+        for k = 1, 40 do put(math.floor((k - 1) / 16), (k - 1) % 16 + 1, 7200 + k, 1) end
+        MOCK.FireEvent("BAG_UPDATE_DELAYED")
+        ticks(2)
+        ns.Data.Forget()
+        ns.Data.Changed("skills")
+        realClock()
+        local idle = {}
+        for i = 1, 31 do local b = cpu() MOCK.Tick(0) idle[i] = cpu() - b end
+        table.sort(idle)
+        idle = idle[16]
+        collectgarbage("collect")
+        collectgarbage("stop")
+        ns.Data.ResetTimings()
+        given = {}
+        budgets[visitNo] = given
+        MOCK.FireEvent("MERCHANT_SHOW")
+        local sliceN = 0
+        local function sortMs()
+            for _, t in ipairs(ns.Data.Timings() or {}) do
+                if t.kind == "background" and t.name == J.SORT_JOB then return t.max end
+            end
+        end
+        local open = sortMs()
+        if open then sliceN = 1 firsts[visitNo] = open end
+        for _ = 1, 4000 do
+            if sliceN >= 2 then break end
+            ns.Data.ResetTimings()
+            local t = cpu()
+            MOCK.Tick(0.02)
+            local cost = cpu() - t - idle
+            local ms = sortMs()
+            if ms then
+                sliceN = sliceN + 1
+                if sliceN == 1 then firsts[visitNo], frames[visitNo] = ms, cost else seconds[visitNo] = ms end
+            end
+        end
+        collectgarbage("restart")
+        debugprofilestop = nil
+        for _ = 1, 4000 do
+            if not J.Running() and (not J.last or J.last.reported) and #MOCK.sold > 0 then break end
+            MOCK.Tick(0.02)
+        end
+        solds[visitNo] = #MOCK.sold
+        MOCK.FireEvent("MERCHANT_CLOSED")
+        ticks(2)
+    end
+    local function least(t) local m for _, v in pairs(t) do if not m or v < m then m = v end end return m end
+    ns.Data.Background = background
+    local first, second, frame = least(firsts), least(seconds), least(frames)
+    print(string.format("vendor first tick (%d): sort's first slice %.2f ms, second %.2f ms, first tick's frame %.2f ms (at their cheapest)",
+        iface, first or -1, second or -1, frame or -1))
+    for k = 1, 3 do
+        local b = budgets[k]
+        check(solds[k] == 40, "visit " .. k .. ": all 40 junk items sold: " .. tostring(solds[k]))
+        check(type(b[1]) == "number" and b[1] <= 1, "visit " .. k .. ": the sort's first slice gets 1 ms: " .. tostring(b[1]))
+        check(#b >= 2 and b[2] == "shared", "visit " .. k .. ": the slices after it take the shared budget: " .. tostring(b[2]))
+    end
+    check(frame and frame <= 4.07 - 0.5, string.format("the first tick's frame keeps 0.5 ms headroom: %.2f ms", frame or -1))
+end
+scenarios.sell_junk_first_tick = function() firstTicks(16001) end
+scenarios.sell_junk_first_tick_era = function() firstTicks(11509) end
+
+-- The shorter first slice changes nothing the player sees: the same items
+-- sold in the same order, each on the same tick, and the "N junk items sold
+-- for" line on the same tick as with today's first slice. A fake clock (each
+-- read 0.02 ms on) makes the sort's slices the same on every machine; the
+-- visits run with today's first slice and with the new one, in turn.
+local function timeline(ns, firstMs)
+    local J = ns.Market.Junk
+    J.SORT_FIRST_MS = firstMs
+    MOCK.sold = {}
+    MOCK.bags[0], MOCK.bags[1], MOCK.bags[2] = {}, {}, {}
+    for k = 1, 40 do put(math.floor((k - 1) / 16), (k - 1) % 16 + 1, 7200 + k, 1) end
+    MOCK.FireEvent("BAG_UPDATE_DELAYED")
+    ticks(2)
+    ns.Data.Forget()
+    ns.Data.Changed("skills")
+    local fake = 0
+    debugprofilestop = function() fake = fake + 0.02 return fake end
+    MOCK.prints = {}
+    local sales, line, sorted = {}, nil, nil
+    MOCK.FireEvent("MERCHANT_SHOW")
+    for tick = 1, 4000 do
+        MOCK.Tick(0.02)
+        local r = J.Run()
+        if not sorted and (not r or not r.sorting) then sorted = tick end
+        for k = #sales + 1, #MOCK.sold do sales[k] = MOCK.sold[k] .. "@" .. tick end
+        if not line then
+            for _, p in ipairs(MOCK.prints) do
+                local n = p:match("(%d+) junk items? sold for")
+                if n then line = n .. "@" .. tick break end
+            end
+        end
+        if line and not J.Running() then break end
+    end
+    debugprofilestop = nil
+    MOCK.FireEvent("MERCHANT_CLOSED")
+    ticks(2)
+    return table.concat(sales, " "), line, sorted
+end
+
+local function sameSale(iface)
+    local ns = setup(iface)
+    local J = ns.Market.Junk
+    TALODDB.sellJunk = true
+    cookingPlan(ns)
+    local new = J.SORT_FIRST_MS
+    timeline(ns, new)   -- once-a-session work is paid here
+    local oldSales, oldLine, oldSorted = timeline(ns, 2)
+    local newSales, newLine, newSorted = timeline(ns, new)
+    local againSales, againLine = timeline(ns, 2)
+    J.SORT_FIRST_MS = new
+    print("sale timeline (" .. iface .. "): sorted at frame " .. tostring(oldSorted) .. " today, " .. tostring(newSorted)
+        .. " new; line today " .. tostring(oldLine) .. ", new " .. tostring(newLine)
+        .. "; first sales today " .. oldSales:sub(1, 40) .. " / new " .. newSales:sub(1, 40))
+    check(oldSales == againSales and oldLine == againLine, "the fake clock gives the same visit twice")
+    check(select(2, oldSales:gsub("@", "")) == 40, "today: all 40 sold")
+    check(newSales == oldSales, "the same items, in the same order, each on the same tick")
+    -- Today's order, written out: bag by bag, slot by slot.
+    local ids = {}
+    for id in newSales:gmatch("(%d+)@") do ids[#ids + 1] = tonumber(id) end
+    local inOrder = #ids == 40
+    for k = 1, #ids do if ids[k] ~= 7200 + k then inOrder = false end end
+    check(inOrder, "sold bag by bag, slot by slot, as today: " .. newSales:sub(1, 60))
+    check(newLine ~= nil and newLine == oldLine, "the chat line on the same tick: " .. tostring(oldLine) .. " / "
+        .. tostring(newLine))
+end
+scenarios.sell_junk_first_tick_same_sale = function() sameSale(16001) end
+scenarios.sell_junk_first_tick_same_sale_era = function() sameSale(11509) end

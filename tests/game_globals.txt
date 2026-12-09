@@ -18,6 +18,8 @@ BNCheckBattleTagInviteToGuildMember
 BNCheckBattleTagInviteToUnit
 BNFeaturesEnabledAndConnected
 BNGetInfo
+# the game's bit library (Export.lua's CRC-32; it checks the result and falls back to pure Lua)
+bit
 BOOKTYPE_SPELL
 BrowseName
 BuybackItem

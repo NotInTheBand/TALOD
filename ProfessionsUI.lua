@@ -748,13 +748,17 @@ local PROFIT_COLUMNS = {
 local profit = { mode = "all", profitable = false, bags = false, cols = "profit", sel = nil }
 Page.profit = profit
 
+-- An unknown price, profit, margin or trend reads "?" in the unknown tone,
+-- never a dash: a dash reads as "none" (unknown is never shown as known).
+local function Unknown() return ns.UnknownText("?") end
+
 local function Price(c)
-    if not c then return HEX.dim .. "-|r" end
+    if not c then return Unknown() end
     return Money(c)
 end
 
 local function ProfitText(p)
-    if not p then return HEX.dim .. "-|r" end
+    if not p then return Unknown() end
     return (p >= 0 and HEX.good or (HEX.bad .. "-")) .. Money(math.abs(p)) .. "|r"
 end
 
@@ -763,14 +767,14 @@ local function MarginText(pr)
     if not m then
         -- Materials that cost nothing (a vendor gives them free, or none needed).
         if pr.priced and (pr.cost or 0) <= 0 then return HEX.muted .. "free|r" end
-        return HEX.dim .. "-|r"
+        return Unknown()
     end
     local v = math.floor(m * 100 + (m >= 0 and 0.5 or -0.5))
     return (v >= 0 and HEX.good or HEX.bad) .. (v > 0 and "+" or "") .. v .. "%|r"
 end
 
 local function Pct(x)
-    if not x then return HEX.dim .. "-|r" end
+    if not x then return Unknown() end
     -- Half away from zero on both sides: floor(x - 0.5) put every drop a point too low.
     local v = x >= 0 and math.floor(x * 100 + 0.5) or -math.floor(-x * 100 + 0.5)
     if v == 0 then return HEX.muted .. "0%|r" end
@@ -779,7 +783,7 @@ end
 
 -- Freshness: today green, this week gold, older grey.
 local function AgeText(t, src)
-    if not t then return HEX.dim .. "?|r" end
+    if not t then return Unknown() end
     local age = time() - t
     local color = age < 86400 and HEX.good or (age < 7 * 86400 and HEX.gold or HEX.muted)
     return color .. ns.Prices.Age(t, src) .. "|r"
@@ -818,8 +822,8 @@ local function ProfitRow(pr)
     local cols
     if profit.cols == "market" then
         local s = pr.priced and Market.Stats(r.creates)
-        cols = { pr.value and Price(pr.value) or (HEX.dim .. "-|r"), s and s.n and (HEX.muted .. s.n .. "|r") or (HEX.dim .. "?|r"),
-            pr.seen and AgeText(pr.seen, pr.seenSrc) or (HEX.dim .. "-|r") }
+        cols = { Price(pr.value), s and s.n and (HEX.muted .. s.n .. "|r") or Unknown(),
+            pr.seen and AgeText(pr.seen, pr.seenSrc) or Unknown() }
     else
         cols = { pr.unknown and (HEX.muted .. ">=|r" .. Price(pr.cost)) or (Price(pr.cost) .. (pr.guessed and (HEX.muted .. "*|r") or "")),
             ProfitText(pr.profit), MarginText(pr) }
@@ -901,7 +905,7 @@ local function ProfitDetailRows(pr)
         local price = e.src == "unknown" and (HEX.bad .. "no price|r") or (HEX.muted .. Prof.PriceText(e.id) .. "|r")
         out[#out + 1] = { label = e.need .. " x", text = Market.ItemText(e.id) .. "  " .. price
                 .. HEX.muted .. "  ·  have |r" .. (e.have >= e.need and HEX.good or HEX.muted) .. e.have .. "|r",
-            cols = { e.sub and Price(e.sub) or (HEX.dim .. "?|r") },
+            cols = { Price(e.sub) },
             id = ns.Prices.Entry(e.id) and e.id or nil }
         if e.craft then
             local c = e.craft
@@ -934,6 +938,8 @@ local function ProfitDetailRows(pr)
     end
     return out
 end
+-- The Profit cells and detail, read by tests (unknown values, "free", 0%).
+Page.ProfitRow, Page.ProfitDetailRows, Page.MarginText = ProfitRow, ProfitDetailRows, MarginText
 
 local function ByProfit(a, b) return (a.profit or -math.huge) > (b.profit or -math.huge) end
 local function ByName(a, b) return a.r.name < b.r.name end

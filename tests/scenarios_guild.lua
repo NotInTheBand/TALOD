@@ -431,6 +431,35 @@ end
 -- A /who the game drops from a world click raises nothing: no answer comes.
 -- The /who button's wait is given back at once, and after two in a row
 -- world clicks leave the /who to the button; keys and the button still work.
+-- Escape is never Hands Free's: the key listener hands every key on to the
+-- game (so the game's own Escape handling runs untouched) and takes no step
+-- on Escape, whatever is queued; a move key still does. Both clients.
+local function handsFreeEscape(iface)
+    do
+        local ns = setup(iface)
+        local G = ns.Guild
+        slash("guild handsfree")
+        check(TALODDB.guildHandsFree == true and TALODDB.guildHandsFreeKeys ~= false, iface .. ": on, keys on")
+        check(next(MOCK.keyFrames) ~= nil, iface .. ": the key listener is set up")
+        plateAdd("nameplate1", MOCK.Friend({ name = "Newbie", guid = "Player-1-N", level = 12 }))
+        wait(5)
+        check(names(G.Candidates()) == "Newbie", iface .. ": a recruit is waiting")
+        local whos, sent, presses, eaten = #MOCK.whoQueries, #MOCK.whispers + ns.Outbox.Pending(), #G.HandsFreePresses(), MOCK.keysEaten
+        for _ = 1, 3 do
+            MOCK.KeyDown("ESCAPE")
+            wait(1.5)
+        end
+        check(MOCK.keysEaten == eaten, iface .. ": Escape handed on to the game")
+        check(#MOCK.whoQueries == whos and #MOCK.whispers + ns.Outbox.Pending() == sent, iface .. ": Escape took no step")
+        check(#G.HandsFreePresses() == presses, iface .. ": Escape not even counted as a press")
+        MOCK.KeyDown("W")
+        check(#G.HandsFreePresses() == presses + 1, iface .. ": a move key still is")
+        check(MOCK.keysEaten == eaten, iface .. ": and is handed on too")
+    end
+end
+scenarios.guild_hands_free_escape = function() handsFreeEscape(11509) end
+scenarios.guild_hands_free_escape_forever = function() handsFreeEscape(16001) end
+
 scenarios.guild_hands_free_who_dropped = function()
     local ns = setup()
     local G = ns.Guild

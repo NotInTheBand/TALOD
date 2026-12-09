@@ -200,11 +200,13 @@ function Builder:Show() self.tip:Show() return self end
 -- Shortcuts
 ---------------------------------------------------------------------------
 -- lines[1] is the title, the rest wrap in white.
+-- lines.hint (optional): a last line in the hint tone ("Click: ...").
 function Tip.Text(owner, lines, anchor)
     local t = Tip.Open(owner, anchor)
     for i, line in ipairs(lines or {}) do
         if i == 1 then t:Title(line) else t:Line(line) end
     end
+    if type(lines) == "table" and lines.hint then t:Hint(lines.hint) end
     return t:Show()
 end
 

@@ -192,9 +192,19 @@ local function login(fill, mutant)
         end)
     end
     if mutant and mutant.sort then
-        -- About 6 ms of table.sort (calibrated here), then the strings that
-        -- double the table, interned in C (gsub with a table: each match is
-        -- made a string), in the first frame within 3,000 of a doubling.
+        -- table.sort calibrated here to more than the rule can ever take off
+        -- a doubling frame (LIMIT + REHASH_MARGIN x that doubling's own cost,
+        -- + 2 ms: the floor checked below + 1.5 ms, so a run under load still
+        -- clears the floor), then the strings that double the table, interned in C (gsub
+        -- with a table: each match is made a string), in the first frame within
+        -- 3,000 of a doubling. C work that large must stay the addon's whatever
+        -- the rehash measured; a fixed size depended on the real rehash sharing
+        -- the frame.
+        local size0 = STRT()
+        local bound = REHASH_MS and REHASH_MS(size0 * 2)
+        check(bound ~= nil, "the doubling's own cost cannot be measured here (tests/run.py rehash_ms)")
+        local target = LIMIT + REHASH_MARGIN * bound + 2
+        mutant.to, mutant.bound, mutant.target = size0 * 2, bound, target
         local function shuffled(n)
             local a, seed = {}, 7
             for i = 1, n do seed = (seed * 1103515245 + 12345) % 2147483648 a[i] = seed end
@@ -206,7 +216,7 @@ local function login(fill, mutant)
             local t = cpuMs()
             table.sort(a)
             local d = cpuMs() - t
-            n = math.floor(n * 6 / math.max(d, 0.05))
+            n = math.floor(n * target / math.max(d, 0.05))
         end
         local list, nums = shuffled(n), {}
         for i = 1, 3500 do nums[i] = i end
@@ -384,10 +394,25 @@ scenarios.frame_login_rehash_cap_catches_c_work = function()
     local mut = { sort = true }
     local _, n, _, _, _, resized = login(true, mut)
     check(#resized >= 1, "the mutant's frame doubled the string table")
-    local own = 0
-    for _, r in ipairs(resized) do own = math.max(own, r.own or 0) end
-    print(string.format("the mutant's sort: %.2f ms", mut.sortMs or -1))
-    check(own > LIMIT, string.format("a 6 ms sort beside the rehash stays the addon's work: %.2f ms left (rule %.2f)", own, LIMIT))
+    local own, to = -math.huge, nil
+    for _, r in ipairs(resized) do
+        if r.own and r.own > own then own, to = r.own, r.to end
+    end
+    print(string.format("the mutant's sort: target %.2f ms (rule %.2f + %.2f x the doubling to %d alone %.2f ms + 2), sorted %.2f ms",
+        mut.target, LIMIT, REHASH_MARGIN, mut.to, mut.bound, mut.sortMs or -1))
+    check(to == mut.to, "the doubling the sort was sized for is the one in that frame: " .. tostring(to) .. " / " .. mut.to)
+    -- Only a sort too short proves nothing: it must be past the most the rule
+    -- can take off that frame (half the headroom kept). A longer one cannot
+    -- weaken the claim (the deduction is capped whatever the sort costs); the
+    -- 2.5x cap is a run-time guard against a broken calibration, not the rule.
+    local floor = LIMIT + REHASH_MARGIN * mut.bound + 0.5
+    check(mut.sortMs and mut.sortMs >= floor, string.format(
+        "the sort is past the most the rule takes off: %.2f ms, floor %.2f (rule %.2f + %.2f x %.2f + 0.5)",
+        mut.sortMs or -1, floor, LIMIT, REHASH_MARGIN, mut.bound))
+    check(mut.sortMs <= mut.target * 2.5, string.format(
+        "run-time guard (calibration broke), not the frame rule: the sort took %.2f ms for a target of %.2f (cap 2.5x)",
+        mut.sortMs, mut.target))
+    check(own > LIMIT, string.format("a sort over the most the rule takes off stays the addon's work: %.2f ms left (rule %.2f)", own, LIMIT))
     check(not n.Data.Busy(), "the warm-up finished")
     debugprofilestop = nil
 end

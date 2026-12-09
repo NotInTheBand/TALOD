@@ -169,7 +169,7 @@ scenarios.float_switches = function()
 
     local P = TALODPanel.floatBar
     P.switch:Fire("OnClick", "LeftButton")
-    check(TALODDB.alertsEnabled == false and P.switch.glyph.glyph == "belloff" and P.switch.glyph.tone == "threshold", "mute")
+    check(TALODDB.alertsEnabled == false and P.switch.glyph.glyph == "belloff" and P.switch.glyph.tone == "muted", "mute")
     P.switch:Fire("OnClick", "LeftButton")
     check(TALODDB.alertsEnabled == true and P.switch.glyph.glyph == "bell", "alerts back on")
     local locked = TALODDB.panelLocked

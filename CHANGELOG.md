@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+## 0.36.5 — 2026-12-07
+
+### Added
+
+- **Overview, muted alerts:** while enemy alerts are muted, a grey "Muted" tag sits beside the enemy count, so the state
+  shows without relying on colour. On a narrow bar the title gives way first; the count is never cut. The bell's tooltip
+  now says that muting also silences kill-on-sight players and vanished stealthers, while the list and count keep
+  showing every enemy.
+
+### Changed
+
+- **Sell junk:** the moment a vendor window opens is lighter, leaving room for the game's own window; selling starts
+  just as quickly.
+
+### Fixed
+
+- **Professions › Profit:** prices, profits, margins and trends that aren't known yet show ? instead of a dash, on the
+  Auction House's Prices tab too.
+
+## 0.36.4 — 2026-12-07
+
+### Fixed
+
+- **Blizzard errors:** fixed TALOD causing game errors since 0.36.0: the game refused to remove a guild member, and
+  errors could follow in other game windows.
+
+## 0.36.3 — 2026-12-07
+
+### Fixed
+
+- **Members › Export:** opening a guild page soon after logging in could show every tab at once.
+
+## 0.36.2 — 2026-12-01
+
+### Changed
+
+- **Clear exported chat:** the warning now says plainly that your guild's bot won't get the cleared lines.
+
+## 0.36.1 — 2026-12-01
+
+### Changed
+
+- **Members › Export:** the screens now say the export goes to your guild's bot, which is where you paste it and
+  where the receipt comes from.
+- **Members page tag:** turns red from 90% full guild chat storage, like the tag on the Export tab, and still shows
+  the percentage.
+
+### Fixed
+
+- **Export, guild chat shortened to fit:** when only part of the kept guild chat fits in one export, the screen now
+  says from what time the rest waits for the next export.
+- **Clear exported chat:** when no receipt has confirmed the export yet, the warning stands on its own line under
+  the count, so it is hard to miss.
+- **Clear exported chat:** the next export now shows the cleared stretch as missing instead of skipping over it.
+
+## 0.36.0 — 2026-12-01
+
+### Added
+
+- **Members › Export (officers):** a new tab that gathers your guild's closed parties and raids, and the guild chat
+  you kept, into one text to copy and paste on your guild's website, where it keeps attendance. Tick the groups that
+  go in, build, copy, then enter the code the website gives back: the groups it took are marked Exported. Include
+  again sends a group once more. Clear exported chat removes chat already exported from this computer, after you
+  confirm.
+- **Groups › History, officers:** each group shows whether it was exported, is in the next export or changed after
+  it. Marks and notes per member (bench, late, early, a short note) and a bench list of players who were not in the
+  group: pick them from your roster or type a name. Late and early are filled in from join and leave times; change
+  them as you like.
+- **Keep guild chat for the export:** Settings › Guild, off by default, officers and the guild master only. Guild chat
+  lines you see, who was online each hour, and joins, leaves, kicks and rank changes are kept until you export them.
+  Turning it off keeps nothing new and deletes nothing.
+- **Space for kept guild chat:** a chat line and a tag on the Members page when it is getting full; once full, the
+  oldest lines make room. Entering the website's code after an export frees the space.
+- **/talod guild export:** opens the Export tab; followed by the website's code, checks it.
+
+### Changed
+
+- **Groups cleanup:** groups not yet exported are kept by the automatic cleanup. If that history ever gets very
+  large, the oldest go and one chat line says how many.
+
 ## 0.35.2 — 2026-11-29
 
 ### Added

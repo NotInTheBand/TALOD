@@ -28,6 +28,8 @@ old version and some of the new while they are being copied. So:
       old -> new -> old -> new: every record the old version had comes back,
       the old version parks the packed stores untouched, and what it gathered
       meanwhile is merged back; with every mixed set before the last load.
+      The groups store (v3 since 0.36.0) takes the same trip: the old
+      version parks it whole, the new one merges back what it gathered.
   (k) Sell junk's Always sell / Never sell lists (the marks in sellJunkMarks,
       the dates beside them in the store sellJunkMarkedAt): each old version
       (BASE and OLD_ALSO) loads them with every page open and keeps both as
@@ -38,7 +40,8 @@ old version and some of the new while they are being copied. So:
       byte for byte. The mixed loads (e) run on a file holding them.
 Packed records are compared as records (tests/cross_version.lua XV.Unpack
 reads them on its own); the update's own notes in store (v3, legacy lines)
-are left out of the comparisons.
+are left out of the comparisons. A store parked whole by the old version
+(packed, or at a newer version: groups) is compared in (d) and (h), not (c).
 (a) to (d) run on both clients (Era, Forever). The old version is read from
 git (`git archive BASE`); without git or the commit (a release package) the
 check says SKIP. Update BASE (and the two versions) at each release.
@@ -70,7 +73,8 @@ VERBOSE = "-v" in sys.argv
 # 0.34.6 adds none; 0.34.7 adds the group announcement settings (Groups.lua); 0.34.8,
 # 0.34.9 and 0.34.10 add none. The next version adds the Overview settings
 # (Core.lua); its two tables hold edits and the selected tab, so any value.
-NEW_KEYS = {"groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
+# 0.36.0 adds guildChatRecord (GuildChat.lua, off by default).
+NEW_KEYS = {"guildChatRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
             "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
             "groupsAnnounceInstance": "true",
             "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",
@@ -78,12 +82,21 @@ NEW_KEYS = {"groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnou
 
 # Stores the new version adds (Store.DEFS; an unversioned store is written as
 # version 2): their version line in store.v is the only trace they leave until
-# something is written to them. 0.34.5 adds none.
-NEW_STORES = ()
+# something is written to them. 0.34.5 adds none; 0.36.0 adds guildChat
+# (written only while an officer keeps guild chat).
+NEW_STORES = ("guildChat",)
 
 # Stores whose packed form is newer than the old version reads (it parks them
 # whole). 0.34.0 already reads economy and gear packed (store v3): none now.
 PACKED = ()
+
+# Stores at a version newer than the old version reads, not packed: it parks
+# them whole too and the new version merges back what it gathered meanwhile
+# (cross_version.lua XV.WithoutMerged). 0.36.0: groups v3 (its export fields;
+# Groups.MergeOlder).
+NEWER = ("groups",)
+# Every store the old version parks whole.
+PARKS = tuple(PACKED) + NEWER
 
 # Checked on its own: it must stay empty.
 SKIP_TOP = {"errorLog"}
@@ -331,21 +344,21 @@ def merged_free(xv, new_db, fresh_db):
     """new_db (normalized) without the records the old version gathered into its fresh
     stores while the packed ones were parked (fresh_db), which the update merged back."""
     out = dict(new_db)
-    for k in PACKED:
+    for k in PARKS:
         if k in out and k in fresh_db:
             out[k] = xv.WithoutMerged(k, out[k], fresh_db[k])
     return out
 
 
 def still_parked(xv, db):
-    return [f"store: {k} still parked after the update back" for k in PACKED
+    return [f"store: {k} still parked after the update back" for k in PARKS
             if xv.ParkedData(db["store"], k) != "nil" or ('["' + k + '#older') in db["store"]]
 
 
 def parked_whole(xv, old_db, new_db):
-    """The old version parks the packed stores untouched: each is new_db's, record for record."""
+    """The old version parks the packed (and newer) stores untouched: each is new_db's, record for record."""
     out = []
-    for k in PACKED:
+    for k in PARKS:
         if xv.ParkedData(old_db["store"], k) != xv.Unpack(k, new_db.get(k, "nil")):
             out.append(f"{k}: not parked whole by the old version")
     return out
@@ -708,7 +721,7 @@ def packed_round_trip(xv, A, old_files, new_files):
     C2 = run(old_files, E, OLD_VERSION)
     E2 = run(new_files, C2, NEW_VERSION)
     p += C2.problems("old, second trip") + E2.problems("new, second trip") + parked_whole(xv, C2.db, E.db) + still_parked(xv, E2.db)
-    for k in PACKED:
+    for k in PARKS:
         a = xv.WithoutMerged(k, xv.WithoutMerged(k, xv.Unpack(k, E2.db[k]), C2.db[k]), C.db[k])
         b = xv.WithoutMerged(k, xv.Unpack(k, E.db[k]), C.db[k])
         if a != b:
@@ -718,13 +731,13 @@ def packed_round_trip(xv, A, old_files, new_files):
     G = run(new_files, Bn, NEW_VERSION)
     for label, files, version in mixed_sets(old_files, new_files):
         M = run(files, Bn, version)
-        for k in PACKED:
+        for k in PARKS:
             kept = xv.Unpack(k, M.db.get(k, "nil")) in (xv.Unpack(k, Bn.db[k]), xv.Unpack(k, G.db[k]))
             if not kept and xv.ParkedData(M.db.get("store", "nil"), k) != xv.Unpack(k, Bn.db[k]):
                 p.append(f"{label}: {k} neither kept nor parked whole")
         N = run(new_files, M, NEW_VERSION)
         p += [f"{label}, then new: {x}" for x in N.problems("then new") + still_parked(xv, N.db)]
-        for k in PACKED:
+        for k in PARKS:
             a = xv.Unpack(k, N.db[k])
             if xv.ParkedData(M.db.get("store", "nil"), k) != "nil":
                 a = xv.WithoutMerged(k, a, M.db.get(k, "nil"))
@@ -758,7 +771,7 @@ def forever_names(xv, fix, archive, old_files, new_files, result):
         if fresh is not None:
             b_db = merged_free(xv, norm(xv, b_db), fresh.db)
         out = []
-        for k in diff(xv, a_db, b_db, skip=set(NEW_KEYS) | SKIP_TOP | (set() if packed else set(PACKED))):
+        for k in diff(xv, a_db, b_db, skip=set(NEW_KEYS) | SKIP_TOP | (set() if packed else set(PARKS))):
             key = k.split(":", 1)[0]
             if key == "chars" and chars_ok(xv.Diff(addon_free(a.db)["chars"], addon_free(b.db)["chars"], 20).values()):
                 continue
@@ -857,11 +870,11 @@ def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
 
     # (c) The old version on what the new one saved, against old after old:
     # the same, and the new keys still there for the way back.
-    # The packed stores are newer than the old version reads: it parks them
-    # whole and gathers into fresh ones (compared in (d)).
+    # The packed stores and groups (v3) are newer than the old version reads:
+    # it parks them whole and gathers into fresh ones (compared in (d)).
     C, D = old(Bn), old(Bo)
     p = C.problems("old after new")
-    p += diff(xv, norm(xv, D.db, True), norm(xv, C.db, True), skip=set(NEW_KEYS) | SKIP_TOP | set(PACKED))
+    p += diff(xv, norm(xv, D.db, True), norm(xv, C.db, True), skip=set(NEW_KEYS) | SKIP_TOP | set(PARKS))
     p += parked_whole(xv, C.db, Bn.db)
     p += [f"{k}: not kept by the old version" for k in NEW_KEYS if C.db.get(k) != Bn.db.get(k)]
     p += archive_diff(xv, D.archive, C.archive)

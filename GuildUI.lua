@@ -1276,7 +1276,7 @@ function GroupItems(items)
                 if joined then Put("joined", item) end
                 -- What their newest reply sounds like: live records only (a
                 -- packed one is settled, its conversation over).
-                local r = not item.cold and g.recruits[item.full]
+                local r = not item.cold and g and g.recruits[item.full]
                 local kind = r and replied and Guild.LastReplyKind(r, item.full)
                 if declined or kind == "declined" then Put("declined", item) end
                 if blocked then Put("blocked", item) end
@@ -1711,8 +1711,10 @@ end
 -- the game does not tell are a gold "?", never left out.
 ---------------------------------------------------------------------------
 local function RankItems(full)
-    local m = Guild.Data().members[full]
+    local g = Guild.Data()
+    local m = g and g.members[full]
     local items = {}
+    if not m then return items end
     for _, c in ipairs(Guild.RankChoices(full)) do
         local up = c.rank < m.rank
         local it = { label = c.name, selected = c.current, disabled = not c.current and not c.ok, why = c.why, notes = {} }
@@ -2091,6 +2093,7 @@ function UI.ProgressText()
     if not rule or not rule.on then return head .. "\nYour officers have no rule for this rank." end
     local g = Guild.Data()
     local me = Guild.Me()
+    if not g then return nil end
     local m = g.members[me]
     local daysIn = Guild.DaysIn(m)
     local off = Guild.DaysOffline(m)
@@ -2518,6 +2521,36 @@ end
 -- keys stay the names the code and the commands use: state.view is the one
 -- shown.
 ---------------------------------------------------------------------------
+-- Members › Export (officers): built by ExportUI.lua, which loads after this
+-- file. Without it (its file is new: a game restart) the tab says so. The
+-- warm-up makes only an empty holder: the tab and its list are built the
+-- first time it is shown (most players never open it, and a list made at
+-- login adds strings to the login's work).
+local function BuildExport(body)
+    local v = CreateFrame("Frame", nil, body)
+    v:SetAllPoints()
+    local real
+    local function Real()
+        if real then return real end
+        if ns.ExportUI and ns.ExportUI.BuildTab then
+            real = ns.ExportUI.BuildTab(v)
+        else
+            real = CreateFrame("Frame", nil, v)
+            real:SetAllPoints()
+            local note = Style.Text(real, "GameFontDisable", "CENTER")
+            note:SetPoint("TOPLEFT", 20, -60)
+            note:SetPoint("RIGHT", -20, 0)
+            note:SetText("The export opens after a game restart (new files).")
+            function real:Refresh() end
+            function real:Footer() return "" end
+        end
+        return real
+    end
+    function v:Refresh() return Real():Refresh() end
+    function v:Footer() return Real():Footer() end
+    return v
+end
+
 local PAGES = {
     recruit = {
         frame = "GuildWindow", title = "Recruit", nav = "recruit",
@@ -2534,6 +2567,7 @@ local PAGES = {
             { key = "promote", label = "Promotions", build = BuildPromotions },
             { key = "log", label = "Log", build = BuildLog },
             { key = "sharing", label = "Sharing", build = BuildSharing },
+            { key = "export", label = "Export", build = BuildExport },
         },
     },
 }
@@ -2583,7 +2617,7 @@ function UI.RosterViews()
 end
 
 local function Offered(view)
-    if view == "activity" then return ActivityOfficer() end
+    if view == "activity" or view == "export" then return ActivityOfficer() end
     if view == "members" then return SharedOfficer() end
     return true
 end
@@ -2659,10 +2693,16 @@ local function MakePage(pageKey)
     f.footer = Style.Text(f, "GameFontDisableSmall")
     f.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     f.footer:SetPoint("RIGHT", -PAD, 0)
-    f:HookScript("OnShow", function()
+    f:HookScript("OnShow", function(self)
         state.page = pageKey
-        Guild.RequestRoster()
-        if ns.GuildSync then ns.GuildSync.OnWindowOpen() end
+        -- One guild page at a time: the other one closes.
+        for _, other in pairs(pages) do
+            if other ~= self and other:IsShown() then other:Hide() end
+        end
+        -- A helper's error never stops the page drawing (it was left with
+        -- every tab marked and every view on top of each other).
+        ns.SafeCall(Guild.RequestRoster)
+        if ns.GuildSync then ns.SafeCall(ns.GuildSync.OnWindowOpen) end
         UI.Refresh()
     end)
     -- Leaving Invited by closing the window: the notice may come back.
@@ -2708,8 +2748,13 @@ local function Build()
     UI.frame, UI.membersFrame = recruit, members
 end
 
+-- The page being opened or open (state.page) first: a guild window left
+-- shown behind it must not take its redraw (the new one stayed undrawn,
+-- every tab marked and every view on top of each other).
 local function ShownPage()
-    for key, f in pairs(pages) do if f:IsShown() then return key, f end end
+    local f = state.page and pages[state.page]
+    if f and f:IsShown() then return state.page, f end
+    for key, w in pairs(pages) do if w:IsShown() then return key, w end end
 end
 
 -- The Recruit tab label carries the unread replies.
@@ -2733,6 +2778,8 @@ local function RefreshPage(pageKey, f)
             sw:Select(view)
         end
         f.ask:SetShown(SharedOfficer())
+        -- Officers only: everyone else keeps the four tabs.
+        f.tabs:SetHidden("export", not ActivityOfficer())
     else
         f.miniButton:SetLabel(db().guildMiniShown and "Mini window: shown" or "Mini window: hidden")
         f.miniButton:SetOn(db().guildMiniShown and true or false)
@@ -3088,16 +3135,24 @@ function RecruitUI.PageStatus()
     if waiting > 0 then return { text = waiting .. " waiting", tone = "plain" } end
     return nil
 end
-function MembersUI.PageStatus() return nil end
+-- Officers: the guild chat kept for the export, from 70% of its room.
+function MembersUI.PageStatus()
+    if ns.ExportUI and ns.ExportUI.PageStatus then return ns.ExportUI.PageStatus() end
+    return nil
+end
 
 -- Roster reads and the guild log redraw the window; the recruit scan only
 -- while the Recruit tab is open.
 -- Guild chat lines only while the Activity view is open.
 -- Frames and the long walks over the guild's history (recruits, who joined
 -- through whom) are built after login, so the first open does not stall.
-ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat" }, { shows = function(src)
+-- Groups and the kept guild chat only while the Export tab is open.
+ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat", "groups", "guildChat" }, { shows = function(src)
     if src == "guild.scan" then return UI.LiveView() end
     if src == "guild.chat" then return state.view == "activity" and pages.members ~= nil and pages.members:IsShown() end
+    if src == "groups" or src == "guildChat" then
+        return state.view == "export" and pages.members ~= nil and pages.members:IsShown()
+    end
     return true
 end,
     prebuild = function()
@@ -3182,6 +3237,11 @@ local function ChatGroup(parent, y)
         .. "more, or for a player who sounded like a yes before or was invited. A later reply that is no no takes the mark off. "
         .. "\"Not a no\" on their row puts them back. "
         .. "Not-now replies (\"maybe later\", \"too busy\") raise no notice either but mark nothing. Sends nothing.")
+    y = W.Checkbox(parent, y, "guildChatRecord", "Keep guild chat for the export",
+        "Officers and the guild master: guild chat lines you see, who was online each hour and the guild's joins, leaves, "
+        .. "kicks and rank changes are kept on this computer for the session export you copy to your guild's site. "
+        .. "Lines are removed once the site's receipt is entered. Off: no chat is kept; turning it off deletes nothing "
+        .. "already kept. Sends nothing.")
     y = W.Fine(parent, y)
     y = W.Checkbox(parent, y, "guildColorJoin", "Color \"has joined the guild\" lines in chat",
         "The game's \"<name> has joined the guild.\" line shows in green (blue with colorblind colors), so it stands out "

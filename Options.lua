@@ -221,6 +221,7 @@ Options.SETTINGS = {
     { id = "guild.set.guildReplyNotice", key = "guildReplyNotice", label = "Show a notice when a recruit whispers me", home = "settings/guild", type = "preference", notify = true },
     { id = "guild.set.guildNoticeKinds", key = "guildNoticeKinds", label = "The notice counts", home = "settings/guild", type = "preference", notify = true },
     { id = "guild.set.guildAutoNo", key = "guildAutoNo", label = "Mark clear no's as declined", home = "settings/guild", type = "preference", notify = true },
+    { id = "guild.set.guildChatRecord", key = "guildChatRecord", label = "Keep guild chat for the export", home = "settings/guild", type = "preference" },
     { id = "guild.set.guildRecruitMinLevel", key = "guildRecruitMinLevel", label = "Lowest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildRecruitMaxLevel", key = "guildRecruitMaxLevel", label = "Highest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildReinviteDays", key = "guildReinviteDays", label = "Offer again after (days)", home = "settings/guild", type = "preference", fine = true },

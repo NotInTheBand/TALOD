@@ -239,17 +239,21 @@ end
 scenarios.groups_cleanup_and_check = function()
     local now = os.time()
     MOCK.now = now
+    -- old: exported (sub set); unsent: as old, never exported, so kept.
     local old = { id = 1, c = 1, kind = "party", start = now - 400 * 86400, stop = now - 400 * 86400 + 3600, packed = true,
-        m = { "sBuddy-Mockrealm" }, names = "Buddy" }
+        m = { "sBuddy-Mockrealm" }, names = "Buddy", sub = "deadbeef" }
+    local unsent = { id = 3, c = 1, kind = "party", start = now - 390 * 86400, stop = now - 390 * 86400 + 3600, packed = true,
+        m = {}, names = "" }
     local recent = { id = 2, c = 1, kind = "raid", start = now - 86400, stop = now - 80000, packed = true, m = {}, names = "" }
-    local ns = boot(11509, { db = { store = { v = {} }, groups = { n = 3, list = { old, recent, "junk" } } } })
+    local ns = boot(11509, { db = { store = { v = {} }, groups = { n = 3, list = { old, unsent, recent, "junk" } } } })
     local G = ns.Groups
-    check(#G.Store().list == 2, "an unreadable entry set aside at load")
-    check(G.DropOld(now - 365 * 86400, false) == 1, "one older than a year")
-    check(#G.Store().list == 2, "preview removes nothing")
+    check(#G.Store().list == 3, "an unreadable entry set aside at load")
+    check(G.DropOld(now - 365 * 86400, false) == 1, "one exported group older than a year")
+    check(#G.Store().list == 3, "preview removes nothing")
     local rule = ns.Cleanup.rules.groups
     check(rule and ns.Cleanup.Preview(rule) == 1, "cleanup rule sees it")
-    check(G.DropOld(now - 365 * 86400, true) == 1 and #G.Store().list == 1 and G.Store().list[1].id == 2, "removed")
+    check(G.DropOld(now - 365 * 86400, true) == 1 and #G.Store().list == 2, "removed")
+    check(G.Store().list[1].id == 3 and G.Store().list[2].id == 2, "the group not yet exported stays")
     local m = G.Members(old)
     check(m[1].key == "Buddy-Mockrealm", "packed member reads back")
 end

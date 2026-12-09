@@ -164,6 +164,7 @@ local PAGES = {
             Tab("promotions", "Promotions", "members your rules say are due"),
             Tab("log", "Log", "joins, leaves, kicks and rank changes"),
             Tab("sharing", "Sharing", "what you share with officers"),
+            Tab("export", "Export", "officers: groups and guild chat for your guild's bot"),
         } },
     { key = "audit", label = "Audit", group = "Guild", glyph = "scale", module = "AuditUI", section = "audit",
         desc = "Gold and activity from the game's statistics, for you and members who share: flags gold that looks bought.",
@@ -422,7 +423,7 @@ local STATUS_SOURCES = {
     prof = { "skills", "crafts", "crafttrack" },
     loot = { "loot", "lootSeen", "lootItems" },
     recruit = { "guild", "guild.replies", "guild.chat" },
-    members = {},
+    members = { "guildChat" },     -- the export tag: guild chat storage 70% and over
     audit = { "audit", "guild" },
     about = {},
 }
@@ -563,7 +564,7 @@ local FALLBACK = {
         return ShowOld("GuildUI", ({ find = "recruit", invited = "invited", results = "recruiters" })[tab] or "recruit")
     end,
     members = function(tab, view)
-        local v = ({ roster = "roster", promotions = "promote", log = "log", sharing = "sharing" })[tab] or "roster"
+        local v = ({ roster = "roster", promotions = "promote", log = "log", sharing = "sharing", export = "export" })[tab] or "roster"
         if v == "roster" and view == "Activity" then v = "activity" elseif v == "roster" and view == "Shared" then v = "members" end
         return ShowOld("GuildUI", v)
     end,

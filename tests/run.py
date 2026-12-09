@@ -8,6 +8,7 @@ in a fresh Lua 5.1 state per scenario. Requires `pip install lupa`.
     python tests/run.py --replies FILE  # also guild_reply_samples: real replies kept outside the repository
     python tests/run.py --root <staging>/TALOD  # another copy; from a plain copy (no .git) the git-only checks are skipped and reported
 """
+import os
 import pathlib
 import re
 import sys
@@ -1267,6 +1268,40 @@ def game_names_check():
     return problems
 
 
+def bundle_check(folder, verbose):
+    """session_check.py check on every bundle the scenarios wrote, and its receipt
+    codes against the addon's (<name>.codes). Returns failures and bundles checked."""
+    import subprocess
+    bad = 0
+    names = sorted(f for f in os.listdir(folder) if f.endswith(".txt")) if os.path.isdir(folder) else []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for f in names:
+        path = os.path.join(folder, f)
+        c = subprocess.run([sys.executable, str(TESTS / "session_check.py"), "check", path], capture_output=True,
+                           text=True, creationflags=flags)
+        if c.returncode != 0:
+            print("SESSION FAIL", f, (c.stdout + c.stderr).strip())
+            bad += 1
+            continue
+        codes = os.path.join(folder, f[:-4] + ".codes")
+        if os.path.exists(codes):
+            r = subprocess.run([sys.executable, str(TESTS / "session_check.py"), "receipt", path], capture_output=True,
+                               text=True, creationflags=flags)
+            theirs = dict(l.split(None, 1) for l in r.stdout.splitlines() if l.strip())
+            ours = dict(l.split(None, 1) for l in open(codes, encoding="utf-8").read().splitlines() if l.strip())
+            both = [k for k in theirs if k in ours]
+            differ = [k for k in both if theirs[k].strip() != ours[k].strip()]
+            if r.returncode != 0 or not both or differ:
+                print("SESSION FAIL", f, "receipt codes differ:", differ or r.stdout.strip())
+                bad += 1
+                continue
+        if verbose:
+            print("     bundle " + f + ": checker OK")
+    if names:
+        print(("PASS " if not bad else "FAIL ") + "session_bundles_checked (%d)" % len(names))
+    return bad, len(names)
+
+
 def main():
     verbose = "-v" in sys.argv
     failures = 0
@@ -1298,6 +1333,13 @@ def main():
         failures += 1
     for problem in keyguard_check():
         print("KEYGUARD FAIL", problem)
+        failures += 1
+    # The session bundle checker's own cases (tests/session_check.py, written from the format specs).
+    import subprocess
+    check = subprocess.run([sys.executable, str(TESTS / "session_check.py"), "--self-test"], capture_output=True,
+                           text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if check.returncode != 0:
+        print("SESSION FAIL", (check.stdout + check.stderr).strip())
         failures += 1
     for problem in release_check():
         print("RELEASE FAIL", problem)
@@ -1348,6 +1390,15 @@ def main():
                 print("FAIL " + n + " (no such scenario)")
                 failures += 1
     total = len(names) + (len([n for n in only if n not in SCENARIOS and not n.startswith("version_net")]) if only else 0)
+    # The bundle scenarios write every bundle the addon built here; each one
+    # then goes through the independent checker (TALOD_BUNDLE_DIR set by hand
+    # keeps them where it points).
+    import shutil, tempfile
+    bundle_dir = os.environ.get("TALOD_BUNDLE_DIR") or ""
+    bundle_tmp = None
+    if not bundle_dir:
+        bundle_tmp = bundle_dir = tempfile.mkdtemp(prefix="talod-bundles-")
+        os.environ["TALOD_BUNDLE_DIR"] = bundle_dir
     for name in names:
         if name == REPLY_SAMPLES_SCENARIO and reply_samples() is None:
             print("SKIP " + name + " (no --replies file)")
@@ -1356,6 +1407,11 @@ def main():
         ok, err = run(name, verbose)
         print(("PASS " if ok else "FAIL ") + name + ("" if ok else "\n     " + err))
         failures += 0 if ok else 1
+    nb, ran = bundle_check(bundle_dir, verbose)
+    failures, total = failures + nb, total + ran
+    if bundle_tmp:
+        del os.environ["TALOD_BUNDLE_DIR"]
+        shutil.rmtree(bundle_tmp, ignore_errors=True)
     # Saved data across the update from the last release and back, and
     # /reloads during the copy (tests/cross_version.py). --no-cross skips it.
     if "--no-cross" not in sys.argv and not only:

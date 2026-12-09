@@ -31,6 +31,25 @@
 -- chatHidden, chatDrop, loot = { "t|who|link|count" }, deaths, hidden }.
 -- m: open session { [Name-Realm] = member }; closed { packed member strings }
 -- (MEMBER_FIELDS, Store.PackList with "|"; read with Groups.Members).
+--
+-- Store v3 (the session export, Export.lua) adds per record, all optional, so
+-- v2 code reads a v3 record as it always did:
+--   me    = { cls, lvl, g, gr, sub }: your own facts while grouped (you are
+--           never in m; the export needs your own line).
+--   so    = the server-time offset in seconds (GetServerTime() - time(),
+--           rounded to 60), measured once: at close, or at the first export of
+--           an older record. Every exported time of the record uses this one
+--           value, so an export of the same record gives the same bytes.
+--   sub   = the bundle checksum whose receipt confirmed the record; nil = not
+--           submitted yet. Unsubmitted records are never dropped by count or
+--           by the cleanup rule, only by the byte cap UNSENT_CAP (oldest first,
+--           one chat line).
+--   marks = { [key] = "BENCH,LATE,EARLY" } officer marks ("" = cleared by the
+--           officer, so the LATE / EARLY pre-fill leaves it alone),
+--   notes = { [key] = text }, bench = { "Name-Realm" } (benched, never seen in
+--           the group).
+-- groups.exports = the last EXPORTS_KEPT bundles built ({ crc, to, rows, at,
+-- c, ids, starts, chat }), for the receipt check.
 
 local ADDON_NAME, ns = ...
 local S = ns.Secret
@@ -49,8 +68,19 @@ local MAX_SESSIONS = 500
 local MAX_CHAT = 1000          -- lines per session (the oldest go first; counted in chatDrop)
 local MAX_EVENTS = 600
 local MAX_LOOT = 400
+-- Unsubmitted records (not yet confirmed by a receipt) are kept whatever
+-- their number or age, up to about this many bytes of estimated saved size.
+local UNSENT_CAP = 1024 * 1024
+local MARK_WINDOW = 600        -- LATE / EARLY pre-fill: joined later / left earlier than this
+local MARK_ORDER = { "BENCH", "LATE", "EARLY" }
 
 Groups.MAX_CHAT = MAX_CHAT
+Groups.MAX_SESSIONS = MAX_SESSIONS
+Groups.UNSENT_CAP = UNSENT_CAP
+Groups.MARK_WINDOW = MARK_WINDOW
+Groups.MARK_ORDER = MARK_ORDER
+-- The groups store version this file reads (Store.DEFS needs it before migrating).
+Groups.READS = { groups = 3 }
 
 local function db() return ns.DB() end
 
@@ -166,6 +196,156 @@ local function NameList(s)
     return table.concat(names, " ")
 end
 
+---------------------------------------------------------------------------
+-- Submitted records and the byte cap
+---------------------------------------------------------------------------
+-- The server-time offset (GetServerTime() - time()) rounded to 60 s; 0 on a
+-- client without GetServerTime; nil when the game gives no readable value.
+function Groups.Offset()
+    if type(GetServerTime) ~= "function" then return 0 end
+    local st = S.Call(GetServerTime)
+    local now = time()
+    if type(st) ~= "number" or st ~= st or type(now) ~= "number" then return nil end
+    return math.floor((st - now) / 60 + 0.5) * 60
+end
+
+-- The record's stored offset, measured and stored now when it has none yet
+-- (an older record at its first export). nil when it cannot be measured.
+function Groups.RecordOffset(s)
+    if type(s.so) == "number" then return s.so end
+    local so = Groups.Offset()
+    if so then s.so = so end
+    return so
+end
+
+function Groups.IsSubmitted(s) return type(s) == "table" and type(s.sub) == "string" and s.sub ~= "" end
+
+function Groups.MarkSubmitted(s, crc)
+    if type(s) ~= "table" or type(crc) ~= "string" or crc == "" then return false end
+    s.sub = crc
+    s.chg = nil
+    Changed()
+    return true
+end
+
+-- "Include again": the record goes in the next export.
+function Groups.IncludeAgain(s)
+    if not Groups.IsSubmitted(s) then return false end
+    s.sub = nil
+    s.chg = nil
+    Changed()
+    return true
+end
+
+-- Marks, a note or the bench edited after the bot has the record: the
+-- officer sees "Changed after export" and decides whether to send it again.
+local function Edited(s) if Groups.IsSubmitted(s) then s.chg = true end end
+function Groups.ChangedAfterExport(s) return Groups.IsSubmitted(s) and s.chg == true end
+
+-- The marks the pre-fill gave a member ("LATE", "LATE,EARLY"; "" when the
+-- officer has set them since or none were filled in).
+function Groups.AutoMarks(s, key)
+    local a = type(s) == "table" and type(s.auto) == "table" and s.auto[key]
+    return type(a) == "string" and a or ""
+end
+
+-- Estimated saved size of a closed record in bytes (a Lua string costs about
+-- its length plus a header, a table entry about 40 bytes). Kept per record in
+-- a weak table: closed records change only through the officer's edits below,
+-- which forget it.
+local sizes = setmetatable({}, { __mode = "k" })
+local function StrCost(v) return type(v) == "string" and (#v + 40) or 16 end
+function Groups.RecordSize(s)
+    if type(s) ~= "table" then return 0 end
+    local n = sizes[s]
+    if n then return n end
+    n = 400
+    for _, field in ipairs({ "m", "chat", "ev", "loot", "bench" }) do
+        local list = s[field]
+        if type(list) == "table" then
+            for _, v in pairs(list) do
+                if type(v) == "table" then n = n + 200 + #MEMBER_FIELDS * 24 else n = n + StrCost(v) end
+            end
+        end
+    end
+    for _, field in ipairs({ "marks", "notes", "zones", "zi" }) do
+        local map = s[field]
+        if type(map) == "table" then
+            for k, v in pairs(map) do n = n + StrCost(k) + StrCost(v) end
+        end
+    end
+    n = n + StrCost(s.names) + StrCost(s.zone) + StrCost(s.leader)
+    for _, z in ipairs(type(s.zl) == "table" and s.zl or {}) do n = n + StrCost(z) end
+    sizes[s] = n
+    return n
+end
+local function Forget(s) sizes[s] = nil end
+
+-- Estimated bytes of the closed records not yet submitted.
+function Groups.UnsentBytes()
+    local n = 0
+    for _, s in ipairs(Store().list) do
+        if not Groups.IsSubmitted(s) then n = n + Groups.RecordSize(s) end
+    end
+    return n
+end
+
+local capWarned = false
+-- After a record is added: past MAX_SESSIONS the oldest submitted records go
+-- (never an unsubmitted one: it has not reached the guild yet); past
+-- UNSENT_CAP bytes of unsubmitted records the oldest of those go, with one
+-- chat line a session. Returns how many went.
+function Groups.Trim()
+    local d = Store()
+    local list, gone = d.list, 0
+    local over = #list - (Groups.MAX_SESSIONS or MAX_SESSIONS)
+    if over > 0 then
+        local keep = {}
+        for _, s in ipairs(list) do
+            if over > 0 and Groups.IsSubmitted(s) then over, gone = over - 1, gone + 1 else keep[#keep + 1] = s end
+        end
+        if gone > 0 then d.list, list = keep, keep end
+    end
+    local cap = Groups.UNSENT_CAP or UNSENT_CAP
+    local unsent = Groups.UnsentBytes()
+    if unsent > cap then
+        local keep, dropped = {}, 0
+        for _, s in ipairs(list) do
+            if unsent > cap and not Groups.IsSubmitted(s) then
+                unsent = unsent - Groups.RecordSize(s)
+                dropped = dropped + 1
+            else
+                keep[#keep + 1] = s
+            end
+        end
+        d.list = keep
+        gone = gone + dropped
+        if dropped > 0 and not capWarned then
+            capWarned = true
+            ns.Print("party and raid history not yet exported is full: the oldest " .. dropped .. " group"
+                .. (dropped == 1 and " was" or "s were") .. " removed. Export them to keep them.")
+        end
+    end
+    if gone > 0 then Changed() end
+    return gone
+end
+
+-- A closed record's members packed (also for records merged back from an
+-- older version's store).
+local function PackRecord(s)
+    s.names = NameList(s)
+    local packed = {}
+    for key, m in pairs(s.m) do
+        m.here, m.key = nil, key
+        local p = PackMember(m)
+        if p then packed[#packed + 1] = p end
+    end
+    s.m, s.packed = packed, true
+    if s.ev and #s.ev == 0 then s.ev = nil end
+    if s.chat and #s.chat == 0 then s.chat = nil end
+    if s.loot and #s.loot == 0 then s.loot = nil end
+end
+
 local function Close(s, stop)
     local d = Store()
     if d.cur == s then d.cur = nil end
@@ -178,22 +358,199 @@ local function Close(s, stop)
         Changed()
         return nil
     end
-    s.names = NameList(s)
-    local packed = {}
-    for key, m in pairs(s.m) do
-        m.here, m.key = nil, key
-        local p = PackMember(m)
-        if p then packed[#packed + 1] = p end
-    end
-    s.m, s.packed = packed, true
-    if #s.ev == 0 then s.ev = nil end
-    if #s.chat == 0 then s.chat = nil end
-    if #s.loot == 0 then s.loot = nil end
-    Push(d.list, s, MAX_SESSIONS)
+    -- Measured once, now: the record's export times never move afterwards.
+    if s.so == nil then s.so = Groups.Offset() end
+    PackRecord(s)
+    d.list[#d.list + 1] = s
+    Groups.Trim()
     Changed()
     return s
 end
 Groups.Close = Close
+
+-- Store merge (Store.DEFS groups.merge): what an older version gathered while
+-- this store was parked, added back. Its records get new ids after ours. Its
+-- open record becomes ours only when we have none open and it started at or
+-- after the last stop we hold (it is newer than all of ours); else it is closed
+-- as it was. A stale one taken over is closed by the RESUME check next step.
+function Groups.MergeOlder(d, older)
+    if type(d) ~= "table" or type(older) ~= "table" then return end
+    d.list = d.list or {}
+    d.n = tonumber(d.n) or 0
+    local add = {}
+    for _, s in ipairs(type(older.list) == "table" and older.list or {}) do
+        if type(s) == "table" then add[#add + 1] = s end
+    end
+    local cur = type(older.cur) == "table" and older.cur or nil
+    local lastStop = -math.huge
+    for _, s in ipairs(d.list) do
+        local t = type(s) == "table" and tonumber(s.stop or s.last or s.start)
+        if t and t > lastStop then lastStop = t end
+    end
+    if cur and d.cur == nil and (tonumber(cur.start) or -math.huge) >= lastStop then
+        d.n = d.n + 1
+        cur.id = d.n
+        d.cur = cur
+    elseif cur then
+        cur.stop = cur.stop or cur.last or cur.start
+        for _, m in pairs(cur.m or {}) do if type(m) == "table" and not m.left then m.left = cur.stop end end
+        if not cur.packed then PackRecord(cur) end
+        add[#add + 1] = cur
+    end
+    table.sort(add, function(a, b) return (tonumber(a.start) or 0) < (tonumber(b.start) or 0) end)
+    for _, s in ipairs(add) do
+        d.n = d.n + 1
+        s.id = d.n
+        d.list[#d.list + 1] = s
+    end
+    -- Oldest first, as Close keeps them.
+    table.sort(d.list, function(a, b)
+        local ta, tb = a.stop or a.last or a.start or 0, b.stop or b.last or b.start or 0
+        if ta ~= tb then return ta < tb end
+        return (a.id or 0) < (b.id or 0)
+    end)
+end
+
+---------------------------------------------------------------------------
+-- Officer marks, notes and bench (the session export's R and B lines)
+---------------------------------------------------------------------------
+local MARK_KNOWN = { BENCH = true, LATE = true, EARLY = true }
+
+-- "BENCH,LATE,EARLY" in that order, each once, unknown tokens dropped; from a
+-- string or a list of tokens.
+function Groups.NormalMarks(v)
+    local has = {}
+    if type(v) == "string" then
+        for t in v:upper():gmatch("[A-Z]+") do if MARK_KNOWN[t] then has[t] = true end end
+    elseif type(v) == "table" then
+        for k, t in pairs(v) do
+            if type(t) == "string" and MARK_KNOWN[t:upper()] then has[t:upper()] = true end
+            if type(k) == "string" and t == true and MARK_KNOWN[k:upper()] then has[k:upper()] = true end
+        end
+    end
+    local out = {}
+    for _, t in ipairs(MARK_ORDER) do if has[t] then out[#out + 1] = t end end
+    return table.concat(out, ",")
+end
+
+-- A member's marks as exported ("" when none).
+function Groups.Marks(s, key)
+    local m = type(s) == "table" and type(s.marks) == "table" and s.marks[key]
+    return type(m) == "string" and Groups.NormalMarks(m) or ""
+end
+
+function Groups.SetMarks(s, key, marks)
+    if type(s) ~= "table" or type(key) ~= "string" or key == "" then return false end
+    s.marks = type(s.marks) == "table" and s.marks or {}
+    s.marks[key] = Groups.NormalMarks(marks)
+    -- The officer's own choice from now on: "auto" never comes back.
+    if type(s.auto) == "table" then
+        s.auto[key] = nil
+        if next(s.auto) == nil then s.auto = nil end
+    end
+    Edited(s)
+    Forget(s)
+    Changed()
+    return true
+end
+
+-- Cleared by the officer: kept as "" so the pre-fill does not put a mark back.
+function Groups.ClearMarks(s, key) return Groups.SetMarks(s, key, "") end
+
+function Groups.ToggleMark(s, key, token)
+    token = type(token) == "string" and token:upper() or nil
+    if not token or not MARK_KNOWN[token] then return false end
+    local cur = Groups.Marks(s, key)
+    local has = (("," .. cur .. ","):find("," .. token .. ",", 1, true)) ~= nil
+    if has then
+        cur = ("," .. cur .. ","):gsub("," .. token .. ",", ",")
+    else
+        cur = cur .. "," .. token
+    end
+    return Groups.SetMarks(s, key, cur)
+end
+
+function Groups.Note(s, key)
+    local n = type(s) == "table" and type(s.notes) == "table" and s.notes[key]
+    return type(n) == "string" and n or ""
+end
+
+-- An empty text removes the note.
+function Groups.SetNote(s, key, text)
+    if type(s) ~= "table" or type(key) ~= "string" or key == "" then return false end
+    s.notes = type(s.notes) == "table" and s.notes or {}
+    if type(text) ~= "string" or text == "" then s.notes[key] = nil else s.notes[key] = text end
+    if next(s.notes) == nil then s.notes = nil end
+    Edited(s)
+    Forget(s)
+    Changed()
+    return true
+end
+
+function Groups.Bench(s) return type(s) == "table" and type(s.bench) == "table" and s.bench or {} end
+
+-- A benched player (never seen in the group): "Name-Realm" the server's way.
+function Groups.AddBench(s, key, note)
+    if type(s) ~= "table" or type(key) ~= "string" or key == "" then return false end
+    s.bench = type(s.bench) == "table" and s.bench or {}
+    for _, k in ipairs(s.bench) do if k == key then
+        if note ~= nil then Groups.SetNote(s, key, note) end
+        return false
+    end end
+    s.bench[#s.bench + 1] = key
+    if note ~= nil then Groups.SetNote(s, key, note) end
+    Edited(s)
+    Forget(s)
+    Changed()
+    return true
+end
+
+function Groups.RemoveBench(s, key)
+    if type(s) ~= "table" or type(s.bench) ~= "table" then return false end
+    for i = #s.bench, 1, -1 do
+        if s.bench[i] == key then
+            table.remove(s.bench, i)
+            if #s.bench == 0 then s.bench = nil end
+            Edited(s)
+            Forget(s)
+            Changed()
+            return true
+        end
+    end
+    return false
+end
+
+-- LATE (joined more than MARK_WINDOW after the start) and EARLY (left more
+-- than MARK_WINDOW before the end) for members the officer has not marked
+-- yet; a member with marks, or marks cleared (""), is left alone. Returns how
+-- many members got a mark.
+function Groups.PrefillMarks(s)
+    if type(s) ~= "table" or not s.packed then return 0 end
+    local start, stop = s.start, s.stop or s.last
+    if type(start) ~= "number" or type(stop) ~= "number" then return 0 end
+    local n = 0
+    for _, m in ipairs(Groups.Members(s)) do
+        local key = m.key
+        if type(key) == "string" and not (type(s.marks) == "table" and s.marks[key] ~= nil) then
+            local t = {}
+            if type(m.join) == "number" and m.join > start + MARK_WINDOW then t[#t + 1] = "LATE" end
+            if type(m.left) == "number" and m.left < stop - MARK_WINDOW then t[#t + 1] = "EARLY" end
+            if #t > 0 then
+                s.marks = type(s.marks) == "table" and s.marks or {}
+                s.marks[key] = Groups.NormalMarks(t)
+                -- Shown as "auto" in the marks editor until the officer clicks.
+                s.auto = type(s.auto) == "table" and s.auto or {}
+                s.auto[key] = s.marks[key]
+                n = n + 1
+            end
+        end
+    end
+    if n > 0 then
+        Forget(s)
+        Changed()
+    end
+    return n
+end
 
 -- Ends the open session now (tests, the window's End button).
 function Groups.End()
@@ -230,7 +587,18 @@ local function ReadMember(s, unit, raidIndex, now, clock)
     -- "Unknown") has not left: it stays its last member, nothing else is read.
     if existsHidden then return SlotKey(s, unit) end
     if not exists then return nil end
-    if S.Call(UnitIsUnit, unit, "player") then return nil end
+    if S.Call(UnitIsUnit, unit, "player") then
+        -- You are not a member of your own record; your raid subgroup is kept
+        -- apart for the export's own line (the slot the roster pass is on).
+        if raidIndex and GetRaidRosterInfo then
+            local _, _, subgroup = S.CallMulti(3, GetRaidRosterInfo, raidIndex)
+            if Num(subgroup) then
+                s.me = s.me or {}
+                s.me.sub = subgroup
+            end
+        end
+        return nil
+    end
     local key = UnitKey(unit)
     if not key then
         local last = SlotKey(s, unit)
@@ -348,6 +716,27 @@ local function ReadZone(s, dt)
     end
 end
 
+-- Your own class, level and guild while grouped (once per pass): the export
+-- gives your own line from the record, not from what you are at export time.
+-- A hidden value leaves the last one read.
+local function ReadSelf(s)
+    if s.c ~= nil and s.c ~= ns.Store.Me() then return end
+    local me = s.me or {}
+    local _, classFile = S.CallMulti(2, UnitClass, "player")
+    if type(classFile) == "string" and classFile ~= "" then me.cls = classFile end
+    local level = S.Call(UnitLevel, "player")
+    if Num(level) and level > 0 then me.lvl = level end
+    if GetGuildInfo then
+        local guild, rankName = S.CallMulti(2, GetGuildInfo, "player")
+        if type(guild) == "string" and guild ~= "" then
+            me.g, me.gr = guild, type(rankName) == "string" and rankName or nil
+        elseif guild == nil and IsInGuild and S.Call(IsInGuild) == false then
+            me.g, me.gr = nil, nil
+        end
+    end
+    s.me = me
+end
+
 local function Step()
     local d = db()
     if not d then return end
@@ -397,6 +786,7 @@ local function Step()
     if not pass and clock - passAt >= STEP then
         passAt = clock
         pass = { units = Units(kind, size), i = 1, seen = {} }
+        ReadSelf(s)
     end
     if pass then
         local reads = 0
@@ -641,19 +1031,20 @@ function Groups.Delete(id)
     return false
 end
 
--- Cleanup rule: closed sessions that ended before cutoff.
+-- Cleanup rule: closed sessions that ended before cutoff. A record not yet
+-- submitted stays (only the byte cap, Groups.Trim, removes those).
 function Groups.DropOld(cutoff, apply)
     local d = Store()
     local keep, n = {}, 0
     for _, s in ipairs(d.list) do
-        if (s.stop or s.last or s.start) < cutoff then n = n + 1 else keep[#keep + 1] = s end
+        if (s.stop or s.last or s.start) < cutoff and Groups.IsSubmitted(s) then n = n + 1 else keep[#keep + 1] = s end
     end
     if apply and n > 0 then d.list = keep end
     return n
 end
 
 ns.Cleanup.Add({ id = "groups", label = "Party and raid history", source = "groups",
-    desc = "Groups you were in: members, where, chat and loot. The open group is never removed.",
+    desc = "Groups you were in: members, where, chat and loot. The open group, and groups not yet exported, are never removed.",
     days = 365, min = 30, max = 1080, step = 30,
     run = function(cutoff, apply) return Groups.DropOld(cutoff, apply) end })
 

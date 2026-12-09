@@ -372,6 +372,397 @@ local function BuildHistory(parent)
 end
 
 ---------------------------------------------------------------------------
+-- Officers: marks, notes and the bench of one closed group (the export
+-- carries them). Everyone else sees the plain member list.
+---------------------------------------------------------------------------
+local NOTE_MAX = 80
+local MARK_BUTTONS = { { "BENCH", 44 }, { "LATE", 58 }, { "EARLY", 64 } }
+local MARK_WORD = { BENCH = "benched", LATE = "late", EARLY = "early" }
+-- Columns left of the toggles: title, width.
+local MARK_COLS = { { "Name", 128 }, { "Class", 60 }, { "Lvl", 26 }, { "Rank", 70 }, { "Joined", 40 }, { "Left", 40 }, { "Time", 46 } }
+local MROW = 24
+
+local function Officer()
+    return ns.Guild ~= nil and ns.Guild.Mine() ~= nil and ns.GuildActivity ~= nil and ns.GuildActivity.IAmOfficer() and true or false
+end
+
+local function HasMark(marks, token) return (("," .. marks .. ","):find("," .. token .. ",", 1, true)) ~= nil end
+
+-- Counts for the summary line.
+local function MarkCounts(s)
+    local bench, late, early = #Groups.Bench(s), 0, 0
+    for _, m in ipairs(Groups.Members(s)) do
+        local marks = Groups.Marks(s, m.key)
+        if HasMark(marks, "BENCH") then bench = bench + 1 end
+        if HasMark(marks, "LATE") then late = late + 1 end
+        if HasMark(marks, "EARLY") then early = early + 1 end
+    end
+    return bench, late, early
+end
+
+-- Letters, not bytes: the field's limit counts letters (accents are two bytes).
+local function Letters(s) return select(2, s:gsub("[^\128-\191]", "")) end
+-- A pasted or typed text past the limit is cut at a whole letter.
+local function CutLetters(s, n)
+    local count, i = 0, 1
+    while i <= #s do
+        local c = s:byte(i)
+        local size = c >= 240 and 4 or c >= 224 and 3 or c >= 192 and 2 or 1
+        count = count + 1
+        if count > n then return s:sub(1, i - 1) end
+        i = i + size
+    end
+    return s
+end
+UI.CutLetters = CutLetters
+
+local function NoteCounter(fs, n)
+    local tone = n >= NOTE_MAX and "danger" or n >= 70 and "threshold" or "muted"
+    fs:SetText(Style.ToneHex(tone) .. n .. "/" .. NOTE_MAX .. "|r")
+end
+
+-- The note field: one line, 80 letters, saved on Enter or leaving it. A
+-- redraw never overwrites the field while the officer types in it.
+local function NoteBox(parent, onSave)
+    local box = Style.SearchBox(parent, function() end, "add a note")
+    if box.SetMaxLetters then box:SetMaxLetters(NOTE_MAX) end
+    box.count = Style.Text(parent, "GameFontDisableSmall", "RIGHT")
+    box.count:SetWidth(40)
+    box:SetScript("OnTextChanged", function(self)
+        local text = self:GetText() or ""
+        self.hint:SetShown(text == "")
+        self.clear:SetShown(text ~= "")
+        local n = Letters(text)
+        NoteCounter(self.count, n)
+        self.count:SetShown(self:HasFocus() or n >= 70)
+    end)
+    box:HookScript("OnEditFocusGained", function(self) self.count:Show() end)
+    box:HookScript("OnEditFocusLost", function(self)
+        if self.filling then return end
+        local text = CutLetters((self:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", ""), NOTE_MAX)
+        if text ~= self.saved then
+            self.saved = text
+            onSave(self, text)
+        end
+        local n = Letters(text)
+        NoteCounter(self.count, n)
+        self.count:SetShown(n >= 70)
+    end)
+    box:HookScript("OnEnter", function(self)
+        ns.Tooltip.Text(self, { "Note", "One line, up to " .. NOTE_MAX .. " letters. Saved on Enter or when you leave the field.",
+            Muted("^ and | become spaces when exported.") })
+    end)
+    box:HookScript("OnLeave", function() ns.Tooltip.Hide() end)
+    function box:Put(text)
+        text = text or ""
+        if self:HasFocus() then return end
+        self.saved = text
+        if (self:GetText() or "") ~= text then
+            self.filling = true
+            self:SetText(text)
+            self.filling = nil
+        end
+        local n = Letters(text)
+        NoteCounter(self.count, n)
+        self.count:SetShown(n >= 70)
+    end
+    return box
+end
+
+-- One toggle's look and tooltip for a member.
+local function MarkTip(token, m, s, on, auto)
+    local lines = {}
+    local start, stop = s.start, s.stop or s.last
+    local window = math.floor(Groups.MARK_WINDOW / 60)
+    if token == "LATE" and type(m.join) ~= "number" then
+        lines = { "Late", "Join time unknown: not filled in.", Muted(on and "Click: not late" or "Click: mark late") }
+    elseif token == "EARLY" and type(m.left) ~= "number" and m.left ~= nil then
+        lines = { "Left early", "Leave time unknown: not filled in.", Muted(on and "Click: not early" or "Click: mark left early") }
+    elseif auto and token == "LATE" then
+        lines = { "Late (filled in)", "Joined " .. Clock(m.join) .. ", " .. math.floor((m.join - start) / 60) .. " min after the start.",
+            "More than " .. window .. " min after the start counts as late. You can change it.", Muted("Click: not late") }
+    elseif auto and token == "EARLY" then
+        lines = { "Left early (filled in)", "Left " .. Clock(m.left) .. ", " .. math.floor((stop - m.left) / 60) .. " min before the end.",
+            "More than " .. window .. " min before the end counts as early. You can change it.", Muted("Click: not early") }
+    else
+        local word = MARK_WORD[token]
+        lines = { token:sub(1, 1) .. token:sub(2):lower(), on and ("Marked " .. word .. " by you.") or ("Not " .. word .. "."),
+            Muted(on and ("Click: not " .. word) or ("Click: mark " .. word)) }
+    end
+    return lines
+end
+
+local function MakeMarkRow(panel, i)
+    local r = CreateFrame("Frame", nil, panel.rows)
+    r:SetHeight(MROW)
+    r.cells = {}
+    local x = 4
+    for c, col in ipairs(MARK_COLS) do
+        local fs = Style.Text(r, "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", x, 0)
+        fs:SetWidth(col[2])
+        r.cells[c] = fs
+        x = x + col[2] + 6
+    end
+    r.toggles = {}
+    for t, def in ipairs(MARK_BUTTONS) do
+        local token = def[1]
+        local b = Style.Button(r, token, def[2], function()
+            if r.member and panel.s then
+                Groups.ToggleMark(panel.s, r.member.key, token)
+                UI.Refresh()
+            end
+        end, function() return r.tips and r.tips[token] or nil end, { small = true, title = "" })
+        b:SetPoint("LEFT", x, 0)
+        x = x + def[2] + 4
+        r.toggles[token] = b
+    end
+    r.note = NoteBox(r, function(_, text)
+        if r.member and panel.s then Groups.SetNote(panel.s, r.member.key, text) end
+    end)
+    r.note:SetPoint("LEFT", x + 2, 0)
+    r.note:SetPoint("RIGHT", -44, 0)
+    r.note.count:SetPoint("RIGHT", -2, 0)
+    return r
+end
+
+local function FillMarkRow(r, m, s)
+    r.member = m
+    local start, stop = s.start, s.stop or s.last
+    local auto = Groups.AutoMarks(s, m.key)
+    local marks = Groups.Marks(s, m.key)
+    local lateAuto, earlyAuto = HasMark(auto, "LATE"), HasMark(auto, "EARLY")
+    r.cells[1]:SetText(Name(m.key, m.cls))
+    r.cells[2]:SetText(Muted(ns.ClassName(m.cls) or "?"))
+    r.cells[3]:SetText(m.lvl and tostring(m.lvl) or ns.UNKNOWN)
+    r.cells[4]:SetText(m.gr and Muted(m.gr) or Muted("-"))
+    -- The time that filled a mark in is in the threshold tone.
+    local joined = type(m.join) == "number" and Clock(m.join) or ns.UNKNOWN
+    if lateAuto then joined = Style.ToneHex("threshold") .. joined .. "|r" end
+    r.cells[5]:SetText(joined)
+    local left = type(m.left) == "number" and Clock(m.left) or (m.left == nil and Muted(Clock(stop)) or ns.UNKNOWN)
+    if earlyAuto then left = Style.ToneHex("threshold") .. left .. "|r" end
+    r.cells[6]:SetText(left)
+    r.cells[7]:SetText(m.secs and Dur(m.secs) or ns.UNKNOWN)
+    r.tips = {}
+    for _, def in ipairs(MARK_BUTTONS) do
+        local token = def[1]
+        local b = r.toggles[token]
+        local on = HasMark(marks, token)
+        local isAuto = (token == "LATE" and lateAuto) or (token == "EARLY" and earlyAuto)
+        local label = token
+        if token == "LATE" and type(m.join) ~= "number" then label = "LATE ?"
+        elseif on and isAuto then label = token .. " auto" end
+        b:SetLabel(label)
+        b:SetOn(on)
+        r.tips[token] = MarkTip(token, m, s, on, isAuto and on)
+    end
+    r.note:Put(Groups.Note(s, m.key))
+end
+
+-- The bench card: benched players with their notes, and Add.
+local function BuildBench(panel)
+    local card = Style.Card(panel, "Benched, not in the group")
+    card:SetPoint("BOTTOMLEFT", 0, 0)
+    card:SetPoint("BOTTOMRIGHT", 0, 0)
+    card:SetHeight(128)
+    card.sub:SetText(Muted("From your roster, or type a name."))
+    local c = card.content
+    local listHolder = CreateFrame("Frame", nil, c)
+    listHolder:SetPoint("TOPLEFT", 0, 0)
+    listHolder:SetPoint("BOTTOMLEFT", 0, 0)
+    listHolder:SetPoint("RIGHT", c, "CENTER", 30, 0)
+    card.list = Style.List(listHolder, { colWidths = { 150 }, rowButtonWidth = 24,
+        itemKey = function(item) return item.key end,
+        menu = function(item)
+            if not item.key then return nil end
+            return { title = Groups.Short(item.key), sub = "Benched, not in the group",
+                items = { { label = "Remove from the bench", tone = "bad", pick = function()
+                    if panel.s then Groups.RemoveBench(panel.s, item.key) UI.Refresh() end
+                end } } }
+        end,
+        rowButton = function(item)
+            if not item.key then return nil end
+            return { label = "×", width = 24, tooltip = "Remove " .. Groups.Short(item.key) .. " from the bench.",
+                onClick = function() if panel.s then Groups.RemoveBench(panel.s, item.key) UI.Refresh() end end }
+        end })
+
+    local right = CreateFrame("Frame", nil, c)
+    right:SetPoint("TOPLEFT", listHolder, "TOPRIGHT", 10, 0)
+    right:SetPoint("BOTTOMRIGHT", -4, 0)
+    card.name = Style.SearchBox(right, function(text) card:Suggest(text) end, "Name or Name-Realm")
+    card.name:SetPoint("TOPLEFT", 0, -2)
+    card.name:SetPoint("RIGHT", right, "CENTER", -2, 0)
+    if card.name.SetMaxLetters then card.name:SetMaxLetters(60) end
+    card.note = Style.SearchBox(right, function() end, "note (optional)")
+    card.note:SetPoint("TOPLEFT", right, "TOP", 2, -2)
+    card.note:SetPoint("RIGHT", -58, 0)
+    if card.note.SetMaxLetters then card.note:SetMaxLetters(NOTE_MAX) end
+    card.result = Style.Text(right, "GameFontHighlightSmall")
+    card.result:SetPoint("BOTTOMLEFT", 0, 2)
+    card.result:SetPoint("RIGHT", 0, 0)
+
+    local function Add(full)
+        card.result:SetText("")
+        local text = full or ((card.name:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+        if text == "" then return end
+        local key = full or (ns.Guild and ns.Guild.FullName(text))
+        local name = key and ns.Export and ns.Export.SplitKey(key)
+        if not (name and ns.Export.NameOk(name)) then
+            card.result:SetText(Style.TagText("Not a player name", "danger") .. Muted("  nothing added."))
+            return
+        end
+        local note = CutLetters((card.note:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", ""), NOTE_MAX)
+        if panel.s and Groups.AddBench(panel.s, key, note ~= "" and note or nil) then
+            card.name:SetText("")
+            card.note:SetText("")
+            card.name:ClearFocus()
+            card.note:ClearFocus()
+            card.result:SetText(Muted(Groups.Short(key) .. " added to the bench."))
+        else
+            card.result:SetText(Muted(Groups.Short(key) .. " is on the bench already."))
+        end
+        UI.Refresh()
+    end
+    card.add = Style.Button(right, "Add", 52, function() Add() end, "Adds the typed name as it is.", { small = true })
+    card.add:SetPoint("TOPRIGHT", 0, -4)
+    card.name:SetScript("OnEnterPressed", function(self) self:ClearFocus() Add() end)
+    card.note:SetScript("OnEnterPressed", function(self) self:ClearFocus() Add() end)
+
+    -- Up to three roster names that start with what was typed.
+    card.picks = {}
+    for i = 1, 3 do
+        local b = Style.Button(right, "", 150, function(self) if self.full then Add(self.full) end end,
+            "Adds this member of your roster.", { small = true })
+        b:SetPoint("TOPLEFT", 0, -28 - (i - 1) * 20)
+        b:SetPoint("RIGHT", 0, 0)
+        b:Hide()
+        card.picks[i] = b
+    end
+    function card:Suggest(text)
+        text = (text or ""):lower()
+        local n = 0
+        if #text >= 2 and ns.Guild and ns.Guild.Roster then
+            for _, x in ipairs(ns.Guild.Roster()) do
+                if x.full:lower():sub(1, #text) == text then
+                    n = n + 1
+                    local b = self.picks[n]
+                    b.full = x.full
+                    b:SetLabel(Groups.Short(x.full) .. Muted("  " .. tostring(ns.Guild.RankName(x.m.rank or 0) or "?")
+                        .. " · " .. tostring(x.m.level or "?")))
+                    b:Show()
+                    if n == 3 then break end
+                end
+            end
+        end
+        for i = n + 1, 3 do self.picks[i]:Hide() end
+    end
+
+    function card:Fill(s)
+        local rows = {}
+        for _, key in ipairs(Groups.Bench(s)) do
+            local note = Groups.Note(s, key)
+            rows[#rows + 1] = { key = key, text = Groups.Short(key),
+                cols = { note ~= "" and Muted(note) or Muted("no note") },
+                tooltip = function(owner)
+                    ns.Tooltip.Text(owner, { Groups.Short(key), "Benched, not in the group" .. (note ~= "" and (": " .. note) or "."),
+                        Muted("Right-click: remove.") })
+                end }
+        end
+        if #rows == 0 then rows[1] = { text = Muted("Nobody benched.") } end
+        self.list:SetItems(rows)
+    end
+    return card
+end
+
+local function BuildMarks(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    p.summary = Style.Text(p, "GameFontHighlightSmall")
+    p.summary:SetPoint("TOPLEFT", 6, -4)
+    p.summary:SetPoint("RIGHT", -6, 0)
+    p.head = CreateFrame("Frame", nil, p)
+    p.head:SetPoint("TOPLEFT", 0, -22)
+    p.head:SetPoint("RIGHT", 0, 0)
+    p.head:SetHeight(18)
+    local x = 4
+    for _, col in ipairs(MARK_COLS) do
+        local fs = Style.Text(p.head, "GameFontDisableSmall")
+        fs:SetPoint("LEFT", x, 0)
+        fs:SetText(col[1])
+        x = x + col[2] + 6
+    end
+    local mk = Style.Text(p.head, "GameFontDisableSmall")
+    mk:SetPoint("LEFT", x, 0)
+    mk:SetText("Marks")
+    local nt = Style.Text(p.head, "GameFontDisableSmall")
+    nt:SetPoint("LEFT", x + 44 + 58 + 64 + 14, 0)
+    nt:SetText("Note")
+    p.bench = BuildBench(p)
+    p.rows = CreateFrame("Frame", nil, p)
+    p.rows:SetPoint("TOPLEFT", p.head, "BOTTOMLEFT", 0, -2)
+    p.rows:SetPoint("RIGHT", 0, 0)
+    p.rows:SetPoint("BOTTOM", p.bench, "TOP", 0, 22)
+    p.more = Style.Text(p, "GameFontDisableSmall")
+    p.more:SetPoint("TOPLEFT", p.rows, "BOTTOMLEFT", 6, -4)
+    p.pool, p.offset = {}, 0
+    p:EnableMouseWheel(true)
+    p:SetScript("OnMouseWheel", function(self, delta)
+        self.offset = math.max(0, self.offset - delta * 3)
+        self:Draw()
+    end)
+
+    function p:Draw()
+        local s = self.s
+        if not s then return end
+        local members = self.members or {}
+        local fit = math.max(1, math.floor(((self.rows:GetHeight() or 0) > 0 and self.rows:GetHeight() or MROW * 8) / MROW))
+        self.offset = math.max(0, math.min(self.offset, #members - fit))
+        for i = 1, fit do
+            local m = members[self.offset + i]
+            local r = self.pool[i]
+            if m and not r then
+                r = MakeMarkRow(self, i)
+                r:SetPoint("TOPLEFT", 0, -(i - 1) * MROW)
+                r:SetPoint("RIGHT", 0, 0)
+                self.pool[i] = r
+            end
+            if r then
+                r:SetShown(m ~= nil)
+                if m then FillMarkRow(r, m, s) end
+            end
+        end
+        for i = fit + 1, #self.pool do self.pool[i]:Hide() end
+        local below = #members - self.offset - fit
+        self.more:SetText(below > 0 and ("… " .. below .. " more (scroll)") or "")
+    end
+
+    function p:Fill(s)
+        if self.s ~= s then self.offset = 0 end
+        self.s = s
+        self.members = Groups.Members(s)
+        local bench, late, early = MarkCounts(s)
+        self.summary:SetText("Marks: " .. White(bench .. " bench · " .. late .. " late · " .. early .. " early")
+            .. Muted(" · late and early filled in from join and leave times"))
+        self:Draw()
+        self.bench:Fill(s)
+    end
+    return p
+end
+UI.BuildMarks = BuildMarks
+
+-- The group's state for the export: text, tone, receipt or nil.
+local function ExportState(s)
+    if Groups.ChangedAfterExport(s) then return "Changed after export", "threshold" end
+    if Groups.IsSubmitted(s) then
+        return "Exported", "good", ns.ExportUI and ns.ExportUI.ReceiptOf and ns.ExportUI.ReceiptOf(s) or nil
+    end
+    if ns.ExportUI and ns.ExportUI.state and ns.ExportUI.state.again[s] then return "In the next export", "accent" end
+    return "Not exported", "muted"
+end
+UI.ExportState = ExportState
+
+---------------------------------------------------------------------------
 -- One group of History, in full, with Back
 ---------------------------------------------------------------------------
 local function BuildSession(parent)
@@ -403,7 +794,19 @@ local function BuildSession(parent)
     end, "Shift + click: removes this group (members, chat, loot) from your saved data.", { small = true })
     v.delete:SetPoint("TOPRIGHT", 0, 0)
     v.list = ModeList(v.body.content)
+    v.marks = BuildMarks(v.body.content)
+    v.marks:Hide()
     v.empty = Note(v)
+    -- The export state on the group's header (officers).
+    v.again = Style.Button(v.top.content, "Include again", 96, function()
+        local s = state.session and Groups.ById(state.session)
+        if s and ns.ExportUI and ns.ExportUI.IncludeAgain then ns.ExportUI.IncludeAgain(s)
+        elseif s then Groups.IncludeAgain(s) end
+        UI.Refresh()
+    end, "Puts this group in the next export once more (ticked on Members > Export).", { small = true })
+    v.again:SetPoint("TOPRIGHT", -8, -2)
+    v.exportTag = Style.Tag(v.top.content)
+    v.receipt = Style.Text(v.top.content, "GameFontDisableSmall", "RIGHT")
 
     function v:Footer() return "Who was in the group and what the game showed of them while grouped. Unknown shows ?, never 0." end
 
@@ -413,6 +816,11 @@ local function BuildSession(parent)
         self.body:SetShown(s ~= nil)
         self.delete:SetShown(s ~= nil)
         self.empty:SetShown(s == nil)
+        local officer = s ~= nil and Officer()
+        local closed = s ~= nil and not Groups.IsOpen(s)
+        self.exportTag:SetShown(officer and closed)
+        self.receipt:SetShown(officer and closed)
+        self.again:SetShown(officer and closed and Groups.IsSubmitted(s))
         if not s then
             self.empty:SetText("Pick a group in History.")
             return
@@ -438,7 +846,32 @@ local function BuildSession(parent)
         self.summary:SetText(table.concat(lines, "\n"))
         self.modes:Select(state.mode)
         self.body.title:SetText(Muted(Groups.MemberCount(s) .. " players"))
-        self.list:Fill("groups:session", s, state.mode)
+        if officer and closed then
+            local text, tone, rc = ExportState(s)
+            self.exportTag:Set(text, tone)
+            self.exportTag:ClearAllPoints()
+            if self.again:IsShown() then
+                self.exportTag:SetPoint("RIGHT", self.again, "LEFT", -8, 0)
+            else
+                self.exportTag:SetPoint("TOPRIGHT", -8, -4)
+            end
+            self.receipt:ClearAllPoints()
+            self.receipt:SetPoint("TOPRIGHT", self.exportTag, "BOTTOMRIGHT", 0, -4)
+            self.receipt:SetText(rc and ("receipt " .. rc) or "")
+            self.summary:SetPoint("RIGHT", self.exportTag, "LEFT", -12, 0)
+        else
+            self.summary:SetPoint("RIGHT", -8, 0)
+        end
+        -- Officers edit marks, notes and the bench of a closed group.
+        local editing = officer and closed and s.packed and state.mode == "members"
+        self.list:SetShown(not editing)
+        self.marks:SetShown(editing and true or false)
+        if editing then
+            Groups.PrefillMarks(s)
+            self.marks:Fill(s)
+        else
+            self.list:Fill("groups:session", s, state.mode)
+        end
     end
     return v
 end
@@ -476,6 +909,13 @@ local function Build()
             .. "the next pull. Which ones, the threshold and where: Settings > Groups > Announce to your group."
     end, { small = true, title = "Announce to group chat" }))
     if ns.Options and ns.Options.Bind then ns.Options.Bind("groupsAnnounce", "quick", "groups") end
+    -- Officers: Members > Export, with the group shown here ticked.
+    frame.export = frame.header:Add(Style.Button(frame, "Export", 60, function()
+        if not ns.ExportUI then return end
+        local s = state.view == "session" and state.session and Groups.ById(state.session) or nil
+        ns.ExportUI.OpenWith(s)
+    end, "Opens Members > Export, with this group ticked when one is open. You copy the export and paste it to your guild's bot.",
+        { small = true, title = "Export for your guild's bot" }))
     frame.footer = Style.Text(frame, "GameFontDisableSmall")
     frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     frame.footer:SetPoint("RIGHT", -PAD, 0)
@@ -495,6 +935,7 @@ function UI.Refresh()
     local on = ns.DB().groupsAnnounce and true or false
     frame.announce:SetLabel("Announce: " .. (on and "on" or "off"))
     frame.announce:SetOn(on)
+    frame.export:SetShown(Officer() and ns.ExportUI ~= nil)
 end
 
 -- Old and new names: now; history (all); parties / party, raids / raid

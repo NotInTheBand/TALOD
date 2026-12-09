@@ -221,12 +221,17 @@ function XV.Unpack(key, text)
     return XV.Serialize(d)
 end
 
+-- Stores at a version newer than the old version reads, besides the packed
+-- ones: it parks them whole and the new version merges back what it gathered.
+-- groups: v3 (the session export's optional fields; v2 before, unversioned).
+local NEWER = { groups = true }
+
 -- The store's meta without what the update to v3 itself adds: the versions
--- of economy / gear back to 2, their legacy notes and (keys) parked copies.
+-- of economy / gear / groups back to 2, their legacy notes and (keys) parked copies.
 function XV.NormStore(text, dropParked)
     local m = XV.Parse(text)
     if type(m) ~= "table" then return text end
-    for _, key in ipairs({ "economy", "gear" }) do
+    for _, key in ipairs({ "economy", "gear", "groups" }) do
         if type(m.v) == "table" and m.v[key] == 3 then m.v[key] = 2 end
         if dropParked and type(m.parked) == "table" then
             for slot in pairs(m.parked) do
@@ -237,7 +242,7 @@ function XV.NormStore(text, dropParked)
     if type(m.legacy) == "table" then
         local keep = {}
         for _, e in ipairs(m.legacy) do
-            if not (type(e) == "table" and (e.key == "economy" or e.key == "gear")) then keep[#keep + 1] = e end
+            if not (type(e) == "table" and (e.key == "economy" or e.key == "gear" or e.key == "groups")) then keep[#keep + 1] = e end
         end
         m.legacy = keep
     end
@@ -252,10 +257,55 @@ function XV.ParkedData(storeText, key)
     return XV.Unpack(key, XV.Serialize(p.data))
 end
 
+local function WithoutMergedGroups(d, fresh)
+    -- Groups.MergeOlder: the fresh list's records appended with new ids, the
+    -- fresh cur kept as cur (new id) when there was none, else closed into the
+    -- list (stop, members' left and packing added). Matched without the id; a
+    -- closed cur by its start. d.n counts down by what is taken out.
+    local function Bare(r)
+        local id = r.id
+        r.id = nil
+        local s = XV.Serialize(r)
+        r.id = id
+        return s
+    end
+    local drop, starts, n = {}, {}, 0
+    for _, r in ipairs(type(fresh.list) == "table" and fresh.list or {}) do
+        if type(r) == "table" then drop[Bare(r)] = (drop[Bare(r)] or 0) + 1 end
+    end
+    local cur = type(fresh.cur) == "table" and fresh.cur or nil
+    if cur and type(d.cur) == "table" and Bare(d.cur) == Bare(cur) then
+        d.cur = nil
+        n = n + 1
+    elseif cur and cur.start then
+        starts[cur.start] = true
+    end
+    if type(d.list) == "table" then
+        local keep = {}
+        for _, r in ipairs(d.list) do
+            local b = type(r) == "table" and Bare(r)
+            if b and (drop[b] or 0) > 0 then
+                drop[b] = drop[b] - 1
+                n = n + 1
+            elseif b and r.packed and starts[r.start] then
+                starts[r.start] = nil
+                n = n + 1
+            else
+                keep[#keep + 1] = r
+            end
+        end
+        d.list = keep
+    end
+    if n > 0 and type(d.n) == "number" then d.n = d.n - n end
+    return XV.Serialize(d)
+end
+
 -- `text` (an unpacked store) without the records of `fresh` (what an older
 -- version gathered into a fresh store while it was parked, then merged back).
+-- Packed stores by character and record; groups (NEWER) by its own merge.
 function XV.WithoutMerged(key, text, freshText)
     local d, fresh = XV.Parse(text), XV.Parse(freshText)
+    if NEWER[key] and type(d) == "table" and type(fresh) == "table" then return WithoutMergedGroups(d, fresh) end
     if type(d) ~= "table" or type(fresh) ~= "table" or not PACKED[key] then return text end
     for name, f in pairs(fresh) do
         local c = d[name]

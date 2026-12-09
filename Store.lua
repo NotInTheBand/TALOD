@@ -1424,6 +1424,55 @@ Store.DEFS = {
         end,
         count = function(d) local n = 0 for _, g in pairs(d.guilds or {}) do n = n + #(g.log or {}) end return n end,
         byChar = function(d, add) for _, g in pairs(d.guilds or {}) do for _, e in ipairs(g.log or {}) do add(e.c, 1) end end end },
+    -- Guild chat kept for the session export (GuildChat.lua): guilds = { [guild key] =
+    -- { [character number] = { c, p, s, m = packed strings, h = { [hour] = "t,t" },
+    -- open, exports, cursor, ... } } }. Only the cap and a receipt remove lines.
+    { key = "guildChat", scope = "guild", label = "Guild chat kept for the export", version = 1,
+        check = function(d)
+            if not Tab(d) then Store.Quarantine("guildChat", "guildChat", "not a table", d) return nil end
+            d.guilds = Map("guildChat", "guildChat.guilds", d.guilds, Tab, "not a guild") or {}
+            for gk, chars in pairs(d.guilds) do
+                local gp = "guildChat.guilds." .. tostring(gk)
+                Map("guildChat", gp, chars, Tab, "not a character's record")
+                for ck, r in pairs(chars) do
+                    local p = gp .. "." .. tostring(ck)
+                    local function Packed(field, pattern, why)
+                        r[field] = List("guildChat", p .. "." .. field, r[field], function(e)
+                            return Str(e) and e:find(pattern) ~= nil
+                        end, why)
+                    end
+                    Packed("c", "^%d+|[^|]*|[^|]*|[^|]+$", "not a chat line")
+                    Packed("p", "^%d+|[^|]", "not an hour seen online")
+                    Packed("s", "^%d+,%d+$", "not a span")
+                    Packed("m", "^%d+|%d+|%a+|%a+|", "not a guild event")
+                    r.h = Map("guildChat", p .. ".h", r.h, function(v, k)
+                        return Num(k) and Str(v) and v:find("^%d[%d,]*$") ~= nil
+                    end, "not an hour of lines not kept")
+                    r.exports = List("guildChat", p .. ".exports", r.exports, function(e)
+                        return Tab(e) and Num(e.from) and Num(e.to) and Str(e.crc)
+                    end, "not an export")
+                    if r.open ~= nil and not (Tab(r.open) and Num(r.open[1]) and Num(r.open[2])) then
+                        Store.Quarantine("guildChat", p .. ".open", "not a span", r.open)
+                        r.open = nil
+                    end
+                    for _, f in ipairs({ "cursor", "cursorL", "seq", "last", "lost", "gen" }) do
+                        if r[f] ~= nil and not Num(r[f]) then
+                            Store.Quarantine("guildChat", p .. "." .. f, "not a number", r[f])
+                            r[f] = nil
+                        end
+                    end
+                end
+            end
+            return d
+        end,
+        count = function(d)
+            local n = 0
+            for _, chars in pairs(d.guilds or {}) do for _, r in pairs(chars) do n = n + #(r.c or {}) end end
+            return n
+        end,
+        byChar = function(d, add)
+            for _, chars in pairs(d.guilds or {}) do for ck, r in pairs(chars) do add(ck, #(r.c or {})) end end
+        end },
     { key = "guildActivity", scope = "char", label = "Play time (shared)",
         check = function(d)
             d = Map("guildActivity", "guildActivity", d, Tab, "not a character's play time")
@@ -1439,7 +1488,14 @@ Store.DEFS = {
         byChar = function(d, add)
             for name, days in pairs(d) do add(Store.CharId(name) or Store.CharIdOfFull(name), CountMap(days)) end
         end },
-    { key = "groups", scope = "account", label = "Parties and raids",
+    -- v3: optional fields for the session export (sub, so, me, marks, notes,
+    -- bench per record; exports beside the list). v2 data is valid v3 data, so
+    -- the step adds nothing; an older version parks a v3 store and what it
+    -- gathers meanwhile is merged back (Groups.MergeOlder).
+    { key = "groups", scope = "account", label = "Parties and raids", version = 3,
+        migrate = { [3] = function() end },
+        needs = { "Groups" },
+        merge = function(d, older) ns.Groups.MergeOlder(d, older) end,
         check = function(d)
             if not Tab(d) then Store.Quarantine("groups", "groups", "not a table", d) return nil end
             local function Session(s) return Tab(s) and Num(s.id) and Num(s.start) and Tab(s.m) end
@@ -1447,6 +1503,25 @@ Store.DEFS = {
             if d.cur ~= nil and not Session(d.cur) then
                 Store.Quarantine("groups", "groups.cur", "not a group", d.cur)
                 d.cur = nil
+            end
+            -- The export's fields: a wrong shape is set aside, the record stays.
+            local function Fields(s, path)
+                if s.sub ~= nil and not Str(s.sub) then Store.Quarantine("groups", path .. ".sub", "not a checksum", s.sub) s.sub = nil end
+                if s.so ~= nil and not Num(s.so) then Store.Quarantine("groups", path .. ".so", "not a number", s.so) s.so = nil end
+                for _, f in ipairs({ "me", "marks", "notes", "bench", "auto" }) do
+                    if s[f] ~= nil and not Tab(s[f]) then Store.Quarantine("groups", path .. "." .. f, "not a table", s[f]) s[f] = nil end
+                end
+                if s.marks then Map("groups", path .. ".marks", s.marks, function(v, k) return Str(v) and Str(k) end, "not a mark") end
+                if s.notes then Map("groups", path .. ".notes", s.notes, function(v, k) return Str(v) and Str(k) end, "not a note") end
+                if s.auto then Map("groups", path .. ".auto", s.auto, function(v, k) return Str(v) and Str(k) end, "not a mark") end
+                if s.bench then s.bench = List("groups", path .. ".bench", s.bench, Str, "not a name") end
+            end
+            for i, s in ipairs(d.list or {}) do Fields(s, "groups.list." .. i) end
+            if d.cur then Fields(d.cur, "groups.cur") end
+            if d.exports ~= nil then
+                d.exports = List("groups", "groups.exports", d.exports, function(e)
+                    return Tab(e) and Str(e.crc) and Num(e.to) and Num(e.rows)
+                end, "not an export")
             end
             return d
         end,

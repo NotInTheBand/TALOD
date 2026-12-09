@@ -3024,14 +3024,24 @@ function Junk.Run() return run end
 -- frame may. Nothing is sold until the whole list is sorted; r.sorted holds
 -- it then ({ list, unknown }), and the step builds the queue from it.
 Junk.SORT_JOB = "junk:sort"
+-- The first slice is short: it lands in or right after the frame the game
+-- builds its own merchant window in. Later slices take the shared budget.
+-- Keyed on the frame's time, so a slice in the open frame itself counts.
+Junk.SORT_FIRST_MS = 1
 local function SortBags(r)
     r.sorting, r.sorted, r.askedSort = true, nil, true
+    local firstAt
     ns.Data.Background(Junk.SORT_JOB, function()
         if run ~= r then return end
         r.lists = Junk.VisitLists(r.lists)
         local list, unknown = Junk.List(r.lists)
         if run == r then r.sorted = { list = list, unknown = unknown } end
-    end, nil, { early = true, done = function() r.sorting = nil end })
+    end, nil, { early = true, done = function() r.sorting = nil end, budget = function()
+        local now = GetTime()
+        firstAt = firstAt or now
+        if now == firstAt then return Junk.SORT_FIRST_MS end
+        return nil
+    end })
 end
 Junk.SortBags = SortBags
 

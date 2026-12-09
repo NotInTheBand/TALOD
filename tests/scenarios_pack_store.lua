@@ -335,15 +335,29 @@ scenarios.pack_store_heavy_stepped = function()
     check(frames > 100, "packed over many frames: " .. frames)
     check(most > 0 and most <= 300, "a few hundred records a frame at most: " .. most)
     check(loadMs < 5000, "load itself is quick: " .. string.format("%.0f", loadMs) .. " ms")
-    check(kbAfter < kbBefore * 0.6, string.format("memory %.1f -> %.1f MB", kbBefore / 1024, kbAfter / 1024))
     for i = 1, 5000, 97 do
         local ok, diff = same(first[i], ns.Economy.Entry(c, i))
         check(ok, "entry " .. i .. " the same: " .. tostring(diff))
     end
     check(#TALODDB.gear["Alt1-" .. REALM].snapPack == 490, "snapshots packed")
+    -- What packing saved, not the addon's own size: the same state with the
+    -- heavy logs taken out is the base (the addon's code, frames, the rest of
+    -- the save and this test's own copies), taken off both readings. The
+    -- limit leaves the slack the whole-memory check (60%) left when it was
+    -- set: 0.4 MB of 49.5, i.e. 4.2 of the 24.0 MB of logs.
+    local KEPT = 0.175
+    for k = 1, chars do TALODDB.economy["Alt" .. k .. "-" .. REALM] = nil end
+    TALODDB.gear["Alt1-" .. REALM] = nil
+    c = nil
+    ns.Data.Forget()
+    collectgarbage("collect")
+    local kbBase = collectgarbage("count")
+    local ratio = (kbAfter - kbBase) / (kbBefore - kbBase)
+    check(kbBase < kbAfter and ratio < KEPT, string.format("memory %.1f -> %.1f MB over a base of %.1f MB: %.3f of the logs kept",
+        kbBefore / 1024, kbAfter / 1024, kbBase / 1024, ratio))
     -- For a look (-v): CPU times depend on the machine and what else runs on it.
-    print(string.format("pack_store_heavy_stepped: load %.0f ms, %d frames, most %d records and %.1f ms in one, memory %.1f -> %.1f MB",
-        loadMs, frames, most, worst, kbBefore / 1024, kbAfter / 1024))
+    print(string.format("pack_store_heavy_stepped: load %.0f ms, %d frames, most %d records and %.1f ms in one, memory %.1f -> %.1f MB, base %.1f MB, ratio %.3f (whole: %.3f)",
+        loadMs, frames, most, worst, kbBefore / 1024, kbAfter / 1024, kbBase / 1024, ratio, kbAfter / kbBefore))
 end
 
 -- Unreadable entries of a packed store go to the quarantine; the rest stay.

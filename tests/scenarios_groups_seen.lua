@@ -298,8 +298,10 @@ scenarios.groups_seen_identical = function()
     check(G.Delete(victim), "a closed group deleted")
     ns.Data.Changed("groups")
     same("a closed group deleted")
-    -- The cleanup rule drops the oldest groups.
+    -- The cleanup rule drops the oldest groups (exported ones only: a group
+    -- not yet exported is kept).
     local cutoff = list[20].stop + 1
+    for _, s in ipairs(list) do s.sub = "deadbeef" end
     check(G.DropOld(cutoff, true) > 0, "old groups cleaned up")
     ns.Data.Changed("groups")
     same("old groups cleaned up")

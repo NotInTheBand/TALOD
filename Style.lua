@@ -916,6 +916,8 @@ function Style.Tabs(parent, defs, onSelect, width)
     function tabs:Layout()
         local x = 0
         for _, b in ipairs(self) do
+            if b.hidden then b:Hide() else
+            b:Show()
             local w = Width(b)
             b:SetWidth(w)
             b:ClearAllPoints()
@@ -929,8 +931,21 @@ function Style.Tabs(parent, defs, onSelect, width)
                 b.text:SetAllPoints()
             end
             x = x + w + (ledger and 2 or 4)
+            end
         end
         self.width = x
+    end
+    -- A tab only some players get (an officer's tab): hidden, the others
+    -- close up; the bar keeps its order.
+    function tabs:SetHidden(key, hidden)
+        local changed = false
+        for _, b in ipairs(self) do
+            if b.key == key and (b.hidden or false) ~= (hidden and true or false) then
+                b.hidden = hidden and true or nil
+                changed = true
+            end
+        end
+        if changed then self:Layout() end
     end
     function tabs:Select(key)
         self.selected = key
@@ -1516,6 +1531,12 @@ local function PageMenu(current)
 end
 Style.FloatPageMenu = PageMenu
 
+-- switch.offLabel: grey, as "off" reads everywhere in the addon; never a
+-- safety tone (a mute switch is not a warning) and never unknown (it is known).
+-- The switch glyph takes the same tones under the option: t2 on, grey off.
+local BAR_OFF_TONE, BAR_ON_GLYPH = "muted", "t2"
+-- Under this much room the title is hidden rather than cut to a stub.
+local BAR_TITLE_MIN = 24
 function Style.FloatBar(frame, opts)
     opts = opts or {}
     local bar = CreateFrame("Frame", nil, frame)
@@ -1599,7 +1620,32 @@ function Style.FloatBar(frame, opts)
     end
     bar.count = Text(bar, "body", "RIGHT")
     bar.count:SetTextColor(COLORS.t3[1], COLORS.t3[2], COLORS.t3[3])
+    -- switch.offLabel: a tag between the count and the buttons while the
+    -- switch is off (the glyph's colour alone is not enough). The count is
+    -- never cut and the tag is drawn whole or not at all: the title shortens,
+    -- then hides, and only then the tag drops (the off glyph still shows the
+    -- state). Bars without the option render as before.
+    if opts.switch and opts.switch.offLabel then
+        bar.offTag = Style.Tag(bar)
+        bar.offTag:Set(opts.switch.offLabel, opts.switch.offLabelTone or BAR_OFF_TONE)
+        bar.offTag:Hide()
+        bar.offWanted = false
+    end
     function bar:Relayout()
+        -- A bar with a tag lays out again only when something it reads moved
+        -- (the count is set every update, in fights too: no writes then).
+        -- Kept as numbers, not a string key: no new strings each update.
+        if self.offTag then
+            local w = self:GetWidth() or 0
+            local cw = math.ceil(self.count:GetStringWidth() or 0)
+            local mask, bit = 0, 1
+            for _, b in ipairs(order) do
+                if b:IsShown() then mask = mask + bit end
+                bit = bit * 2
+            end
+            if self.layW == w and self.layCW == cw and self.layOff == self.offWanted and self.layMask == mask then return end
+            self.layW, self.layCW, self.layOff, self.layMask = w, cw, self.offWanted, mask
+        end
         local x = -2
         for _, b in ipairs(order) do
             if b:IsShown() then
@@ -1609,13 +1655,40 @@ function Style.FloatBar(frame, opts)
             end
         end
         self.count:ClearAllPoints()
-        self.count:SetPoint("RIGHT", x - 2, 0)
+        if not self.offTag then
+            self.count:SetPoint("RIGHT", x - 2, 0)
+            return
+        end
+        -- Room left of the buttons for title, count and tag (the title starts
+        -- after the home button). An unsized bar counts as wide.
+        local width = self:GetWidth() or 0
+        local room = width > 0 and (width + x - 2 - (2 + 18 + 4)) or math.huge
+        local countW = math.ceil(self.count:GetStringWidth() or 0)
+        local tagW = math.ceil(self.offTag:GetWidth() or 0)
+        local tag = self.offWanted and room >= countW + 4 + tagW
+        self.offTag:SetShown(tag and true or false)
+        local right = x - 2
+        if tag then
+            self.offTag:ClearAllPoints()
+            self.offTag:SetPoint("RIGHT", right, 0)
+            right = right - tagW - 4
+        end
+        self.count:SetPoint("RIGHT", right, 0)
+        local titleRoom = room - countW - (tag and tagW + 4 or 0) - 4
+        self.title:SetShown(titleRoom >= BAR_TITLE_MIN)
+        self.title:ClearAllPoints()
+        self.title:SetPoint("LEFT", self.home, "RIGHT", 4, 0)
+        self.title:SetPoint("RIGHT", self.count, "LEFT", -4, 0)
     end
+    -- The count's width moves the tag and the title: the owner calls Fit
+    -- after a new count, and a resize fits again.
+    function bar:Fit() if self.offTag then self:Relayout() end end
+    if bar.offTag then bar:SetScript("OnSizeChanged", function(self) self:Relayout() end) end
     bar:Relayout()
     bar.title:SetPoint("RIGHT", bar.count, "LEFT", -4, 0)
 
     function bar:SetTitle(text) self.title:SetText(text or "") end
-    function bar:SetCount(text) self.count:SetText(text or "") end
+    function bar:SetCount(text) self.count:SetText(text or "") self:Fit() end
     function bar:Refresh()
         if self.lock then
             local locked = opts.lock.get() and true or false
@@ -1626,7 +1699,15 @@ function Style.FloatBar(frame, opts)
             local S = opts.switch
             local on = S.get() and true or false
             self.switch:SetGlyph(on and (S.glyph or "bell") or (S.offGlyph or S.glyph or "belloff"))
-            self.switch.glyph:SetTone(on and "t3" or (S.offTone or "threshold"))
+            if self.offTag then
+                self.switch.glyph:SetTone(on and BAR_ON_GLYPH or (S.offLabelTone or BAR_OFF_TONE))
+                if self.offWanted == on then
+                    self.offWanted = not on
+                    self:Relayout()
+                end
+            else
+                self.switch.glyph:SetTone(on and "t3" or (S.offTone or "threshold"))
+            end
         end
         if self.between then
             local on = opts.between.shown() and true or false

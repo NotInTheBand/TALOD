@@ -204,6 +204,7 @@ end
 function Sync.SetOfficerRanks(ranks)
     if not Sync.IAmGM() then return false end
     local g = Guild.Data()
+    if not g then return false end
     if ranks then
         g.officerRanks = {}
         for r in pairs(ranks) do if type(r) == "number" and r > 0 then g.officerRanks[r] = true end end
@@ -831,8 +832,11 @@ Sync.OnAddonMessage = OnAddonMessage
 local askedSession = false
 function Sync.OnWindowOpen()
     if askedSession or not Guild.Mine() then return end
-    askedSession = true
+    -- Soon after login the game can name the guild before the realm: no
+    -- saved data yet. Asked on a later open, once it is there.
     local g = Guild.Data()
+    if not g then return end
+    askedSession = true
     if not g.officerRanks then Send("GUILD", "Q0", "Q0") end
     if not Sync.IAmOfficer() then Send("GUILD", "Q2", "Q2") end
 end

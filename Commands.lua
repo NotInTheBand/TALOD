@@ -173,6 +173,7 @@ Cmd.LIST = {
         { "key", "set the recruit key: press the key or mouse button for one recruit step", path = "recruit", page = "recruit" },
         { "invite [name]", "whisper + guild invite to one player (or your target); on WoW Forever the whisper only, you type /ginvite", path = "recruit", page = "recruit" },
         { "check", "opens a copyable report of your invites of the last hour: confirmed by the game, answered, unconfirmed", path = "recruit", page = "recruit" },
+        { "export [receipt]", "officers: the Export tab (groups and guild chat for your guild's bot); with a receipt, checks it", path = "members", page = "members" },
     } },
     { id = "audit", page = "audit", words = { "audit" }, help = {
         { "[me|target|guild|flagged|everyone|ledger|history|status]", "statistics ledger: members' gold and activity, flags",
@@ -271,7 +272,8 @@ Cmd.FIRST = {
     members = { page = "members", subs = {
         roster = Tab("roster", "guild", "roster"), promotions = Tab("promotions", "guild", "promotions"),
         log = Tab("log", "guild", "log"), sharing = Tab("sharing", "guild", "sharing"),
-        activity = { id = "guild", rest = "activity" }, shared = { id = "guild", rest = "members" } } },
+        activity = { id = "guild", rest = "activity" }, shared = { id = "guild", rest = "members" },
+        export = { id = "guild", rest = "export" } } },
     audit = { page = "audit", subs = {
         flagged = { id = "audit", rest = "flags" }, guild = { id = "audit", rest = "members" },
         everyone = { id = "audit", rest = "characters" } } },
