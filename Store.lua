@@ -785,6 +785,8 @@ function Store.CharId(name, create)
     if not Str(name) or name == "" or not db() then return nil end
     local c = Chars()
     local id = c.ids[name]
+    -- A bare key once placed by its GUID (chars.alias) is that character.
+    if not id and Tab(c.alias) and Str(c.alias[name]) then id = c.ids[c.alias[name]] end
     if id or not create then return id end
     c.n = c.n + 1
     id = c.n
@@ -802,8 +804,31 @@ local meId, meName
 local inWorld          -- GetTime() of PLAYER_ENTERING_WORLD this session
 local guessed          -- placed without the surname (none on record with this first name)
 local waitSaid         -- the "waiting for the surname" line was printed this session
+local loadAt, loadKind, surnameLogged   -- the surname timing line (LogSurname)
 -- Another character is playing (tests): everything about "me" is read again.
-function Store.ForgetMe() meId, meName, keyCache, inWorld, guessed, waitSaid = nil, nil, nil, nil, nil, nil end
+function Store.ForgetMe()
+    meId, meName, keyCache, inWorld, guessed, waitSaid = nil, nil, nil, nil, nil, nil
+    loadAt, loadKind, surnameLogged = nil, nil, nil
+end
+
+-- Forever: how long the surname takes, one line a session in
+-- chars.surnameLog (newest last, at most SURNAME_LOG):
+-- "<at>|<kind>|<guild>|<secs>". at = entering the world (account clock);
+-- kind = login, reload or ? (the game's own flags on that event); guild = y,
+-- n or ? when the key is decided; secs = seconds from entering the world to
+-- the surname, or none when this character was placed (by its GUID or a
+-- short key) before the surname was readable. No names, no GUIDs. Read by /talod probe (Store.SurnameSummary).
+local SURNAME_LOG = 20
+Store.SURNAME_LOG = SURNAME_LOG
+local SURNAME_LINE = "^(%d+)|([%a?]+)|([yn?])|(%w+)$"
+local function SurnameLine(s)
+    if not Str(s) then return nil end
+    local at, kind, guild, secs = s:match(SURNAME_LINE)
+    if not at or not (kind == "login" or kind == "reload" or kind == "?") then return nil end
+    if secs ~= "none" and not secs:match("^%d+$") then return nil end
+    return tonumber(at), kind, guild, secs == "none" and "none" or tonumber(secs)
+end
+Store.SurnameLine = SurnameLine
 
 -- Forever: is the surname readable yet? The first Store.Me() runs at
 -- ADDON_LOADED, and the surname may come later [VERIFY: when Forever's
@@ -830,8 +855,35 @@ end
 function Store.SurnamelessKey(short)
     local c = db() and db().chars
     if not Tab(c) or not Str(short) then return short, "free" end
+    -- Its GUID on a full "First Surname-Realm" entry decides, realm readable or
+    -- not. With neither surname nor realm the key was a bare "First": it
+    -- matched nothing and became a second number for the same character.
+    local guid = MyGuid()
+    local bare = short:match("^([^%-]+)")
+    if guid and bare then
+        local hit, many
+        for key, id in pairs(Tab(c.ids) and c.ids or {}) do
+            local i = Tab(c.info) and c.info[id]
+            if Str(key) and Tab(i) and i.guid == guid and key:sub(1, #bare + 1) == bare .. " " and key:find("-", 1, true) then
+                if hit and hit ~= key then many = true end
+                hit = hit or key
+            end
+        end
+        if many then return nil end        -- one GUID on two full names: never guessed
+        if hit then
+            if hit ~= short then
+                c.alias = Tab(c.alias) and c.alias or {}
+                c.alias[short] = hit
+            end
+            return hit, "self"
+        end
+    end
     local first, realm = short:match("^([^%-]+)%-(.+)$")
-    if not first then return short, "free" end
+    if not first then
+        -- No realm either: without its GUID, who this is is unknown.
+        if ns.IS_FOREVER and not guid then return nil end
+        return short, "free"
+    end
     local head, tail = first .. " ", "-" .. realm
     local ids, info = Tab(c.ids) and c.ids or {}, Tab(c.info) and c.info or {}
     -- Registry entries for this first name here: the short key and any
@@ -842,7 +894,6 @@ function Store.SurnamelessKey(short)
             entries[#entries + 1] = { key = key, info = Tab(info[id]) and info[id] or {} }
         end
     end
-    local guid = MyGuid()
     local otherGuid = false
     for _, e in ipairs(entries) do
         if Str(e.info.guid) then
@@ -901,6 +952,54 @@ end
 
 -- Forever, surname unreadable: the key this character may be placed on now
 -- (in the world; "single" only after the wait), else nil.
+local function LogSurname()
+    if surnameLogged or not ns.IS_FOREVER or not inWorld or not db() then return end
+    surnameLogged = true
+    -- The surname itself, not the key: its GUID places a character without it.
+    local _, surname = PlayerNames()
+    local without = surname == nil
+    local g = IsInGuild and S.Call(IsInGuild)
+    local guild = g == true and "y" or g == false and "n" or "?"
+    local secs = without and "none" or tostring(math.max(0, math.floor(GetTime() - inWorld + 0.5)))
+    local c = Chars()
+    local log = Tab(c.surnameLog) and c.surnameLog or {}
+    log[#log + 1] = (loadAt or time()) .. "|" .. (loadKind or "?") .. "|" .. guild .. "|" .. secs
+    while #log > SURNAME_LOG do table.remove(log, 1) end
+    c.surnameLog = log
+end
+
+-- "surname: 20 sessions - 4 at once, 8 waited (median 3 s), 8 without it
+-- (login 5, reload 3; in a guild 8)", or nil with no line kept.
+function Store.SurnameSummary()
+    local c = db() and db().chars
+    local log = Tab(c) and Tab(c.surnameLog) and c.surnameLog or {}
+    local n, once, waits, without, login, reload, guild = 0, 0, {}, 0, 0, 0, 0
+    for _, s in ipairs(log) do
+        local at, kind, g, secs = SurnameLine(s)
+        if at then
+            n = n + 1
+            if secs == "none" then
+                without = without + 1
+                if kind == "login" then login = login + 1 elseif kind == "reload" then reload = reload + 1 end
+                if g == "y" then guild = guild + 1 end
+            elseif secs == 0 then
+                once = once + 1
+            else
+                waits[#waits + 1] = secs
+            end
+        end
+    end
+    if n == 0 then return nil end
+    table.sort(waits)
+    local median = ""
+    if #waits > 0 then
+        local m = #waits % 2 == 1 and waits[(#waits + 1) / 2] or (waits[#waits / 2] + waits[#waits / 2 + 1]) / 2
+        median = string.format(" (median %s s)", m % 1 == 0 and tostring(m) or string.format("%.1f", m))
+    end
+    return string.format("surname: %d session%s - %d at once, %d waited%s, %d without it (login %d, reload %d; in a guild %d)",
+        n, n == 1 and "" or "s", once, #waits, median, without, login, reload, guild)
+end
+
 local function ShortKeyNow()
     if not inWorld then return nil end
     local name, surname, realm = PlayerNames()
@@ -940,7 +1039,11 @@ function Store.Me()
     end
     meName = name
     meId = Store.CharId(name, true)
+    if meId then LogSurname() end
     Store.NoteMe()
+    -- Whose records are whose was unknown until now (Forever: the surname
+    -- wait): windows that sort records by character draw again.
+    if meId and ns.Data and ns.Data.Changed then ns.Data.Changed("me") end
     return meId
 end
 
@@ -950,6 +1053,9 @@ local function SayWaiting()
     if waitSaid or meId or not ns.IS_FOREVER or not inWorld or GetTime() - inWorld < SURNAME_WAIT then return end
     local name, surname, realm = PlayerNames()
     if not name or surname then return end
+    -- Neither realm nor GUID readable: held because who this is is unknown,
+    -- not because of another character's records (nothing to say).
+    if not realm and not MyGuid() then return end
     -- Only when held back by another character's records.
     if select(2, Store.SurnamelessKey(realm and (name .. "-" .. realm) or name)) then return end
     waitSaid = true
@@ -1009,7 +1115,10 @@ end
 function Store.Chars()
     local c = Chars()
     local out = {}
-    for id, name in pairs(c.names) do out[#out + 1] = { id = id, name = name, info = c.info[id] or {} } end
+    for id, name in pairs(c.names) do
+        -- A number joined into another (Store.JoinSplit) is that character.
+        if not (Tab(c.info[id]) and c.info[id].joined) then out[#out + 1] = { id = id, name = name, info = c.info[id] or {} } end
+    end
     table.sort(out, function(a, b) return a.name < b.name end)
     return out
 end
@@ -2338,6 +2447,299 @@ function Store.LegacyLog() return Meta().legacy end
 function Store.Parked() return Meta().parked end
 
 ---------------------------------------------------------------------------
+-- One character on two numbers (Forever, before 0.36.7)
+---------------------------------------------------------------------------
+-- Placed with neither surname nor realm readable, a character got a bare
+-- "First" key and a second number (Store.SurnamelessKey now finds it by its
+-- GUID). Its records are joined into its full "First Surname-Realm" entry:
+-- only numbers whose registry entries hold the same GUID, never a key whose
+-- GUID differs or is unknown. All or nothing: what a step changes is
+-- copied first and put back when any step fails.
+local function FullKey(k) return Str(k) and k:find(" ", 1, true) ~= nil and k:find("-", 1, true) ~= nil end
+local function FirstOf(k) return Str(k) and (k:match("^(%S+) ") or k:match("^([^%-]+)")) or nil end
+
+-- { { full = key, to = id, keys = { bare keys }, from = { ids } } }
+-- An old "First-Realm" key with a recorded owner (chars.own) or one that two
+-- characters wrote under (chars.shared) is never joined: those keep their
+-- own record by design (see the Forever keys above).
+function Store.SplitPairs()
+    -- Read only: no registry yet (a first login) is nothing to join, and is
+    -- left as it is (Chars() would make one at load).
+    local c = db() and db().chars
+    if not (Tab(c) and Tab(c.ids) and Tab(c.info)) then return {} end
+    local groups = {}
+    local own, shared = Tab(c.own) and c.own or {}, Tab(c.shared) and c.shared or {}
+    for key, id in pairs(c.ids) do
+        local i = c.info[id]
+        if Str(key) and Num(id) and Tab(i) and Str(i.guid) and own[key] == nil and shared[key] == nil then
+            groups[i.guid] = groups[i.guid] or {}
+            table.insert(groups[i.guid], { key = key, id = id })
+        end
+    end
+    local out = {}
+    for _, list in pairs(groups) do
+        local full, bare = {}, {}
+        for _, e in ipairs(list) do
+            if FullKey(e.key) then
+                local known = false
+                for _, f in ipairs(full) do if SameChar(f.key, e.key) then known = true end end
+                if not known then full[#full + 1] = e end
+            else
+                bare[#bare + 1] = e
+            end
+        end
+        -- One full name for the GUID: never two characters joined.
+        if #full == 1 and #bare > 0 then
+            local f, p = full[1], { full = full[1].key, to = full[1].id, keys = {}, from = {} }
+            local seen = {}
+            for _, b in ipairs(bare) do
+                if FirstOf(b.key) == FirstOf(f.key) then
+                    p.keys[#p.keys + 1] = b.key
+                    if b.id ~= f.id and not seen[b.id] then seen[b.id] = true p.from[#p.from + 1] = b.id end
+                end
+            end
+            if #p.keys > 0 then out[#out + 1] = p end
+        end
+    end
+    table.sort(out, function(a, b) return a.to < b.to end)
+    return out
+end
+
+-- Account, realm and guild stores: entries of number `from` become `to`.
+local function SetC(e, f, from, to) if Tab(e) and e[f] == from then e[f] = to end end
+local function EachIn(t, fn) for _, e in ipairs(Tab(t) and t or {}) do fn(e) end end
+-- A packed string whose field `index` (or last field, index nil) is the number.
+local function ReField(s, sep, index, from, to, tagged)
+    if not Str(s) then return s end
+    local f = Store.SplitList(s, sep)
+    local i = index or #f
+    local want = tagged and ("n" .. from) or tostring(from)
+    if f[i] ~= want then return s end
+    f[i] = tagged and ("n" .. to) or tostring(to)
+    return table.concat(f, sep)
+end
+Store.RECHAR = {
+    players = function(d, from, to)
+        for _, rec in pairs(d) do
+            if Tab(rec) then
+                local pc = Tab(rec.pc) and rec.pc
+                if pc and Tab(pc[from]) then
+                    if Tab(pc[to]) then
+                        for k, v in pairs(pc[from]) do if Num(v) then pc[to][k] = (Num(pc[to][k]) and pc[to][k] or 0) + v end end
+                    else
+                        pc[to] = pc[from]
+                    end
+                    pc[from] = nil
+                end
+                SetC(rec, "listBy", from, to)
+                SetC(rec, "noteBy", from, to)
+            end
+        end
+    end,
+    journal = function(d, from, to) EachIn(d, function(e) SetC(e, "c", from, to) end) end,
+    census = function(d, from, to)
+        local pts = Tab(d.points) and d.points or {}
+        local tail, new = ",#" .. from, ",#" .. to
+        for i, p in ipairs(pts) do
+            if Str(p) and p:sub(-#tail) == tail then pts[i] = p:sub(1, -#tail - 1) .. new end
+        end
+    end,
+    prices = function(d, from, to) for _, r in pairs(d) do for _, e in pairs(Tab(r) and r or {}) do SetC(e, "c", from, to) end end end,
+    ladders = function(d, from, to) for _, r in pairs(d) do for _, e in pairs(Tab(r) and r or {}) do SetC(e, "c", from, to) end end end,
+    ahBids = function(d, from, to) for _, r in pairs(d) do for _, e in pairs(Tab(r) and r or {}) do SetC(e, "c", from, to) end end end,
+    ahScanLog = function(d, from, to) EachIn(d, function(e) SetC(e, "c", from, to) end) end,
+    fishing = function(f, from, to)
+        local casts = Tab(f.casts) and f.casts or {}
+        for i, s in ipairs(casts) do casts[i] = ReField(s, ",", CAST_CHAR, from, to) end
+        EachIn(f.threats, function(t) SetC(t, "c", from, to) end)
+        EachIn(f.sessions, function(s) SetC(s, "cid", from, to) end)
+        SetC(f.session, "cid", from, to)
+        for _, g in pairs(Tab(f.goals) and Tab(f.goals.first) and f.goals.first or {}) do SetC(g, "c", from, to) end
+    end,
+    guild = function(d, from, to)
+        for _, g in pairs(Tab(d.guilds) and d.guilds or {}) do
+            EachIn(g.log, function(e) SetC(e, "c", from, to) end)
+            for _, r in pairs(Tab(g.recruits) and g.recruits or {}) do
+                if Tab(r) then EachIn(r.chat, function(e) SetC(e, "c", from, to) end) end
+            end
+        end
+    end,
+    -- Kept per character number: moved whole; when both numbers hold a record
+    -- the other one stays where it is (its export marks are its own).
+    guildChat = function(d, from, to)
+        for _, chars in pairs(Tab(d.guilds) and d.guilds or {}) do
+            if Tab(chars) and chars[from] ~= nil and chars[to] == nil then chars[to], chars[from] = chars[from], nil end
+        end
+    end,
+    groups = function(d, from, to)
+        EachIn(d.list, function(s) SetC(s, "c", from, to) end)
+        SetC(d.cur, "c", from, to)
+        EachIn(d.exports, function(e) SetC(e, "c", from, to) end)
+    end,
+    audit = function(a, from, to)
+        for _, c in pairs(Tab(a.chars) and a.chars or {}) do
+            if Tab(c) then EachIn(c.snaps, function(s) SetC(s, "by", from, to) end) end
+        end
+    end,
+    lootSeen = function(d, from, to)
+        for _, list in ipairs({ d.kills, d.items }) do
+            for k, s in pairs(Tab(list) and list or {}) do list[k] = ReField(s, "|", nil, from, to, true) end
+        end
+    end,
+}
+
+-- Char-scope stores: the bare key's record joins the full key's. Logs merge
+-- in time order (the store's own merge); a store without one keeps the bare
+-- key's record (the newer: used since the split) and sets the other aside
+-- whole, never deleted.
+local function JoinNames(def, d, bare, full)
+    if not Tab(d) or d[bare] == nil then return end
+    local b = d[bare]
+    d[bare] = nil
+    if d[full] == nil then
+        d[full] = b
+    elseif def.merge then
+        def.merge(d, { [full] = b })
+    else
+        local before = report and report.dropped
+        Store.Quarantine(def.key, def.key .. "." .. full, "joined with this character's other record (kept: the newer)", d[full], true, true)
+        if before then report.dropped = before end
+        d[full] = b
+    end
+end
+
+-- The seals need nothing here: Store.Load takes their digests from the data
+-- exactly as loaded, before this join, so the check compares the logout's
+-- seal with what that logout sealed ("ok" stays "ok", "edited" stays
+-- "edited"); the next logout seals the joined data.
+
+-- The registry's own extras: chars.alias (bare key -> full key, both
+-- strings) and chars.surnameLog (at most SURNAME_LOG readable lines). Anything
+-- else there is set aside, never deleted.
+function Store.CheckCharsExtras()
+    local c = db() and db().chars
+    if not Tab(c) then return end
+    if c.alias ~= nil then
+        if not Tab(c.alias) then
+            Store.Quarantine("chars", "chars.alias", "not a list of names", c.alias)
+            c.alias = nil
+        else
+            local bad = {}
+            for k, v in pairs(c.alias) do if not (Str(k) and Str(v) and k ~= "" and v ~= "") then bad[#bad + 1] = k end end
+            for _, k in ipairs(bad) do
+                Store.Quarantine("chars", "chars.alias." .. tostring(k), "unreadable name", c.alias[k])
+                c.alias[k] = nil
+            end
+        end
+    end
+    if c.surnameLog ~= nil then
+        local log = c.surnameLog
+        if not Tab(log) then
+            Store.Quarantine("chars", "chars.surnameLog", "not a list", log)
+            c.surnameLog = nil
+            return
+        end
+        local keep, n = {}, 0
+        for k, v in pairs(log) do
+            if Num(k) and k >= 1 and k % 1 == 0 then n = math.max(n, k) end
+            if not (Num(k) and k >= 1 and k % 1 == 0) then
+                Store.Quarantine("chars", "chars.surnameLog." .. tostring(k), "unreadable line", v)
+            end
+        end
+        for i = 1, n do
+            local v = log[i]
+            if SurnameLine(v) then keep[#keep + 1] = v
+            elseif v ~= nil then Store.Quarantine("chars", "chars.surnameLog." .. i, "unreadable line", v) end
+        end
+        if #keep > SURNAME_LOG then
+            local over = {}
+            for i = 1, #keep - SURNAME_LOG do over[i] = keep[i] end
+            Store.Quarantine("chars", "chars.surnameLog", "more than " .. SURNAME_LOG .. " lines: the oldest set aside", over)
+            local last = {}
+            for i = #keep - SURNAME_LOG + 1, #keep do last[#last + 1] = keep[i] end
+            keep = last
+        end
+        c.surnameLog = keep
+    end
+end
+
+-- Runs the joins; returns how many numbers were joined (0: nothing to do).
+function Store.JoinSplit()
+    local found = Store.SplitPairs()
+    if #found == 0 then return 0 end
+    local d, c = db(), Chars()
+    -- What is touched, copied first.
+    local touched, copies = {}, {}
+    for _, def in ipairs(Store.DEFS) do
+        local data = d[def.key]
+        if data ~= nil then
+            local hit = false
+            for _, p in ipairs(found) do
+                if def.scope == "char" then
+                    for _, k in ipairs(p.keys) do if Tab(data) and data[k] ~= nil then hit = true end end
+                elseif Store.RECHAR[def.key] and def.byChar and #p.from > 0 then
+                    local want = {}
+                    for _, id in ipairs(p.from) do want[id] = true end
+                    ns.SafeCall(function() def.byChar(data, function(id) if want[id] then hit = true end end) end)
+                    -- byChar counts the main lists only: the stores whose other fields carry a number are always walked.
+                    if def.key == "players" or def.key == "fishing" or def.key == "guild" or def.key == "groups" then hit = true end
+                end
+            end
+            if hit then touched[#touched + 1] = def copies[def.key] = DeepCopy(data) end
+        end
+    end
+    -- Already joined (the bare key names the full entry) and nothing written
+    -- under the bare key since (an older version writes there): nothing to do.
+    local numbers = 0
+    for _, p in ipairs(found) do numbers = numbers + #p.from end
+    if numbers == 0 and #touched == 0 then return 0 end
+    local charsCopy, cleanedCopy = DeepCopy(d.chars), DeepCopy(Meta().cleaned)
+    local q = Meta().quarantine
+    local qn = #q
+    local ok = ns.SafeCall(function()
+        for _, p in ipairs(found) do
+            for _, def in ipairs(touched) do
+                local data = d[def.key]
+                if def.scope == "char" then
+                    for _, k in ipairs(p.keys) do JoinNames(def, data, k, p.full) end
+                else
+                    for _, from in ipairs(p.from) do Store.RECHAR[def.key](data, from, p.to) end
+                end
+            end
+            for _, from in ipairs(p.from) do EachIn(Meta().cleaned, function(e) SetC(e, "c", from, p.to) end) end
+            -- The registry: every bare key names the full entry; the old
+            -- number keeps its name (an older version still reads records it
+            -- tagged) but no GUID, so it is never joined again.
+            local info = c.info[p.to] or {}
+            c.info[p.to] = info
+            for _, from in ipairs(p.from) do
+                local o = c.info[from]
+                if Tab(o) then
+                    if Num(o.first) and (not Num(info.first) or o.first < info.first) then info.first = o.first end
+                    if Num(o.last) and (not Num(info.last) or o.last > info.last) then info.last = o.last end
+                    o.guid, o.joined = nil, p.to
+                end
+            end
+            c.alias = Tab(c.alias) and c.alias or {}
+            for _, k in ipairs(p.keys) do c.ids[k], c.alias[k] = p.to, p.full end
+        end
+    end)
+    if not ok then
+        for _, def in ipairs(touched) do d[def.key] = copies[def.key] end
+        d.chars, Meta().cleaned = charsCopy, cleanedCopy
+        for i = #q, qn + 1, -1 do q[i] = nil end
+        Store.Quarantine("chars", "chars", "joining one character's two records failed: left as it was", nil)
+        return 0
+    end
+    local n = 0
+    for _, p in ipairs(found) do n = n + #p.from end
+    if n > 0 then
+        ns.Print("characters whose surname loaded late were saved twice; their data is joined again.")
+    end
+    return n
+end
+
+---------------------------------------------------------------------------
 -- Load
 ---------------------------------------------------------------------------
 -- Runs once, before the modules start: seals are checked against the data
@@ -2380,6 +2782,10 @@ function Store.Load(fresh)
             if ready then MergeBack(def, m) end
         end
     end
+    ns.SafeCall(Store.CheckCharsExtras)
+    -- After every store is at this version; the seals' digests were taken
+    -- above (DigestAll), from the data as loaded.
+    ns.SafeCall(Store.JoinSplit)
     -- A newer file stays marked newer, so its keys are never swept.
     if cmp ~= 1 then m.addon = ns.VERSION end
     verifyPending = true
@@ -2544,10 +2950,17 @@ ns.RegisterModule("Store", {
         if verifyWait and (BattleTag() or GetTime() - verifyWait >= BT_WAIT) then Store.Verify(true) end
     end,
     events = { "PLAYER_LEVEL_UP", "PLAYER_ENTERING_WORLD" },
-    onEvent = function(event)
+    onEvent = function(event, ...)
         if event == "PLAYER_ENTERING_WORLD" then
+            if not inWorld then
+                local initial, reloading = ...
+                loadAt = time()
+                loadKind = initial == true and "login" or reloading == true and "reload" or "?"
+            end
             inWorld = inWorld or GetTime()
             if not meId then Store.Me() return end
+            -- Placed before entering the world (the full name was readable).
+            LogSurname()
         end
         Store.NoteMe()
     end,

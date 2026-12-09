@@ -3147,10 +3147,10 @@ end
 -- Frames and the long walks over the guild's history (recruits, who joined
 -- through whom) are built after login, so the first open does not stall.
 -- Groups and the kept guild chat only while the Export tab is open.
-ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat", "groups", "guildChat" }, { shows = function(src)
+ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat", "groups", "guildChat", "me" }, { shows = function(src)
     if src == "guild.scan" then return UI.LiveView() end
     if src == "guild.chat" then return state.view == "activity" and pages.members ~= nil and pages.members:IsShown() end
-    if src == "groups" or src == "guildChat" then
+    if src == "groups" or src == "guildChat" or src == "me" then
         return state.view == "export" and pages.members ~= nil and pages.members:IsShown()
     end
     return true

@@ -77,6 +77,22 @@ local function Candidate(s)
     return Closed(s) and Mine(s) and s.packed and not Groups.IsSubmitted(s)
         and type(s.start) == "number" and type(s.stop or s.last) == "number"
 end
+-- Store.Me() is nil on Forever until the surname is readable (or its wait is
+-- over): until then whose records are whose is unknown, never "not exported".
+local function MeKnown() return ns.Store.Me() ~= nil end
+-- Three dots: the game font may not draw the ellipsis character.
+UI.WAITING = "Waiting for your character's name..."
+UI.WAITING_MORE = "This can take up to a minute after logging in or a reload. Nothing is marked as exported until then."
+UI.WAITING_WHY = "Waiting for your character's name."
+-- This character's, closed and packed, not with the bot, yet missing what
+-- the writer needs: why it can never go in as it is (nil otherwise).
+local function CantGo(s)
+    if not MeKnown() or not Mine(s) or not Closed(s) or not s.packed or Groups.IsSubmitted(s) then return nil end
+    if type(s.start) ~= "number" then return "it has no start time" end
+    if type(s.stop or s.last) ~= "number" then return "it has no end time" end
+    return nil
+end
+UI.CantGo = CantGo
 -- The writer's own judgement of each candidate (Export.JudgeAll), kept until
 -- the ticks or the groups change, or 30 s pass.
 local jMap, jKey
@@ -113,9 +129,17 @@ local function MarksSummary(s)
     if bench > 0 then out[#out + 1] = bench .. " bench" end
     if late > 0 then out[#out + 1] = late .. " late" end
     if early > 0 then out[#out + 1] = early .. " early" end
-    return #out > 0 and table.concat(out, " · ") or "-", bench, late, early
+    -- "none" is known (no marks set), never an unknown.
+    return #out > 0 and table.concat(out, " · ") or "none", bench, late, early
 end
 UI.MarksSummary = MarksSummary
+-- The Marks cell: "none" as muted text (not a tag).
+local function MarksCell(s)
+    local text = MarksSummary(s)
+    if text == "none" then return Muted(text) end
+    return text
+end
+UI.MarksCell = MarksCell
 
 -- The receipt an exported record was confirmed with ("9f0e-11ab"), or nil.
 local function ReceiptOf(s)
@@ -152,6 +176,9 @@ end
 
 -- The state of a row: text, tone, and why (tooltip lines).
 local function RowState(s)
+    if not MeKnown() then
+        return "?", "unknown", UI.WAITING_WHY .. " " .. UI.WAITING_MORE
+    end
     if not Mine(s) then
         local who = tostring(ns.Store.CharName(s.c) or "another character")
         return "Gathered by " .. (who:match("^(%S+)") or who), "muted",
@@ -165,14 +192,17 @@ local function RowState(s)
         return "Exported", "good", "Your guild's bot confirmed it" .. (rc and (" (receipt " .. rc .. ")") or "") .. "."
     end
     if not s.packed then return "Getting ready", "muted", "Saved a moment after the group ends; it can be ticked then." end
+    -- Cleanup can still drop the oldest unsent groups (Groups.Trim's byte
+    -- cap), so the tooltip promises nothing about keeping it.
+    local cant = CantGo(s)
+    if cant then return "Can't go in", "threshold", "Can't go in: " .. cant .. "." end
+    if not Candidate(s) then return "Can't go in", "threshold", "Can't go in: the export can't read this group." end
     -- Never shown as ready when the writer would leave it out.
-    if Candidate(s) then
-        local res, why = JudgeOf(s)
-        if res == "skip" then
-            return "Skipped", "threshold", "Skipped: " .. tostring(Export.WHY[why] or why or "left out") .. "."
-        elseif res ~= "ok" then
-            return "?", "unknown", "Can't be judged now, so it stays out of the export until it can."
-        end
+    local res, why = JudgeOf(s)
+    if res == "skip" then
+        return "Skipped", "threshold", "Skipped: " .. tostring(Export.WHY[why] or why or "left out") .. "."
+    elseif res ~= "ok" then
+        return "?", "unknown", "Can't be judged now, so it stays out of the export until it can."
     end
     local taken = LastBuild()
     if taken and state.builtTicked and state.builtTicked[s] and not taken[s] and not state.builtMore[s] then
@@ -247,6 +277,26 @@ local function Redraw()
     if G and G.Refresh then G.Refresh() end
 end
 
+-- Step 1's note when no group is ticked: listed = this character's groups
+-- not yet exported (those that can't go in too), ready = those that can go
+-- now, chat / events = new guild chat or guild events kept. Text and tone.
+function UI.NoteText(listed, ready, chat, events)
+    if listed == 0 then
+        if chat then return "No groups: only the new chat below goes in.", "muted" end
+        if events then return "No groups or chat: only guild events go in.", "muted" end
+        return "No closed groups or new chat since your last export.", "muted"
+    end
+    if ready > 0 then
+        if chat or events then return "No groups ticked: only the chat below goes in.", "muted" end
+        return "None ticked. Tick the groups that should go in.", "threshold"
+    end
+    local none = listed == 1 and "The 1 group listed can't go in yet" or ("None of the " .. listed .. " groups can go in yet")
+    if chat then return none .. "; only the chat below goes in.", "muted" end
+    if events then return none .. "; only guild events go in.", "muted" end
+    if listed == 1 then return "The 1 group listed can't go in yet. Point at its state to see why.", "threshold" end
+    return listed .. " groups listed, none can go in yet. Point at a row's state to see why.", "threshold"
+end
+
 local function NothingNew()
     if #TickedList() > 0 then return false end
     local f = ChatFacts()
@@ -255,6 +305,7 @@ end
 
 function UI.Build()
     if not Officer() then return false, "officer" end
+    if not MeKnown() then return false, "me" end
     if ns.InCombat() then return false, "combat" end
     if Export.Busy() then return false, "busy" end
     local list = TickedList()
@@ -422,7 +473,12 @@ local function InChip(s, chip)
     if chip == "all" then return true end
     local done = Groups.IsSubmitted(s) and not Groups.ChangedAfterExport(s)
     if chip == "done" then return done end
-    return not done
+    -- While the name is unknown, whose groups are whose is unknown too:
+    -- every group not yet exported is listed, its state "?".
+    if not MeKnown() then return not done end
+    -- Not exported: only this character's groups that can go (another
+    -- character's, and ones that can't go in, are counted in the foot).
+    return not done and Mine(s) and not CantGo(s)
 end
 
 local function Toggle(s)
@@ -470,7 +526,8 @@ local function RowTooltip(owner, s)
     local text, tone, why = RowState(s)
     local lines = { Title(s), When(s.start) .. " to " .. When(s.stop or s.last) .. Muted("  (" .. Dur(Groups.Duration(s)) .. ")") }
     if s.leader then lines[#lines + 1] = "Led by " .. Groups.Short(s.leader) end
-    lines[#lines + 1] = Groups.MemberCount(s) .. " players · marks: " .. (MarksSummary(s))
+    local marks = MarksSummary(s)
+    lines[#lines + 1] = Groups.MemberCount(s) .. " players · marks: " .. (marks == "none" and Muted(marks) or marks)
     lines[#lines + 1] = Tone(text, tone) .. Muted("  " .. why)
     if Groups.Duration(s) > L.span then
         lines[#lines + 1] = Tone("Cut at 24 h", "threshold") .. Muted(": your guild's bot takes a day per group; the last "
@@ -480,6 +537,25 @@ local function RowTooltip(owner, s)
     ns.Tooltip.Text(owner, lines)
 end
 
+-- The row's button: tick / untick, include again, or empty and off with why.
+local function RowButton(item)
+    local s = item.s
+    if not s then return nil end
+    if Ready(s) then
+        local on = not state.off[s]
+        return { label = on and "Goes in" or "Left out", kind = on and "primary" or nil, width = 64,
+            tooltip = on and "Ticked: goes in the next export. Click: leave it out." or "Click: tick it.",
+            onClick = function() Toggle(s) end }
+    end
+    if Groups.IsSubmitted(s) then
+        return { label = "Again", width = 64, tooltip = "Include again: it goes in the next export once more.",
+            onClick = function() IncludeAgain(s) end }
+    end
+    local _, _, why = RowState(s)
+    return { label = "", width = 64, enabled = false, why = why }
+end
+UI.RowButton = RowButton
+
 local function BuildList(v, holder)
     v.list = Style.List(holder, { labelWidth = 104, colWidths = { 128, 110, 48 },
         columns = { name = "Group", label = "Start", "State", "Marks", "Length" },
@@ -487,22 +563,7 @@ local function BuildList(v, holder)
         itemKey = function(item) return item.id end,
         onClick = function(item) if item.s then OpenGroup(item.s) end end,
         menu = function(item) return item.s and RowMenu(item.s) or nil end,
-        rowButton = function(item)
-            local s = item.s
-            if not s then return nil end
-            if Ready(s) then
-                local on = not state.off[s]
-                return { label = on and "Goes in" or "Left out", kind = on and "primary" or nil, width = 64,
-                    tooltip = on and "Ticked: goes in the next export. Click: leave it out." or "Click: tick it.",
-                    onClick = function() Toggle(s) end }
-            end
-            if Groups.IsSubmitted(s) then
-                return { label = "Again", width = 64, tooltip = "Include again: it goes in the next export once more.",
-                    onClick = function() IncludeAgain(s) end }
-            end
-            local _, _, why = RowState(s)
-            return { label = "-", width = 64, enabled = false, why = why }
-        end })
+        rowButton = RowButton })
 end
 
 -- Records the list shows, oldest first (the order they go in).
@@ -698,13 +759,13 @@ function UI.BuildTab(body)
         local chip = state.chip
         self.chips:Select(chip)
         local data = Data.List(self.list, {
-            name = "export:list", sources = { "groups" }, key = { chip, state.ver, ns.Store.Me() }, maxAge = 60,
-            empty = chip == "done" and "Nothing exported yet." or "No closed groups to export.",
+            name = "export:list", sources = { "groups", "me" }, key = { chip, state.ver, ns.Store.Me() }, maxAge = 60,
+            empty = chip == "done" and "Nothing exported yet." or not MeKnown() and UI.WAITING or "No closed groups to export.",
             build = function(add)
                 local counts = { new = 0, done = 0, all = 0 }
                 for _, s in ipairs(Rows()) do
                     counts.all = counts.all + 1
-                    if InChip(s, "done") then counts.done = counts.done + 1 else counts.new = counts.new + 1 end
+                    if InChip(s, "done") then counts.done = counts.done + 1 elseif InChip(s, "new") then counts.new = counts.new + 1 end
                     if InChip(s, chip) then add(s, { id = s.id, s = s, time = s.start }) end
                 end
                 return counts
@@ -718,12 +779,26 @@ function UI.BuildTab(body)
                     label = When(s.start), sort = { label = s.start },
                     text = Title(s) .. Muted(" · " .. Groups.MemberCount(s) .. leader) .. cut,
                     accent = state.focus == s and Style.COLORS.accent or nil,
-                    cols = { { text, tone }, (MarksSummary(s)), Dur(Groups.Duration(s)) },
+                    cols = { { tag = text, tone = tone }, MarksCell(s), Dur(Groups.Duration(s)) },
                     tooltip = function(owner) RowTooltip(owner, s) end,
                 }
             end,
         })
         for _, k in ipairs(CHIPS) do self.chips:SetCount(k.key, data[k.key]) end
+        if not MeKnown() then self.chips:SetCount("new", ns.UnknownText("?")) end
+        -- What the list leaves out of Not exported, counted.
+        local cantN, otherN, listedN, readyN = 0, 0, 0, 0
+        if MeKnown() then
+            for _, s in ipairs(Rows()) do
+                if CantGo(s) then cantN, listedN = cantN + 1, listedN + 1
+                elseif not Mine(s) then
+                    if not Groups.IsSubmitted(s) then otherN = otherN + 1 end
+                elseif InChip(s, "new") then
+                    listedN = listedN + 1
+                    if Ready(s) then readyN = readyN + 1 end
+                end
+            end
+        end
 
         -- The foot: what else goes in, what was left out, the size.
         local lines = {}
@@ -755,8 +830,17 @@ function UI.BuildTab(body)
         if (skipped.name or 0) > 0 then left[#left + 1] = Count(skipped.name) .. " chat lines from a name your guild's bot cannot read" end
         lines[#lines + 1] = "Left out  " .. Muted(#left > 0 and table.concat(left, "; ") .. " (counted, never guessed)"
             or (rep and "nothing" or "shown after a build"))
+        if cantN > 0 then
+            lines[#lines + 1] = Tone(cantN .. " can't go in", "threshold") .. Muted(": point at a row's state to see why.")
+        end
+        if otherN > 0 then
+            lines[#lines + 1] = Muted(otherN .. (otherN == 1 and " group" or " groups") .. " gathered by your other characters: export "
+                .. (otherN == 1 and "it" or "them") .. " from there.")
+        end
         local r = state.result
-        if r then
+        if not MeKnown() then
+            lines[#lines + 1] = "Size  " .. Tone(UI.WAITING, "unknown")
+        elseif r then
             lines[#lines + 1] = "Size  " .. White(r.blocks .. (r.blocks == 1 and " group" or " groups") .. (r.chat and (" · " .. Count(rep and rep.chatRows or 0) .. " chat rows") or "")
                 .. " · " .. KB(r.bytes) .. " of " .. KB(L.bundleBytes))
         else
@@ -801,14 +885,24 @@ function UI.BuildTab(body)
         elseif busy then
             self.build:SetEnabled(false, "building")
             self.buildNote:SetText(UI.ProgressText())
+        elseif not MeKnown() then
+            self.build:SetEnabled(false, UI.WAITING_WHY)
+            self.buildNote:SetText(Tone(UI.WAITING, "unknown") .. "\n" .. Muted(UI.WAITING_MORE))
         elseif nothing then
-            self.build:SetEnabled(false, "nothing new")
-            self.buildNote:SetText(Muted("No closed groups or new chat since your last export."))
+            local text, tone = UI.NoteText(listedN, readyN, false, false)
+            self.build:SetEnabled(false, readyN > 0 and "nothing ticked" or "nothing new")
+            self.buildNote:SetText(Tone(text, tone))
         else
             self.build:SetEnabled(true)
             local n = math.min(#ticked, L.blocks)
-            local what = n > 0 and (n .. (n == 1 and " group" or " groups")) or "no groups"
-            local note = what .. ((facts and facts.lines > 0) and " and the chat below" or "")
+            local chat, events = facts and facts.lines > 0, facts and facts.events > 0
+            local note
+            if n > 0 then
+                note = n .. (n == 1 and " group" or " groups") .. (chat and " and the chat below" or "")
+            else
+                local text, tone = UI.NoteText(listedN, readyN, chat, events)
+                note = Tone(text, tone)
+            end
             if state.stopped then note = Tone("Stopped: a fight started. Build again when it ends.", "threshold")
             elseif state.refused then
                 local REFUSED = { name = "Your own name can't be read now, and your guild's bot needs it. Try again in a moment.",

@@ -1,7 +1,25 @@
 {
-  "version": "0.36.5",
-  "date": "2026-12-07",
+  "version": "0.36.8",
+  "date": "2026-12-08",
   "history": [
+    {
+      "version": "0.36.8",
+      "date": "2026-12-08",
+      "from": "0.36.7",
+      "note": "AH Prices: new for a first look, 1 look"
+    },
+    {
+      "version": "0.36.7",
+      "date": "2026-12-08",
+      "from": "0.36.6",
+      "note": "Characters saved twice joined again; surname timing in the probe"
+    },
+    {
+      "version": "0.36.6",
+      "date": "2026-12-08",
+      "from": "0.36.5",
+      "note": "Members Export waits for the character name, clearer notes and counts"
+    },
     {
       "version": "0.36.5",
       "date": "2026-12-07",

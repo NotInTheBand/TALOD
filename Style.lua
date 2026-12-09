@@ -2470,6 +2470,11 @@ function Style.List(parent, opts)
                 right = right + w + 6
             end
         end
+        -- A title row (opts.columns, or a header row with cols) has no button:
+        -- its room stays empty so each title sits over its own column.
+        if item.header and item.cols and opts.rowButton then
+            right = right + (opts.rowButtonWidth or 80) + 6
+        end
         for c = 1, NCols() do
             local w = list.colWidths[c]
             local value = item.cols and item.cols[c]

@@ -72,6 +72,14 @@ UI.OpenPrices = OpenPrices
 ---------------------------------------------------------------------------
 -- Prices: list + detail (with the control plan for an item with a full look)
 ---------------------------------------------------------------------------
+-- The change cell of Lowest and Supply: "new" (muted) while this is the
+-- only look, as there is nothing earlier to compare with; else the change.
+local function Change(x, looks)
+    if (looks or 0) <= 1 then return HEX.muted .. "new|r" end
+    return Pct(x)
+end
+UI.Change = Change
+
 -- extra: rows put in before "Every look" (the control plan).
 local function DetailRows(id, extra)
     local out = {}
@@ -84,19 +92,19 @@ local function DetailRows(id, extra)
     end
     out[#out + 1] = { header = true, text = "Now" }
     out[#out + 1] = { label = "Lowest", text = HEX.white .. Money(s.p) .. "|r each  ·  " .. AgeText(s.t)
-            .. (s.overNow and (HEX.bad .. "  overpriced|r") or ""), cols = { Pct(s.trend) },
+            .. (s.overNow and (HEX.bad .. "  overpriced|r") or ""), cols = { Change(s.trend, s.looks) },
         tooltip = function(o) ns.Tooltip.Text(o, { "Lowest buyout per unit at your last look.",
             s.trendBase and ("Right: against your earlier looks (the middle of each day: " .. Money(math.floor(s.trendBase + 0.5)) .. ").")
                 or "Right: against your earlier looks (none yet).",
             s.usual and ("Usual price " .. Money(math.floor(s.usual + 0.5)) .. (s.usualStale and ", from old looks only" or "") .. ".") or nil,
             s.overNow and string.format("Over %dx the usual price: the cheap ones are gone or the price was not per unit. "
                 .. "Left out of the usual; selling counts the usual price instead.", Market.OUTLIER_FACTOR) or nil }) end }
-    out[#out + 1] = { label = "Supply", text = Supply(s.n, s.a), cols = { Pct(s.supplyTrend) },
+    out[#out + 1] = { label = "Supply", text = Supply(s.n, s.a), cols = { Change(s.supplyTrend, s.looks) },
         tooltip = function(o) ns.Tooltip.Text(o, { "Auctions and units listed at your last look.",
             s.avgN and string.format("Usually %d units. Right: now against that.", math.floor(s.avgN + 0.5))
                 or (s.looks > 1 and "Too few looks with a unit count for a usual supply." or "One look so far.") }) end }
-    out[#out + 1] = { label = "Usual", text = string.format("%s  ·  low %s  ·  high %s  ·  %d looks", Money(s.usual and math.floor(s.usual + 0.5)),
-        Money(s.low), Money(s.high), s.looks),
+    out[#out + 1] = { label = "Usual", text = string.format("%s  ·  low %s  ·  high %s  ·  %d %s", Money(s.usual and math.floor(s.usual + 0.5)),
+        Money(s.low), Money(s.high), s.looks, s.looks == 1 and "look" or "looks"),
         tooltip = function(o) ns.Tooltip.Text(o, { "Usual price", string.format("The middle (median) of your looks, leaving out the overpriced "
             .. "ones (over %dx the middle; marked red in the graph and under Every look) and the thin cheap ones (under half of it "
             .. "with one auction or few units). Low and high: of the looks kept.", Market.OUTLIER_FACTOR) }) end }
@@ -193,6 +201,7 @@ local function DetailRows(id, extra)
     end
     return out
 end
+UI.DetailRows = DetailRows
 
 -- "  ·  craft 1g 20s" on a Prices row, green when crafting is cheaper than
 -- the lowest buyout, "~" when a material is priced by Wowhead's average.

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.36.8 — 2026-12-08
+
+### Changed
+
+- **Auction House › Prices:** an item seen only once shows "new" beside Lowest and Supply instead of a question mark, as
+  there is no earlier look to compare with, and its Usual line says "1 look".
+
+### Fixed
+
+- **Members › Export:** the State column shows its labels again (Not exported, Can't go in, ?), Marks reads none
+  instead of an empty box, and each column title sits over its own column.
+
+## 0.36.7 — 2026-12-08
+
+### Fixed
+
+- **Characters saved twice:** on Forever, a character whose surname loaded late could be saved as a second character
+  with only its first name. Its data is joined again with the right character at the next login, nothing is lost, and
+  it no longer happens. Your groups, gold history, journal and other records show under the one character again.
+
+### Added
+
+- **`/talod probe`** shows how long the game took to give your character's surname over the last 20 logins and reloads.
+
+## 0.36.6 — 2026-12-08
+
+### Fixed
+
+- **Members › Export:** right after logging in, before the game gives your character's name, the tab no longer says
+  your groups are not exported or that nothing is new: it waits for the name, then shows your groups without being
+  reopened. Groups that can't go in say why, groups from your other characters are counted apart, and the note under
+  Build export says what will go in. Marks with none set read "none".
+
 ## 0.36.5 — 2026-12-07
 
 ### Added

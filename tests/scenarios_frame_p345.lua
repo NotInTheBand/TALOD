@@ -182,8 +182,10 @@ end
 local WARM_STRINGS = {
     -- [fixture .. iface] = most new interned strings from the login to the end of the warm-up
     -- (the same count on every run)
-    small16001 = 306, small11509 = 305,
-    large16001 = 30061, large11509 = 30060,
+    -- Forever +1 since 0.36.7: the one surname timing line a session (chars.surnameLog,
+    -- Store.LogSurname), measured: 307 / 30062 with it, 306 / 30061 without.
+    small16001 = 307, small11509 = 305,
+    large16001 = 30062, large11509 = 30060,
 }
 local function warmStrings(iface, large)
     check(STRT ~= nil, "Lua's string table cannot be read here (tests/run.py string_table): nothing to count")

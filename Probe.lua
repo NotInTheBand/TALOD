@@ -172,6 +172,7 @@ local function Collect(out)
     -- Forever: was the surname readable when the saved data loaded? (Store.Me waits for it.)
     if ns.Store then
         out("surname at load=%s  my number=%s  key=%s", tostring(ns.Store.surnameAtLoad), tostring(ns.Store.Me()), tostring(ns.Store.CharKey()))
+        out("%s", ns.Store.SurnameSummary() or "surname: no session kept yet")
     end
     local zone = GetZoneText and S.Call(GetZoneText)
     out("zone=%s pvpInfo=%s  hardcore: C_GameRules.IsHardcoreActive=%s (%s)", tostring(zone), call(ns.ZonePvPInfo),

@@ -72,7 +72,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Compat.lua` | Client detection, secret-value reads (`ns.Secret`), `ns.SafeCall` and the error log, `ns.RegisterModule` |
 | `Core.lua` | Defaults, range brackets, enemy facts, threat score, money formatting, unknown values |
 | `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers, tamper seals, `/talod data` |
-| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices |
+| `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a title row (`opts.columns`, or a header item with `cols`) has no row button but keeps its room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title sits over its column (`export_headers_over_cells`) |
 | `Utils.lua` | Copy box (`ns.Utils.Copy`), shared helpers |
 | `Tooltip.lua` | Tooltip builders, lines under the game's item tooltips |
 | `Data.lua` | The one path from big logs to windows: sources, signatures, memos, background jobs |
@@ -142,7 +142,9 @@ file.
 
 `Store.DEFS` in `Store.lua` is the list of every store: scope, version, migrations, checks, seals.
 The main keys: settings (flat, defaults in `Core.lua` and module `defaults`), `chars` (character
-numbers), `store` (versions, seals, quarantine, parked copies, legacy notes), `players`, `journal`,
+numbers; `chars.alias` maps a bare Forever key to its full "First Surname-Realm" key, `chars.surnameLog`
+keeps the last 20 sessions' surname timing for `/talod probe`; both checked by `Store.CheckCharsExtras`,
+and `Store.JoinSplit` joins one character's two numbers at load), `store` (versions, seals, quarantine, parked copies, legacy notes), `players`, `journal`,
 `census`, `gear[char]`, `skills[char]`, `economy[char]`, `prices[Realm-Faction][itemID]`,
 `ladders`, `ahBids`, `ahOwned[char]`, `fishing`, `craftTrack[char]`, `fishSwap[char]`, `guild`,
 `guildShare`, `guildActivity`, `audit`, `groups`, `errorLog`, `ahScanLog`, `lastProbe`.

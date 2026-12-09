@@ -384,8 +384,11 @@ function XV.Session(o)
     end
     _G[ADDON_NAME .. "ArchiveDB"] = XV.Parse(o.archive)
     -- o.surname: a Forever character's surname (the game gives it as UnitName's second value).
-    MOCK.units.player = { exists = true, guid = "Player-1-0001", name = o.playerName or "Tester", realm = o.surname,
+    MOCK.units.player = { exists = true, guid = o.guid or "Player-1-0001", name = o.playerName or "Tester", realm = o.surname,
         level = 20, faction = "Alliance" }
+    -- o.blind: Forever with neither surname nor realm readable all session.
+    local realmName = GetRealmName
+    if o.blind then GetRealmName = function() return nil end end
     MOCK.SetGuild()
     MOCK.inGuild = true
     local ns = XV.LoadFiles(o.files)
@@ -405,6 +408,7 @@ function XV.Session(o)
         n = n + 1
     end
     XV.Fire("PLAYER_LOGOUT")
+    GetRealmName = realmName
     -- Errors this session caught (the saved log may hold an earlier one's).
     local log = type(TALODDB) == "table" and TALODDB.errorLog or {}
     for _, e in ipairs(type(log) == "table" and log or {}) do

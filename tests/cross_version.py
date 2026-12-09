@@ -38,6 +38,11 @@ old version and some of the new while they are being copied. So:
       string's field appended last): the old version (BASE, and each of
       OLD_ALSO) loads them with every page open and keeps them, a cold string
       byte for byte. The mixed loads (e) run on a file holding them.
+  (l) one character on two numbers (a bare "First" key beside its full key,
+      the same GUID, as 0.36.5 and earlier left it on Forever): the new
+      version joins them; SPLIT_BASE plays a blind session on the joined file
+      (it writes under the bare key again) and leaves chars.alias and
+      chars.surnameLog as they were; the new version joins that again.
 Packed records are compared as records (tests/cross_version.lua XV.Unpack
 reads them on its own); the update's own notes in store (v3, legacy lines)
 are left out of the comparisons. A store parked whole by the old version
@@ -235,7 +240,8 @@ def module_views(files):
     return out
 
 
-def session(files, db, archive, version, windows=True, media=True, iface=11509, name=None, surname=None, settle=False):
+def session(files, db, archive, version, windows=True, media=True, iface=11509, name=None, surname=None, settle=False,
+            blind=False, guid=None):
     """files: [(name, path)] in load order; iface: the client (11509 Era, 16001 Forever);
     name / surname: the player (default Tester, no surname)."""
     lua = runtime(pathlib.Path(files[0][1]).parent.as_posix())
@@ -243,7 +249,8 @@ def session(files, db, archive, version, windows=True, media=True, iface=11509, 
     views = lua.table_from({m: lua.table_from(k) for m, k in module_views(files).items()})
     o = lua.table_from({"files": lt, "db": db_text(db), "archive": archive or "nil", "views": views,
                         "version": version, "windows": windows, "noMedia": not media,
-                        "iface": iface, "playerName": name, "surname": surname, "settle": settle})
+                        "iface": iface, "playerName": name, "surname": surname, "settle": settle,
+                        "blind": blind, "guid": guid})
     return Run(lua.globals().XV.Session(o))
 
 
@@ -364,9 +371,25 @@ def parked_whole(xv, old_db, new_db):
     return out
 
 
-def diff(xv, a, b, skip=(), limit=6):
-    """Differences between two saved tables, key by key: [text]."""
+def without_surname_log(xv, db):
+    """db with chars.surnameLog left out: the surname timing line, one per Forever
+    session (0.36.7), which the new version writes on every load. It is a session
+    log, not saved state to compare; (c) checks the old version keeps it."""
+    if "chars" not in db:
+        return db
+    t = xv.Parse(db["chars"])
+    if lua51.lua_type(t) != "table":
+        return db
+    t["surnameLog"] = None
+    return dict(db, chars=xv.Serialize(t))
+
+
+def diff(xv, a, b, skip=(), limit=6, session_log=False):
+    """Differences between two saved tables, key by key: [text]. With session_log,
+    chars.surnameLog is left out (without_surname_log)."""
     a, b = norm(xv, addon_free(a)), norm(xv, addon_free(b))
+    if session_log:
+        a, b = without_surname_log(xv, a), without_surname_log(xv, b)
     out = []
     for k in sorted(set(a) | set(b)):
         if k in skip or a.get(k) == b.get(k):
@@ -397,10 +420,11 @@ def check(new_root=None):
             root = old_tree(pathlib.Path(tmp) / ("also%d" % i), base)
             if root:
                 also.append((root, version))
-        return run_checks(old_root, pathlib.Path(new_root or REPO), also)
+        split = old_tree(pathlib.Path(tmp) / "split", SPLIT_BASE)
+        return run_checks(old_root, pathlib.Path(new_root or REPO), also, split)
 
 
-def run_checks(old_root, new_root, also=()):
+def run_checks(old_root, new_root, also=(), split=None):
     results = []
 
     def result(name, problems):
@@ -419,7 +443,81 @@ def run_checks(old_root, new_root, also=()):
                                                             + [(file_set(r), v) for r, v in also], new_files))
     result("cross_version_k_junk_lists", junk_lists(A, [(old_files, OLD_VERSION)]
                                                     + [(file_set(r), v) for r, v in also if v.startswith("0.34")], new_files))
+    if split:
+        result("cross_version_l_split_join", split_join(xv, file_set(split), new_files))
     return results
+
+
+# (l) One character on two numbers (Forever, 0.36.5 and earlier): a bare "To"
+# key (number 3) beside "To Cloudy-Mockrealm" (number 2), the same GUID. The
+# new version joins them; SPLIT_BASE (the last release, which still places a
+# blind session on the bare key) then plays on the joined file; the new version
+# loads that again. Nothing is lost, the old version leaves chars.alias and
+# chars.surnameLog as they were, and what it wrote under the bare key or with
+# number 3 is joined again.
+SPLIT_BASE, SPLIT_VERSION = "0162618", "0.36.5"
+SPLIT_GUID = "Player-1-0001"
+SPLIT_SAVE = {
+    "chars": '{["ids"]={["Al-Mockrealm"]=1,["To Cloudy-Mockrealm"]=2,["To"]=3,},'
+             '["names"]={"Al-Mockrealm","To Cloudy-Mockrealm","To",},["n"]=3,'
+             '["info"]={{["first"]=1690000000,["full"]="Al Brook-Mockrealm",["guid"]="Player-1-0099",},'
+             '{["first"]=1700000000,["last"]=1763500000,["full"]="To Cloudy-Mockrealm",["class"]="MAGE",["guid"]="%s",},'
+             '{["first"]=1763600000,["last"]=1765000000,["full"]="To Cloudy-Mockrealm",["class"]="MAGE",["guid"]="%s",},},}'
+             % (SPLIT_GUID, SPLIT_GUID),
+    "groups": "{[\"n\"]=44,[\"list\"]={" + "".join(
+        '{["id"]=%d,["c"]=%d,["kind"]="party",["start"]=%d,["last"]=%d,["m"]={},["zones"]={},},'
+        % (i, 1 if i == 44 else 3, 1764000000 + i * 100, 1764000050 + i * 100) for i in range(1, 45)) + "},}",
+    "journal": '{{["t"]=1764000000,["key"]="Foe-Mockrealm",["c"]=3,},{["t"]=1764000001,["key"]="Foe-Mockrealm",["c"]=1,},}',
+    "economy": '{["To Cloudy-Mockrealm"]={["log"]={{["t"]=1700000000,["amount"]=5,["kind"]="loot",},},["days"]={},},'
+               '["To"]={["log"]={{["t"]=1764000000,["amount"]=7,["kind"]="loot",},},["days"]={},},}',
+    "store": '{["v"]={},["addon"]="0.36.4",}',
+}
+
+
+def split_join(xv, old_files, new_files):
+    p = []
+    F = 16001
+    save = dict(SPLIT_SAVE)
+
+    def run(files, db, version):
+        return session(files, db, "nil", version, windows=False, iface=F, name="To", blind=True, guid=SPLIT_GUID)
+
+    def c_of(r, n):
+        return len(re.findall(r'\["c"\]=%d,' % n, r.db.get("groups", "")))
+
+    N1 = run(new_files, save, NEW_VERSION)
+    p += N1.problems("new on the split file")
+    if c_of(N1, 3) != 0 or c_of(N1, 2) != 43:
+        p.append("new: the 43 groups not moved to number 2 (%d on 3, %d on 2)" % (c_of(N1, 3), c_of(N1, 2)))
+    if '["To"]=' in N1.db.get("economy", ""):
+        p.append("new: the bare key's economy not joined")
+    alias1, log1 = xv.Pick(N1.db["chars"], "alias"), xv.Pick(N1.db["chars"], "surnameLog")
+    if '["To"]="To Cloudy-Mockrealm"' not in alias1 or log1 in ("nil", "{}"):
+        p.append("new: chars.alias or chars.surnameLog missing: " + alias1[:80] + " / " + log1[:80])
+    O = run(old_files, N1.db, SPLIT_VERSION)
+    p += O.problems("old after the join")
+    if xv.Pick(O.db["chars"], "alias") != alias1:
+        p.append("old: chars.alias changed")
+    if xv.Pick(O.db["chars"], "surnameLog") != log1:
+        p.append("old: chars.surnameLog changed")
+    if c_of(O, 3) != 0:
+        p.append("old: wrote with number 3 again (%d)" % c_of(O, 3))
+    # The case the rerun is for: the old version keeps the bare key's own records.
+    if not any('["To"]=' in O.db.get(k, "") for k in PER_CHAR):
+        p.append("old: wrote nothing under the bare key (the trip back proves nothing)")
+    N2 = run(new_files, O.db, NEW_VERSION)
+    p += N2.problems("new again")
+    if xv.Pick(N2.db["chars"], "alias") != alias1:
+        p.append("new again: chars.alias changed")
+    for k in PER_CHAR + ("guildActivity",):
+        if '["To"]=' in N2.db.get(k, ""):
+            p.append(f"new again: {k}: still a record under the bare key")
+    if c_of(N2, 3) != 0 or c_of(N2, 2) != 43:
+        p.append("new again: groups (%d on 3, %d on 2)" % (c_of(N2, 3), c_of(N2, 2)))
+    eco = xv.Unpack("economy", N2.db.get("economy", "nil"))
+    if '["amount"]=7' not in eco or '["amount"]=5' not in eco:
+        p.append("new again: an economy entry lost")
+    return p
 
 
 # Two items on the lists, one of them from before dates were kept (no date).
@@ -762,9 +860,10 @@ def forever_names(xv, fix, archive, old_files, new_files, result):
         return session(files, r.db, r.archive, version, windows=windows, iface=F, name=name, surname=surname)
 
     # The new version records the old key's owner and, with the full name, the
-    # character's GUID (tells it from a namesake while its surname is unreadable).
+    # character's GUID (tells it from a namesake while its surname is unreadable),
+    # and the surname timing line of each session (chars.surnameLog).
     def chars_ok(paths):
-        return all(x.startswith(".own") or re.match(r"\.info\[\d+\]\.guid:", x) for x in paths)
+        return all(x.startswith((".own", ".surnameLog")) or re.match(r"\.info\[\d+\]\.guid:", x) for x in paths)
 
     def compare(a, b, label, packed=True, fresh=None):
         a_db, b_db = (a.db, b.db) if packed else (norm(xv, a.db, True), norm(xv, b.db, True))
@@ -863,7 +962,7 @@ def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
     # /reload), against the old version on it.
     Bo, Bn = old(A), new(A, media=False)
     p = Bn.problems("new") + Bo.problems("old")
-    p += diff(xv, Bo.db, Bn.db, skip=set(NEW_KEYS) | SKIP_TOP)
+    p += diff(xv, Bo.db, Bn.db, skip=set(NEW_KEYS) | SKIP_TOP, session_log=True)
     p += new_keys(Bn, "by the new version")
     p += archive_diff(xv, Bo.archive, Bn.archive)
     result("cross_version_b_new_reads_old_" + client, p)
@@ -874,7 +973,14 @@ def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
     # it parks them whole and gathers into fresh ones (compared in (d)).
     C, D = old(Bn), old(Bo)
     p = C.problems("old after new")
-    p += diff(xv, norm(xv, D.db, True), norm(xv, C.db, True), skip=set(NEW_KEYS) | SKIP_TOP | set(PARKS))
+    p += diff(xv, norm(xv, D.db, True), norm(xv, C.db, True), skip=set(NEW_KEYS) | SKIP_TOP | set(PARKS),
+              session_log=True)
+    # The session log the new version wrote comes through the old version exactly as saved.
+    log_new, log_old = xv.Pick(Bn.db.get("chars", "nil"), "surnameLog"), xv.Pick(C.db.get("chars", "nil"), "surnameLog")
+    if client == "forever" and log_new == "nil":
+        p.append("chars.surnameLog: not written by the new version")
+    if log_old != log_new:
+        p.append("chars.surnameLog: changed by the old version: " + "; ".join(xv.Diff(log_new, log_old, 4).values()))
     p += parked_whole(xv, C.db, Bn.db)
     p += [f"{k}: not kept by the old version" for k in NEW_KEYS if C.db.get(k) != Bn.db.get(k)]
     p += archive_diff(xv, D.archive, C.archive)
@@ -884,7 +990,8 @@ def both_ways(xv, fix, archive, old_files, new_files, iface, client, result):
     # the first new session left them), plus what the old version gathered
     # while the packed stores were parked (merged back).
     E, F = new(C), new(D)
-    p = E.problems("new again") + diff(xv, F.db, merged_free(xv, norm(xv, E.db), C.db), skip=set(NEW_KEYS) | SKIP_TOP)
+    p = E.problems("new again") + diff(xv, F.db, merged_free(xv, norm(xv, E.db), C.db), skip=set(NEW_KEYS) | SKIP_TOP,
+                                       session_log=True)
     p += still_parked(xv, E.db)
     p += archive_diff(xv, F.archive, E.archive) + new_keys(E, "after the trip back")
     result("cross_version_d_forward_again_" + client, p)
