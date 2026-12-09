@@ -2260,6 +2260,8 @@ function Style.List(parent, opts)
     local function MakeRow(i)
         local r = CreateFrame("Button", nil, list)
         r:SetHeight(ROW)
+        -- Its tooltip opens above it, kept on the screen (Tooltip.PlaceOnRow).
+        r.tipRow = true
         r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         -- Only what every row shows; the accent, icon, bar, label and columns
         -- are made when a row first needs them (see Layout): a list keeps
@@ -2480,6 +2482,9 @@ function Style.List(parent, opts)
         if not spec and item.cols and opts.rowButton then
             right = right + (opts.rowButtonWidth or 80) + 6
         end
+        -- A row with a button and no cells of its own (a Plan Make line) may
+        -- run its text into the empty column room: it stops 6 before the button.
+        local afterButton = right
         for c = 1, NCols() do
             local w = list.colWidths[c]
             local value = item.cols and item.cols[c]
@@ -2520,9 +2525,9 @@ function Style.List(parent, opts)
             end
             if w then right = right + w + 6 end
         end
-        -- The text stops 6 before the columns and the row button (cut with
+        -- The text stops 6 before its columns and the row button (cut with
         -- "...", the row's tooltip shows the whole line), never under them.
-        local textRight = (item.cols or spec) and right or 6
+        local textRight = item.cols and right or (spec and afterButton) or 6
         local textY = item.bar and 2 or 0
         if st.textX ~= x or st.textRight ~= textRight or st.textY ~= textY then
             st.textX, st.textRight, st.textY = x, textRight, textY

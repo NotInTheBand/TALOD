@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.36.11 — 2026-12-09
+
+### Added
+
+- **Refused actions are remembered:** when the game refuses something TALOD tried, a short line is kept in your saved
+  data (the last 20, across play sessions): what was refused, whether you were in combat, where it came from and
+  which TALOD windows were open. `/talod probe` shows how many there are and the newest. Nothing is shown in chat.
+
+### Changed
+
+- **Tooltips on rows stay on screen:** pointing at a row (lists, the Overview, the fishing HUD) shows its tooltip
+  above the row at its left edge, or below it when there is no room above, and never past the edge of the screen.
+  Long lines in it wrap, so the box stays narrow enough to fit.
+- **Professions › Plan:** the text of a Make line now runs into the empty cost room and stops just before its Craft
+  button, so long names are cut off less.
+
+### Fixed
+
+- **Auction House at a neutral house (Classic Era):** your listings now also note which auction house they were seen
+  at, so tools reading your saved data can match them with that house's prices.
+
 ## 0.36.10 — 2026-12-09
 
 ### Fixed

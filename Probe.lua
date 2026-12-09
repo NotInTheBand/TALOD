@@ -398,6 +398,92 @@ local function RefusalStack()
     return frames
 end
 
+-- Kept across sessions (saved under refusalLog, newest first, the last
+-- REFUSAL_LOG_MAX): one short line per refused name a session, from the
+-- kept entry above (its one stack: no stack of its own), rewritten at logout
+-- with the session's final count. The session log above is cleared at each
+-- load; this one is what is left to read after a play session.
+local REFUSAL_LOG_MAX, REFUSAL_LINE_MAX = 20, 160
+local sessionLines = 0
+local PIECE_FRAMES = { { "Panel", "panel" }, { "FishingHUD", "hud" }, { "GuildMini", "mini" },
+    { "CraftTrack", "tracker" }, { "AHPanel", "scan" } }
+
+-- Which TALOD windows were up: the open page, then the floating pieces.
+local function OpenWindows()
+    local parts = {}
+    local page = ns.Nav and ns.Nav.CurrentPage and ns.Nav.CurrentPage()
+    if type(page) == "string" then parts[#parts + 1] = page end
+    if ns.Nav and ns.Nav.MenuShown and ns.Nav.MenuShown() then parts[#parts + 1] = "home" end
+    for _, p in ipairs(PIECE_FRAMES) do
+        local f = _G[ns.FRAME .. p[1]]
+        if f and f.IsShown and f:IsShown() then parts[#parts + 1] = p[2] end
+    end
+    return #parts > 0 and table.concat(parts, "+") or "none"
+end
+
+-- Our first frame in a file ("Guild.lua:1643") and the game's function right
+-- above it, as RefusalLines reads them.
+local function Origin(stack)
+    local via
+    for _, line in ipairs(stack or {}) do
+        local file = line:match("([%w_%.]+%.lua):%d+")
+        if file then return line:match("([%w_%.]+%.lua:%d+)"), via end
+        if line:find("^%[C%]") then
+            local c = line:match("^%[C%]: in function '([^']+)'")
+            if c ~= "pcall" and c ~= "xpcall" and c ~= "error" then via = c end
+        else
+            via = nil
+        end
+    end
+    return nil, via
+end
+
+local function LogLine(e)
+    local at, via = Origin(e.stack)
+    local line = string.format("%s %s %s x%d L%s at %s%s win %s", date("%m-%d %H:%M", e.first),
+        e.event == "ADDON_ACTION_FORBIDDEN" and "F" or "B", e.fn:sub(1, 40), e.count, e.lock and "1" or "0",
+        at or "?", via and (" via " .. via:sub(1, 30)) or "", e.wins or "?")
+    return #line > REFUSAL_LINE_MAX and line:sub(1, REFUSAL_LINE_MAX) or line
+end
+
+-- This session's lines at the front of the saved log, written again.
+local function SaveSessionLines()
+    local d = ns.DB()
+    local log = type(d.refusalLog) == "table" and d.refusalLog or {}
+    d.refusalLog = log
+    for _ = 1, math.min(sessionLines, #log) do table.remove(log, 1) end
+    local kept = refusals.kept
+    for i = 1, #kept do table.insert(log, 1, LogLine(kept[i])) end
+    sessionLines = #kept
+    if refusals.other > 0 then
+        table.insert(log, 1, string.format("%s + %d more refused under other names", date("%m-%d %H:%M"), refusals.other))
+        sessionLines = sessionLines + 1
+    end
+    while #log > REFUSAL_LOG_MAX do table.remove(log) end
+    if sessionLines > #log then sessionLines = #log end
+end
+Probe.SaveRefusalLog = SaveSessionLines
+
+-- At load: a saved log that is not a list of short lines is set aside, not used.
+local function CheckRefusalLog()
+    local d = ns.DB()
+    local v = d.refusalLog
+    if v == nil then return end
+    local ok = type(v) == "table"
+    if ok then
+        for k, line in pairs(v) do
+            if type(k) ~= "number" or type(line) ~= "string" or #line > REFUSAL_LINE_MAX + 40 then ok = false break end
+        end
+    end
+    if not ok then
+        if ns.Store and ns.Store.Quarantine then ns.Store.Quarantine("refusalLog", "refusalLog", "not a list of lines", v, true) end
+        d.refusalLog = nil
+        return
+    end
+    while #v > REFUSAL_LOG_MAX do table.remove(v) end
+end
+Probe.CheckRefusalLog = CheckRefusalLog
+
 function Probe.OnRefusal(event, addon, fnName)
     if S.Value(addon) ~= ADDON_NAME then return end
     local byFn = refusalIndex[event]
@@ -417,13 +503,21 @@ function Probe.OnRefusal(event, addon, fnName)
         return
     end
     local now = time()
-    e = { event = event, fn = fn, count = 1, first = now, last = now, combat = ns.InCombat(), stack = RefusalStack() }
+    e = { event = event, fn = fn, count = 1, first = now, last = now, combat = ns.InCombat(), stack = RefusalStack(),
+        lock = InCombatLockdown and InCombatLockdown() and true or false, wins = OpenWindows() }
     log.kept[#log.kept + 1] = e
     byFn[fn] = e
     ns.DB().refusals = log
+    SaveSessionLines()
 end
 
 function Probe.RefusalLines(out)
+    local saved = ns.DB().refusalLog
+    if type(saved) == "table" and #saved > 0 then
+        out("refusal log (saved, all sessions): %d lines; newest: %s", #saved, tostring(saved[1]))
+    else
+        out("refusal log (saved, all sessions): empty")
+    end
     local log = refusals
     if #log.kept == 0 and log.other == 0 then
         out("refused calls: none this session")
@@ -480,9 +574,12 @@ ns.RegisterModule("Probe", {
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             pcall(C_ChatInfo.RegisterAddonMessagePrefix, ADDON_PREFIX)
         end
-        -- Last session's refusals stay in the saved file until this load.
+        -- Last session's refusals stay in the saved file until this load;
+        -- the short lines of every session stay in refusalLog.
         NewRefusalLog()
+        sessionLines = 0
         ns.DB().refusals = nil
+        CheckRefusalLog()
     end,
     onEvent = function(event, arg1, arg2, arg3, arg4)
         if event == "CHAT_MSG_ADDON" then
@@ -493,7 +590,10 @@ ns.RegisterModule("Probe", {
         elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
             Probe.OnRefusal(event, arg1, arg2)
         elseif event == "PLAYER_LOGOUT" then
-            if #refusals.kept > 0 or refusals.other > 0 then ns.DB().refusals = refusals end
+            if #refusals.kept > 0 or refusals.other > 0 then
+                ns.DB().refusals = refusals
+                SaveSessionLines()
+            end
         end
     end,
 })

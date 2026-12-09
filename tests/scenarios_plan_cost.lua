@@ -106,8 +106,9 @@ scenarios.list_row_button_room = function()
     check(RightX(rc.text) == -6, "a row without columns keeps its width: " .. tostring(RightX(rc.text)))
 end
 
--- A row with a button and no columns (a Make line): its text stops 6 before
--- the cost column and the button and is cut there, never drawn under it; a cut line without a
+-- A row with a button and no columns (a Make line): its text runs into the
+-- empty cost room and stops 6 before the button (0.36.11; before, it also
+-- stopped before the cost column) and is cut there, never drawn under it; a cut line without a
 -- tooltip of its own shows whole in one.
 scenarios.list_text_stops_before_button = function()
     local ns = boot(16001)
@@ -123,8 +124,7 @@ scenarios.list_text_stops_before_button = function()
     local rm, rn = Shown(list, make), Shown(list, note)
     check(rm and rn and rm.rowButton and rm.rowButton:IsShown(), "rows drawn, the Make row with its button")
     local buttonLeft = RightX(rm.rowButton) - rm.rowButton:GetWidth()
-    -- It also stops before the (empty) cost column: one column of costs, one of buttons.
-    check(RightX(rm.text) == buttonLeft - 6 - 60 - 6, "the Make text ends 6 before the cost column and the button: " .. tostring(RightX(rm.text)) .. " vs button left " .. buttonLeft)
+    check(RightX(rm.text) == buttonLeft - 6, "the Make text ends 6 before the button: " .. tostring(RightX(rm.text)) .. " vs button left " .. buttonLeft)
     check(RightX(rn.text) == -6, "a row without a button keeps its width: " .. tostring(RightX(rn.text)))
     -- Cut with "...": the tooltip shows the whole line.
     local shown
@@ -152,4 +152,26 @@ scenarios.plan_make_text_before_craft = function()
         end
     end
     check(n > 0, "Make lines with Craft drawn")
+end
+
+-- Make lines have no cost: their text runs into the empty cost room and
+-- stops 6 before the Craft button (Design, 0.36.9 follow-up), not before the
+-- cost column.
+scenarios.plan_make_text_into_cost_room = function()
+    local ns, v = planSetup()
+    local n = 0
+    for _, r in ipairs(v.steps.rows) do
+        if r:IsShown() and r.item and not r.item.cols and r.rowButton and r.rowButton:IsShown() then
+            n = n + 1
+            local buttonLeft = RightX(r.rowButton) - r.rowButton:GetWidth()
+            check(RightX(r.text) == buttonLeft - 6, "Make text stops 6 before Craft: " .. tostring(RightX(r.text)) .. " vs " .. (buttonLeft - 6))
+        end
+    end
+    check(n > 0, "Make lines with Craft drawn")
+    -- A row with a cost keeps stopping before its cost column.
+    for _, r in ipairs(v.steps.rows) do
+        if r:IsShown() and r.item and r.item.cols and r.cols[1] and r.cols[1]:IsShown() then
+            check(RightX(r.text) < RightX(r.cols[1]), "a costed line stops before its cost")
+        end
+    end
 end

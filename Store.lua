@@ -2124,6 +2124,7 @@ Store.EXTRA_KEYS = {
     overviewWidth = true,         -- the Overview's dragged width; nil = each tab's natural width (0.35.1)
     refusals = true,              -- this session's calls the game refused (Probe.lua: 3 kept, the rest counted) (0.35.2)
     panelCombatCheck = true,      -- the Overview's fight-start check: lockdown and protection, last 5 fights (0.36.10)
+    refusalLog = true,            -- the game's refusals naming TALOD, one short line per name a session, last 20 (0.36.11)
 }
 
 local MAX_LEGACY = 100

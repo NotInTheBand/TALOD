@@ -806,6 +806,7 @@ function UI.Row(frame, i)
     r = CreateFrame("Frame", nil, frame)
     r:SetHeight(ROW_HEIGHT)
     r:EnableMouse(true)
+    r.tipRow = true
     r:SetScript("OnEnter", function(self)
         Style.Fill(self.hover, COLORS.hoverStrong)
         self.hover:Show()

@@ -61,13 +61,100 @@ local function Bind(tooltip, empty)
     end
     t.n = empty and 0 or 1
     t.header = nil
+    -- Set again by Tip.Open: a builder is kept per tooltip, and the game's
+    -- item tooltip (Tip.On) must never be placed as a row's.
+    t.rowOwner = nil
     return t
 end
 
--- A builder on GameTooltip, owned by `owner`, empty.
+-- A builder on GameTooltip, owned by `owner`, empty. A row's tooltip
+-- (owner.tipRow, no anchor asked for) is placed when shown (Tip.PlaceOnRow).
+local Unwrap
 function Tip.Open(owner, anchor)
-    GameTooltip:SetOwner(owner, anchor or "ANCHOR_RIGHT")
-    return Bind(GameTooltip, true)
+    Unwrap()
+    local onRow = anchor == nil and type(owner) == "table" and owner.tipRow == true
+    GameTooltip:SetOwner(owner, onRow and "ANCHOR_NONE" or anchor or "ANCHOR_RIGHT")
+    local t = Bind(GameTooltip, true)
+    t.rowOwner = onRow and owner or nil
+    return t
+end
+
+---------------------------------------------------------------------------
+-- A row's tooltip: above the row, at its left edge; below it when there is
+-- no room above; never past a screen edge (moved in from the right, and at
+-- the bottom edge when it fits neither above nor below). Worked out in
+-- screen pixels, so the row's and the tooltip's scales may differ. Returns
+-- "above", "below" or nil (no edges yet: the middle of the screen).
+---------------------------------------------------------------------------
+local ROW_GAP = 2
+-- A row's tooltip is at most ROW_TIP_MAX wide (or the screen less
+-- ROW_TIP_MARGIN): a longer left line is given that width and wraps, and the
+-- game sizes the box from the wrapped lines when shown again. The lines are
+-- the game's own (GameTooltipTextLeftN), shared with every tooltip, so the
+-- width is given back (0 = sized by its text) at the next open and on hide.
+local ROW_TIP_MAX, ROW_TIP_MARGIN, ROW_TIP_PAD = 420, 16, 20
+local wrapped = {}
+Unwrap = function()
+    for i = #wrapped, 1, -1 do
+        local fs = wrapped[i]
+        wrapped[i] = nil
+        fs:SetWidth(0)
+    end
+end
+local unwrapHooked = false
+
+-- Returns true when a line was given the capped width.
+function Tip.WrapRow(tip)
+    local name = tip.GetName and tip:GetName()
+    local n = tip.NumLines and tip:NumLines()
+    if type(name) ~= "string" or type(n) ~= "number" then return false end
+    local ts, us = tip:GetEffectiveScale() or 1, UIParent:GetEffectiveScale() or 1
+    local sw = (UIParent:GetWidth() or 0) * us / ts
+    local cap = math.min(ROW_TIP_MAX, sw - ROW_TIP_MARGIN) - ROW_TIP_PAD
+    if cap <= 0 then return false end
+    local any = false
+    for i = 1, n do
+        local left, right = _G[name .. "TextLeft" .. i], _G[name .. "TextRight" .. i]
+        local rightText = right and right.IsShown and right:IsShown() and right:GetText()
+        local sw2 = left and left.GetStringWidth and left:GetStringWidth()
+        -- A label + value line keeps its layout; only a line of its own wraps.
+        if type(sw2) == "number" and sw2 > cap and not (type(rightText) == "string" and rightText ~= "" and rightText ~= " ") then
+            left:SetWidth(cap)
+            if left.SetWordWrap then left:SetWordWrap(true) end
+            wrapped[#wrapped + 1] = left
+            any = true
+        end
+    end
+    if any and not unwrapHooked and tip == GameTooltip and tip.HookScript then
+        unwrapHooked = true
+        tip:HookScript("OnHide", Unwrap)
+    end
+    return any
+end
+
+function Tip.PlaceOnRow(tip, owner)
+    tip:ClearAllPoints()
+    local left, top, bottom = owner:GetLeft(), owner:GetTop(), owner:GetBottom()
+    local w, h = tip:GetWidth(), tip:GetHeight()
+    local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+    if not (left and top and bottom and w and h and sw and sh and w > 0 and h > 0) then
+        -- Never anchored to the row itself: a row may be a secure
+        -- (protected) button, and the tooltip would take on its protection.
+        tip:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+        return nil
+    end
+    local os, ts, us = owner:GetEffectiveScale() or 1, tip:GetEffectiveScale() or 1, UIParent:GetEffectiveScale() or 1
+    left, top, bottom = left * os, top * os, bottom * os
+    w, h, sw, sh = w * ts, h * ts, sw * us, sh * us
+    local gap = ROW_GAP * ts
+    local x = math.max(0, math.min(left, sw - w))
+    if top + gap + h <= sh then
+        tip:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x / ts, (top + gap) / ts)
+        return "above"
+    end
+    local y = math.min(sh, math.max(h, bottom - gap))
+    tip:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / ts, y / ts)
+    return "below"
 end
 
 -- A builder appending to a tooltip someone else filled (the game's item
@@ -90,7 +177,8 @@ function Builder:Title(text, tone)
     if text == nil then return self end
     if self.n == 0 then
         local r, g, b = RGB(tone, "title")
-        self.tip:SetText(text, r, g, b)
+        -- A row's tooltip wraps every line of its own (its width is capped).
+        if self.rowOwner then self.tip:SetText(text, r, g, b, 1, true) else self.tip:SetText(text, r, g, b) end
         self.n = 1
         return self
     end
@@ -103,7 +191,7 @@ function Builder:Line(text, tone, wrap)
     if self.n == 0 then return self:Title(text, tone) end
     self:Header()
     local r, g, b = RGB(tone, "text")
-    self.tip:AddLine(text, r, g, b, wrap ~= false)
+    self.tip:AddLine(text, r, g, b, wrap ~= false or self.rowOwner ~= nil)
     self.n = self.n + 1
     return self
 end
@@ -194,7 +282,16 @@ function Builder:Place(point, relative, relPoint, x, y)
     return self
 end
 
-function Builder:Show() self.tip:Show() return self end
+function Builder:Show()
+    self.tip:Show()
+    -- Its size is known once shown: capped (wrapped and shown again to
+    -- size the box), then placed.
+    if self.rowOwner then
+        if Tip.WrapRow(self.tip) then self.tip:Show() end
+        Tip.PlaceOnRow(self.tip, self.rowOwner)
+    end
+    return self
+end
 
 ---------------------------------------------------------------------------
 -- Shortcuts

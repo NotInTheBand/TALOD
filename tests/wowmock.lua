@@ -159,7 +159,8 @@ function Widget:SetFormattedText(fmt, ...)
     if self._secretText then self._secretText = nil end
 end
 function Widget:GetStringHeight() return 14 end
-function Widget:GetStringWidth() return 100 end
+-- A test may give text a width (MOCK.textWidth(fs)); else 100.
+function Widget:GetStringWidth() return MOCK.textWidth and MOCK.textWidth(self) or 100 end
 -- No layout engine: a test sets _truncated on a font string to say the game cut it with "...".
 function Widget:IsTruncated() return self._truncated == true end
 function Widget:SetTextColor(r, g, b, a) self._color = { r, g, b, a } end
@@ -439,17 +440,22 @@ function GameTooltip:ClearLines()
     end
     self._lines = 0
 end
-function GameTooltip:SetOwner(owner) self._owner = owner self:ClearLines() end
+function GameTooltip:SetOwner(owner, anchor) self._owner, self._anchor = owner, anchor self:ClearLines() end
 function GameTooltip:NumLines() return self._lines end
-function GameTooltip:SetText(t)
+-- The wrap flag of each line is kept on its left string (_tipWrap).
+function GameTooltip:SetText(t, r, g, b, a, wrap)
     self:ClearLines()
     self._lines = 1
     self._text = t
-    TipLine(self, 1):SetText(t)
+    local l = TipLine(self, 1)
+    l:SetText(t)
+    l._tipWrap = wrap and true or false
 end
-function GameTooltip:AddLine(t)
+function GameTooltip:AddLine(t, r, g, b, wrap)
     self._lines = self._lines + 1
-    TipLine(self, self._lines):SetText(t)
+    local l = TipLine(self, self._lines)
+    l:SetText(t)
+    l._tipWrap = wrap and true or false
 end
 function GameTooltip:AddDoubleLine(a, b)
     self._lines = self._lines + 1

@@ -146,9 +146,11 @@ numbers; `chars.alias` maps a bare Forever key to its full "First Surname-Realm"
 keeps the last 20 sessions' surname timing for `/talod probe`; both checked by `Store.CheckCharsExtras`,
 and `Store.JoinSplit` joins one character's two numbers at load), `store` (versions, seals, quarantine, parked copies, legacy notes), `players`, `journal`,
 `census`, `gear[char]`, `skills[char]`, `economy[char]`, `prices[Realm-Faction][itemID]`,
-`ladders`, `ahBids`, `ahOwned[char]`, `fishing`, `craftTrack[char]`, `fishSwap[char]`, `guild`,
+`ladders`, `ahBids`, `ahOwned[char]` (`realm` = your realm-faction; `house` = the key the prices seen there
+are filed under, `Prices.HouseKey()`, Era's neutral house apart; since 0.36.11, absent in older saves), `fishing`, `craftTrack[char]`, `fishSwap[char]`, `guild`,
 `guildShare`, `guildActivity`, `audit`, `groups`, `errorLog`, `ahScanLog`, `lastProbe`, `panelCombatCheck`
-(the panel's fight-start check, last 5 short lines).
+(the panel's fight-start check, last 5 short lines), `refusalLog` (the game's refusals naming TALOD across
+sessions, newest first, last 20 short lines; written by `Probe.lua`, checked at load, a bad value set aside).
 Packed strings (economy log, gear lists, guild events, cold recruits) are read only through their
 module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rule id] = { "t|c|key|value" } } }`.
 
@@ -159,6 +161,8 @@ module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rul
 | Any Lua error inside TALOD | `TALODDB.errorLog` (30 newest, with stack and count) and `/talod errors` (`ns.SafeCall`, `Compat.lua`) |
 | Data reset, missing or "set aside" | `/talod data` (`Store.Report`): `store.legacy` notes, `store.quarantine`, `store.parked` (newer or failed versions kept whole) |
 | "edited" warning on a store | tamper seal (`Store.SealState`, `SealOf` in `Store.lua`) |
+| The game refused a TALOD call (`ADDON_ACTION_FORBIDDEN` / `BLOCKED`) | `TALODDB.refusalLog` (one line per name a session: time, F/B, function, count, L = lockdown, first `File.lua:line`, `via` game function, open windows) and `/talod probe` (`Probe.lua`); this session's stacks in `TALODDB.refusals` |
+| A row tooltip off screen or in the wrong place | `Tip.PlaceOnRow` (`Tooltip.lua`): rows marked `tipRow` are placed above, else below, clamped to the screen; its lines added wrapping, long lines capped by `Tip.WrapRow` (widths given back on hide / next open); no edges yet: screen middle |
 | A game API behaves differently on a client | `/talod probe` (`Probe.lua`; last report in `TALODDB.lastProbe`) |
 | AH scan stopped or partial | `TALODDB.ahScanLog`, `/talod ah log` (`AHHelper.lua`) |
 | Sell junk refused or stopped | the one chat line and probe line "sell junk:" (`Market.Junk`, refusal window) |

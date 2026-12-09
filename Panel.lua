@@ -264,6 +264,7 @@ local function Row(i)
     r = CreateFrame("Frame", nil, frame)
     r:SetSize(WIDTH - 2, ROW_HEIGHT)
     r:EnableMouse(true)
+    r.tipRow = true
     r:SetScript("OnEnter", function(self)
         Style.Fill(self.hover, Style.COLORS.hoverStrong)
         self.hover:Show()
@@ -326,6 +327,8 @@ local function ClickButton(i)
     b = CreateFrame("Button", nil, Holder(), "SecureActionButtonTemplate")
     b:RegisterForClicks("AnyUp", "AnyDown")
     b:SetAttribute("type", "target")
+    -- Over a row's name: its tooltip is the row's (Tooltip.PlaceOnRow).
+    b.tipRow = true
     -- Over the name: the row lightens, the name cell gets a light box and
     -- the name its underline (Panel.NameHover); the tooltip ends in "Click: target".
     b:SetScript("OnEnter", function(self)

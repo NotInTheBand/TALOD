@@ -1383,7 +1383,7 @@ end
 ---------------------------------------------------------------------------
 -- Your listings as the Auction House shows them (its Auctions tab)
 ---------------------------------------------------------------------------
--- TALODDB.ahOwned["Name-Realm"] = { t, realm, list = { { id, name,
+-- TALODDB.ahOwned["Name-Realm"] = { t, realm, house, list = { { id, name,
 -- count, unit, bid, left, sold } } }: replaced whenever the game sends the
 -- list (nothing is queried from here). left: seconds, or the legacy time
 -- left as text.
@@ -1393,7 +1393,9 @@ local function SaveOwned(list)
     local key = ns.Gear and ns.Gear.CharKey and ns.Gear.CharKey()
     if not key then return end
     if type(db().ahOwned) ~= "table" then db().ahOwned = {} end
-    db().ahOwned[key] = { t = time(), realm = Prices.RealmKey(), list = list }
+    -- realm: your realm-faction, as always; house: the key the prices seen
+    -- there are filed under (Era's neutral house apart, Prices.HouseKey).
+    db().ahOwned[key] = { t = time(), realm = Prices.RealmKey(), house = Prices.HouseKey(), list = list }
     Bumped()
 end
 

@@ -1193,6 +1193,7 @@ local function HUDRow(i)
     r.value:SetSize(HUD_WIDTH - 104 - HUD_INSET, 14)
     r.value:SetJustifyH("LEFT")
     if r.value.SetWordWrap then r.value:SetWordWrap(false) end
+    r.tipRow = true
     r:SetScript("OnEnter", function(self) if self.tip then ns.Tooltip.Text(self, self.tip) end end)
     r:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
     r:SetPoint("TOPLEFT", hud, "TOPLEFT", 1, -HUD_HEADER - (i - 1) * HUD_ROW)

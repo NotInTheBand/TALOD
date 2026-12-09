@@ -1,7 +1,13 @@
 {
-  "version": "0.36.10",
+  "version": "0.36.11",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.36.11",
+      "date": "2026-12-09",
+      "from": "0.36.10",
+      "note": "Saved refusal log, row tooltips on screen, Make text into the cost room, listings note their house"
+    },
     {
       "version": "0.36.10",
       "date": "2026-12-09",
