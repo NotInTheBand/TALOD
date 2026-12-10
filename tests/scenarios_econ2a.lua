@@ -259,15 +259,11 @@ scenarios.econ2a_hyphenated_realm_forever = function()
     MOCK.Tick(0.3)
     local G, E = ns.Guild, ns.Economy
     check(G.SplitNames(), "Forever names")
-    -- Azjol-Nerub a known realm (the list is Guild's own; reached through IsRealm).
-    local known
-    for i = 1, 20 do
-        local name, value = debug.getupvalue(G.IsRealm, i)
-        if not name then break end
-        if name == "knownRealms" then known = value end
-    end
-    check(type(known) == "table", "Guild's known realms")
-    known["Azjol-Nerub"] = true
+    -- Azjol-Nerub learned the way the addon learns it: a name the server wrote.
+    check(not G.IsRealm("Azjol-Nerub"), "Azjol-Nerub not known yet")
+    local full = G.FromFull("Kael Dawnstrider-Azjol-Nerub")
+    check(full == "Kael Dawnstrider-Azjol-Nerub", "the server's name kept whole: " .. tostring(full))
+    check(not G.IsRealm("Nerub") and not G.IsRealm("Dawnstrider-Azjol"), "no half realm learned")
     check(G.IsRealm("Azjol-Nerub"), "Azjol-Nerub known")
     local K = E.PartnerKey
     check(K("First-Surname-Azjol-Nerub") == K("First Surname-Azjol-Nerub"),

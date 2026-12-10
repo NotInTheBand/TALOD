@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.38.7 — 2026-12-10
+
+### Fixed
+
+- **Guild and Gold names on WoW Forever:** a realm whose name holds a hyphen is learned whole from the names the
+  server writes, so players from there are known as from that realm and not given a half realm name.
+
 ## 0.38.6 — 2026-12-10
 
 ### Fixed

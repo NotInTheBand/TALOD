@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.7", d = "2026-12-10", from = "0.38.6", text = [[
+### Fixed
+
+- **Guild and Gold names on WoW Forever:** a realm whose name holds a hyphen is learned whole from the names the
+  server writes, so players from there are known as from that realm and not given a half realm name.]] },
     { v = "0.38.6", d = "2026-12-10", from = "0.38.5", text = [[
 ### Fixed
 

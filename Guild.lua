@@ -204,9 +204,19 @@ function Guild.Split(full)
     return full, nil
 end
 
+-- A name the server wrote, split into name and realm. Forever's server names
+-- are "First Surname-Realm": the first hyphen after the space starts the
+-- realm, which may hold a hyphen itself ("Azjol-Nerub"). Any other name
+-- splits as Guild.Split does.
+function Guild.SplitServer(full)
+    local name, realm = full:match("^([^%-]+)%-(.+)$")
+    if name and name:find(" ", 1, true) then return name, realm end
+    return Guild.Split(full)
+end
+
 -- A name the server wrote: remember its realm; a space marks Forever's names.
 local function NoteServerName(full)
-    local name, realm = Guild.Split(full)
+    local name, realm = Guild.SplitServer(full)
     local spaced = type(name) == "string" and name:find(" ", 1, true) ~= nil
     if spaced then splitNames = true end
     -- On Forever "First-Surname" also reaches us: only "First Surname-Realm" names a realm.
@@ -295,7 +305,7 @@ function Guild.FromFull(full)
     if type(full) ~= "string" or full == "" then return nil end
     NoteServerName(full)
     full = Guild.Normal(full)
-    local _, realm = Guild.Split(full)
+    local _, realm = Guild.SplitServer(full)
     if not realm or not IsRealm(realm) and not knownRealms[realm] then
         local me = MyRealm()
         if me == "" then return full end

@@ -1,7 +1,13 @@
 {
-  "version": "0.38.6",
+  "version": "0.38.7",
   "date": "2026-12-10",
   "history": [
+    {
+      "version": "0.38.7",
+      "date": "2026-12-10",
+      "from": "0.38.6",
+      "note": "E2A21-2: realms with a hyphen learned whole from server names"
+    },
     {
       "version": "0.38.6",
       "date": "2026-12-10",
