@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.38.9 — 2026-12-10
+
+### Changed
+
+- **Settings page:** the first open in a session no longer stalls the game on characters with a lot of saved data; its sections fill in over a moment.
+
 ## 0.38.8 — 2026-12-10
 
 ### Changed

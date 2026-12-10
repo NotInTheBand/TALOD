@@ -6,6 +6,10 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.9", d = "2026-12-10", from = "0.38.8", text = [[
+### Changed
+
+- **Settings page:** the first open in a session no longer stalls the game on characters with a lot of saved data; its sections fill in over a moment.]] },
     { v = "0.38.8", d = "2026-12-10", from = "0.38.7", text = [[
 ### Changed
 

@@ -411,8 +411,13 @@ local function Decorate(parent, y, key, label, markX, opts, tooltip, height)
         tag:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
         row.tag = tag
     end
+    -- Shown or hidden only when that changes: hundreds of rows refresh on each
+    -- open of the page, nearly all of them still at their default.
+    local shown = false
     controls[#controls + 1] = { Refresh = function()
         local changed = Options.IsChanged(key)
+        if changed == shown then return end
+        shown = changed
         mark:SetShown(changed)
         if reset then reset:SetShown(changed) end
     end }
@@ -1514,17 +1519,41 @@ local function SectionHeader(child, y, sec)
     return y - 54
 end
 
+-- The first open in a session builds the page a part at a time: what fits in
+-- the frame's share (Data.VIEW_MS) in the click, the rest in the next frames
+-- while the page is up, so its sections appear in turn. Nothing is built at
+-- login. The walk pauses between a section's header and each of its builders,
+-- outside their SafeCall (a pause cannot cross a pcall). Another page built
+-- meanwhile must not take this section as its controls' home, so `building`
+-- is cleared over the pause. A caller that needs the whole page (a section, a
+-- search) has the rest built at once (Options.Build()).
+local fill                  -- the walk building the page, while it is under way
+local fillEnd               -- when this frame's share ends (nil: on to the end)
+local function Pause(key, y)
+    if fillEnd and coroutine.running() == fill then
+        local t = ns.Data.Clock()
+        if t and t >= fillEnd then
+            building = nil
+            pageScroll.child:SetHeight(-y + 20)
+            coroutine.yield()
+            building = key
+        end
+    end
+end
+
 local function BuildContent(child)
     local y = -4
     for _, sec in ipairs(Options.SECTIONS) do
       if SectionShown(sec) then
         building = sec.key
+        Pause(sec.key, y)
         sectionTop[sec.key] = -y
         sectionOrder[#sectionOrder + 1] = sec.key
         y = SectionHeader(child, y, sec)
         for _, group in ipairs(OrderedGroups(sec)) do
             y = Header(child, y, group.label)
             for _, build in ipairs(group.builds) do
+                Pause(sec.key, y)
                 local nextY
                 ns.SafeCall(function() nextY = build(child, y) end)
                 if type(nextY) == "number" then y = nextY end
@@ -1810,20 +1839,47 @@ local function BuildPanel()
     resultsHolder:Hide()
 
     panel:HookScript("OnShow", function()
-        Options.Build()
-        Options.Refresh()
+        -- A build that ends here refreshes the page itself (Fill).
+        local was = built
+        Options.Build(true)
+        if was then Options.Refresh() end
         pageScroll.UpdateBar()
     end)
 end
 
--- The page itself: built the first time Settings opens (or for tests).
-function Options.Build()
-    if built or not panel then return end
-    built = true
-    pageScroll.child:SetHeight(BuildContent(pageScroll.child))
+-- The page itself: built the first time Settings opens, over a few frames
+-- (Pause above) when it opens on screen with a clock to measure by; at once
+-- for a section, a search or tests (no clock: no pause).
+local fillFrame
+local function Fill(share)
+    local t = share and ns.Data.Clock()
+    fillEnd = t and t + share or nil
+    local ok, err = coroutine.resume(fill)
+    fillEnd = nil
+    if ok and coroutine.status(fill) == "suspended" then
+        fillFrame:Show()
+        return
+    end
+    fill, built = nil, true
+    building = nil
+    fillFrame:Hide()
+    if not ok then ns.SafeCall(error, "Settings page: " .. tostring(err), 0) end
     current = nil
     OnScroll(0)
+    if panel:IsShown() then Options.Refresh() end
     UpdateView()
+end
+
+-- spread: build only this frame's share now, the rest on the next frames.
+function Options.Build(spread)
+    if built or not panel or (fill and coroutine.running() == fill) then return end
+    if not fill then
+        fill = coroutine.create(function() pageScroll.child:SetHeight(BuildContent(pageScroll.child)) end)
+        fillFrame = fillFrame or CreateFrame("Frame", nil, panel)
+        fillFrame:Hide()
+        fillFrame:SetScript("OnUpdate", function() Fill(ns.Data.VIEW_MS) end)
+    end
+    Fill(spread and ns.Data.VIEW_MS or nil)
 end
 
 -- The entry in the game's Options > AddOns list: it opens the window.
@@ -1877,13 +1933,18 @@ function Options.Register()
     end
 end
 
--- Plain frames: opens in combat too.
+-- Plain frames: opens in combat too. Showing a hidden page runs its OnShow
+-- (build and refresh, above); only a page already up is refreshed here, so an
+-- open refreshes every control once, not twice.
 function Options.Open()
     if not panel then return end
+    local was = panel:IsShown()
     panel:Show()
     panel:Raise()
-    Options.Build()
-    Options.Refresh()
+    if was then
+        Options.Build(true)
+        Options.Refresh()
+    end
 end
 
 function Options.Toggle()
@@ -1891,6 +1952,9 @@ function Options.Toggle()
 end
 
 function Options.IsShown() return panel ~= nil and panel:IsShown() end
+
+-- True once the whole page is built (its first open builds it over a few frames).
+function Options.IsBuilt() return built end
 
 -- A section by its key, its label or the key of its page (members = Guild).
 local PAGE_SECTION = { prof = "professions", recruit = "guild", members = "guild", fish = "fishing", journal = "enemies",
@@ -1915,6 +1979,7 @@ end
 -- An unknown section name searches for it.
 function Options.OpenSection(key, search)
     Options.Open()
+    Options.Build()
     if not built then return end
     if search and search ~= "" then
         Options.SetFilter("all")
