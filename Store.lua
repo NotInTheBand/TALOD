@@ -651,8 +651,9 @@ local function NoSpace(x) return (tostring(x or ""):gsub("[%s']", ""):lower()) e
 -- The same character: "First Surname-Realm" in any realm spelling.
 local function SameChar(a, b)
     if not Str(a) or not Str(b) then return false end
-    local na, ra = a:match("^(.+)%-([^%-]+)$")
-    local nb, rb = b:match("^(.+)%-([^%-]+)$")
+    -- A name holds no hyphen, a realm may ("Azjol-Nerub"): split at the first one.
+    local na, ra = a:match("^([^%-]+)%-(.+)$")
+    local nb, rb = b:match("^([^%-]+)%-(.+)$")
     if not na or not nb then return a == b end
     return na == nb and NoSpace(ra) == NoSpace(rb)
 end
@@ -665,7 +666,7 @@ local function Claimants(short)
     if not first then return out end
     local function Add(full)
         if not Str(full) then return end
-        local name, r = full:match("^(.+)%-([^%-]+)$")
+        local name, r = full:match("^([^%-]+)%-(.+)$")
         if not name or not name:find(" ", 1, true) or name:match("^(%S+)") ~= first or NoSpace(r) ~= NoSpace(realm) then return end
         for _, f in ipairs(out) do if SameChar(f, full) then return end end
         out[#out + 1] = full

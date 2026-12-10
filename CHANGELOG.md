@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.38.6 — 2026-12-10
+
+### Fixed
+
+- **Gold › Trades and your own characters:** a realm whose name holds a hyphen is read whole, so a player there is
+  counted once, and your own characters there are known as yours (transfers between them are not income or spending).
+
 ## 0.38.5 — 2026-12-09
 
 ### Fixed

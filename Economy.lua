@@ -823,7 +823,8 @@ function Economy.OwnNames()
             local name, realm = tostring(key):match("^([^-]+)%-(.+)$")
             if name then names[NameKey(name, realm)] = true end
             if type(c) == "table" and type(c.full) == "string" then
-                local fn, fr = c.full:match("^(.+)%-([^%-]+)$")
+                -- The server's "First Surname-Realm": a name holds no hyphen, a realm may.
+                local fn, fr = c.full:match("^([^%-]+)%-(.+)$")
                 if fn then names[NameKey(fn, fr)] = true end
             end
         end
@@ -839,7 +840,11 @@ end
 function Economy.PartnerKey(detail)
     local name = Economy.Partner(detail)
     if not name then return nil end
-    local n, realm = name:match("^(.+)%-([^%-]+)$")
+    -- In the server's form ("First Surname-Realm") a name holds no hyphen and a
+    -- realm may ("Azjol-Nerub"): split at the first one.
+    local G = ns.Guild
+    if G and G.Normal then name = G.Normal(name) or name end
+    local n, realm = name:match("^([^%-]+)%-(.+)$")
     if not n then n, realm = name, S.Call(GetRealmName) end
     if type(realm) ~= "string" or realm == "" then return name:lower() end
     return NameKey(n, realm)
@@ -849,7 +854,7 @@ function Economy.IsOwn(name)
     if type(name) ~= "string" or name == "" then return false end
     local G = ns.Guild
     if G and G.Normal then name = G.Normal(name) or name end
-    local n, realm = name:match("^(.+)%-([^%-]+)$")
+    local n, realm = name:match("^([^%-]+)%-(.+)$")
     if not n then n, realm = name, S.Call(GetRealmName) end
     if type(realm) ~= "string" then return false end
     return Economy.OwnNames()[NameKey(n, realm)] == true

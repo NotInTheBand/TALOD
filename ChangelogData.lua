@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.6", d = "2026-12-10", from = "0.38.5", text = [[
+### Fixed
+
+- **Gold › Trades and your own characters:** a realm whose name holds a hyphen is read whole, so a player there is
+  counted once, and your own characters there are known as yours (transfers between them are not income or spending).]] },
     { v = "0.38.5", d = "2026-12-09", from = "0.38.4", text = [[
 ### Fixed
 

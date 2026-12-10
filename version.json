@@ -1,7 +1,13 @@
 {
-  "version": "0.38.5",
-  "date": "2026-12-09",
+  "version": "0.38.6",
+  "date": "2026-12-10",
   "history": [
+    {
+      "version": "0.38.6",
+      "date": "2026-12-10",
+      "from": "0.38.5",
+      "note": "Realms with a hyphen read whole"
+    },
     {
       "version": "0.38.5",
       "date": "2026-12-09",

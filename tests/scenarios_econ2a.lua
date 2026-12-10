@@ -212,3 +212,68 @@ scenarios.econ2a_trades_same_player_with_realm = function()
     local title = plain(UI.views.trades.card.title:GetText())
     check(title:find("4 with 3 players", 1, true), "Alt once, Bob twice (two realms): " .. title)
 end
+
+-- Review INFO E2A2-1: a name holds no hyphen and a realm may ("Azjol-Nerub"),
+-- so a "Name-Realm" splits at the first hyphen.
+scenarios.econ2a_hyphenated_realm = function()
+    local ns = setup()
+    local E = ns.Economy
+    -- One player, the realm written with its hyphen or with a space.
+    check(E.PartnerKey("Alt-Azjol-Nerub") == E.PartnerKey("to Alt-Azjol Nerub: hi"),
+        "Alt on Azjol-Nerub, both spellings: " .. tostring(E.PartnerKey("Alt-Azjol-Nerub")) .. " / " .. tostring(E.PartnerKey("to Alt-Azjol Nerub: hi")))
+    check(E.PartnerKey("Alt-Azjol-Nerub") ~= E.PartnerKey("Alt"), "not the Alt on your realm")
+end
+
+scenarios.econ2a_hyphenated_realm_own = function()
+    local ns = setup()
+    local E = ns.Economy
+    -- Your own character on a hyphenated realm is yours.
+    TALODDB.economy["Alt-Azjol-Nerub"] = { log = {}, auctions = {}, days = {} }
+    check(E.IsOwn("Alt-Azjol-Nerub"), "Alt-Azjol-Nerub is your character")
+    check(E.IsOwn("Alt-Azjol Nerub"), "also with the realm's space")
+    check(not E.IsOwn("Alt-Nerub"), "Alt on another realm is not")
+    -- The server's full name on such a realm (economy[key].full).
+    TALODDB.economy["Other-Mockrealm"] = { log = {}, auctions = {}, days = {}, full = "Other Surname-Azjol-Nerub" }
+    check(E.IsOwn("Other Surname-Azjol-Nerub"), "the full name with a hyphenated realm is yours")
+end
+
+scenarios.econ2a_hyphenated_realm_claimant = function()
+    local ns = setup()
+    -- Store: the old key "First-Azjol-Nerub" is claimed by "First Surname-Azjol-Nerub".
+    TALODDB.guildMyNames = { ["First-Azjol-Nerub"] = "First Surname-Azjol-Nerub" }
+    local out = ns.Store.Claimants("First-Azjol-Nerub")
+    check(#out == 1 and out[1] == "First Surname-Azjol-Nerub", "claimant on a hyphenated realm: " .. #out)
+end
+
+-- Review condition E2A21-C1: on WoW Forever the game hands names back as
+-- "First-Surname[-Realm]"; PartnerKey reads them the server's way
+-- ("First Surname-Realm") before splitting at the first hyphen.
+scenarios.econ2a_hyphenated_realm_forever = function()
+    MOCK.SetGuild({ roster = { { name = "Aalina Windsong", rank = 1, level = 30, online = true } } })
+    GetRealmName = function() return "Mockrealm" end
+    MOCK.iface = 16001
+    MOCK.units.player = { exists = true, guid = "Player-1-0001", name = "Aalina", realm = "Windsong", level = 30,
+        faction = "Alliance" }
+    local ns = MOCK.LoadAddon(ADDON_DIR, ADDON_FILES, ADDON_NAME)
+    MOCK.FireEvent("ADDON_LOADED", ADDON_NAME)
+    MOCK.Tick(0.3)
+    local G, E = ns.Guild, ns.Economy
+    check(G.SplitNames(), "Forever names")
+    -- Azjol-Nerub a known realm (the list is Guild's own; reached through IsRealm).
+    local known
+    for i = 1, 20 do
+        local name, value = debug.getupvalue(G.IsRealm, i)
+        if not name then break end
+        if name == "knownRealms" then known = value end
+    end
+    check(type(known) == "table", "Guild's known realms")
+    known["Azjol-Nerub"] = true
+    check(G.IsRealm("Azjol-Nerub"), "Azjol-Nerub known")
+    local K = E.PartnerKey
+    check(K("First-Surname-Azjol-Nerub") == K("First Surname-Azjol-Nerub"),
+        "the game's and the server's spelling, one player: " .. tostring(K("First-Surname-Azjol-Nerub")) .. " / " .. tostring(K("First Surname-Azjol-Nerub")))
+    check(K("First-Surname") == K("First Surname") and K("First Surname") == K("First Surname-Mockrealm"),
+        "bare, on your realm: " .. tostring(K("First-Surname")) .. " / " .. tostring(K("First Surname")))
+    check(K("Bob-Azjol-Nerub") == "bob-azjolnerub" and K("Bob-Azjol-Nerub") ~= K("Bob Azjol-Nerub"),
+        "Bob on Azjol-Nerub, not Bob Azjol on Nerub: " .. tostring(K("Bob-Azjol-Nerub")))
+end
