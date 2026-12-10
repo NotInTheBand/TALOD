@@ -313,3 +313,33 @@ scenarios.guild_autono_undo_exact = function()
     check(r.status == s0 and r.t == t0 and r.saidNo == nil and r.noT == nil, "exact undo: " .. tostring(r.status)
         .. " t " .. tostring(r.t) .. " want " .. tostring(t0))
 end
+
+-- A yes earlier in the talk, then your opener sent again and a clear "no
+-- thanks": never marked declined by itself (Guild.YesForNo on their earlier
+-- lines, for a yes the invite rule does not catch: "sure thing but later").
+scenarios.guild_autono_earlier_yes_kept = function()
+    local ns = setup({ "Keen", "Cool" })
+    local G = ns.Guild
+    local r = rec("Keen")
+    check(type(r.whisper) == "string" and r.whisper ~= "", "opener sent: " .. tostring(r.whisper))
+    say("Keen", "sure thing but later")
+    check(G.LineKind(r, #r.chat, "Keen-Mockrealm") ~= "invite", "a yes the invite rule does not catch")
+    MOCK.now = MOCK.now + 901   -- past the echo guard (ECHO_SECONDS)
+    wait(1)
+    -- Your opener again (its echo, past the echo guard), then a clear no.
+    MOCK.FireEvent("CHAT_MSG_WHISPER_INFORM", r.whisper, "Keen-Mockrealm")
+    wait(2)
+    check(#r.chat == 3 and r.chat[3].me, "the opener is in the talk again: " .. #r.chat)
+    say("Keen", "no thanks")
+    check(not rec("Keen").saidNo and rec("Keen").status ~= "declined",
+        "an earlier yes keeps it a reply: " .. tostring(rec("Keen").status) .. " " .. tostring(rec("Keen").saidNo))
+    -- The same talk without the yes is a clear no (the rule itself is on).
+    local c = rec("Cool")
+    say("Cool", "hello there")
+    MOCK.now = MOCK.now + 901   -- past the echo guard (ECHO_SECONDS)
+    wait(1)
+    MOCK.FireEvent("CHAT_MSG_WHISPER_INFORM", c.whisper, "Cool-Mockrealm")
+    wait(2)
+    say("Cool", "no thanks")
+    check(rec("Cool").saidNo or rec("Cool").status == "declined", "without it: declined: " .. tostring(rec("Cool").status))
+end

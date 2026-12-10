@@ -6,6 +6,10 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.8", d = "2026-12-10", from = "0.38.7", text = [[
+### Changed
+
+- **Loot page:** opens faster the first time in a session; its quest lists read only the names they show.]] },
     { v = "0.38.7", d = "2026-12-10", from = "0.38.6", text = [[
 ### Fixed
 

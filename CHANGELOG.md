@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.38.8 — 2026-12-10
+
+### Changed
+
+- **Loot page:** opens faster the first time in a session; its quest lists read only the names they show.
+
 ## 0.38.7 — 2026-12-10
 
 ### Fixed

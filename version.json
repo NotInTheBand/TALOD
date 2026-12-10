@@ -1,7 +1,13 @@
 {
-  "version": "0.38.7",
+  "version": "0.38.8",
   "date": "2026-12-10",
   "history": [
+    {
+      "version": "0.38.8",
+      "date": "2026-12-10",
+      "from": "0.38.7",
+      "note": "Loot page first open reads names only"
+    },
     {
       "version": "0.38.7",
       "date": "2026-12-10",

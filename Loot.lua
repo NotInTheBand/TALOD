@@ -72,6 +72,21 @@ local function Line(tbl, id)
     return Split(strsub(bucket, a + #key, (b or #bucket + 1) - 1), "\t")
 end
 
+-- Only the first field (the name) of `id`'s line, or nil: a list showing a name
+-- reads no more (a creature's whole record makes a table per camp).
+local function FirstField(tbl, id)
+    id = tonumber(id)
+    if not (tbl and id) then return nil end
+    local bucket = tbl[math.floor(id / BUCKET)]
+    if not bucket then return nil end
+    local key = "\n" .. id .. "\t"
+    local a = strfind(bucket, key, 1, true)
+    if not a then return nil end
+    local s = a + #key
+    local b = strfind(bucket, "[\t\n]", s)
+    return strsub(bucket, s, (b or #bucket + 1) - 1)
+end
+
 -- Every line of a bucketed table: fn(id, rest) for each, Data.Step between.
 local function EachLine(tbl, fn)
     if not tbl then return end
@@ -470,10 +485,16 @@ local function Place(s)
         p.zone, p.x, p.y = tonumber(zone), tonumber(x) / 1000, tonumber(y) / 1000
     end
     if p.kind == "npc" then
-        local c = Loot.Creature(p.id)
-        p.name = c and c.name
+        local d = D()
+        p.name = FirstField(d and d.cre, p.id)
     end
     return p
+end
+
+-- A quest's name from the data (its title when the game has none cached).
+function Loot.QuestName(id)
+    local d = D()
+    return FirstField(d and d.quest, id)
 end
 
 function Loot.Quest(id)
@@ -1742,8 +1763,8 @@ function Loot.QuestInfo(questId)
         if Num(index) and index > 0 then state = "in your log" end
     end
     if type(title) ~= "string" or title == "" then
-        local q = D("Quest", questId)
-        title = type(q) == "table" and type(q.name) == "string" and q.name or nil
+        local name = D("QuestName", questId)
+        title = type(name) == "string" and name or nil
     end
     return title, state
 end

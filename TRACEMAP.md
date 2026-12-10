@@ -71,7 +71,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Commands.lua` | Slash words, aliases, help lines, grammar (`ns.Cmd`, `Cmd.Parse`) |
 | `Compat.lua` | Client detection, secret-value reads (`ns.Secret`), `ns.SafeCall` and the error log, `ns.RegisterModule` |
 | `Core.lua` | Defaults, range brackets, enemy facts, threat score, money formatting, unknown values |
-| `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers (old-key claimants split a full name at the first hyphen: `econ2a_hyphenated_realm_claimant`), tamper seals, `/talod data` |
+| `Store.lua` | `Store.DEFS`, `Store.Load`, migrations, quarantine, parked and kept copies, packing, character numbers (old-key claimants split a full name at the first hyphen: `econ2a_hyphenated_realm_claimant`; one character on two numbers is joined in every store that tags a number, `Store.RECHAR`, packed fields included: `cov1_join_tags_every_store`), tamper seals, `/talod data` |
 | `Style.lua` | Shared look: windows, lists, tabs, floating bars, menus, notices. `Style.List`: a row with `cols` and no row button (a title row: `opts.columns` or a header item with `cols`; or a row `opts.rowButton` skips, e.g. a Plan step without Craft) keeps the button's room (`opts.rowButtonWidth`, default 80, + 6) empty, so each title and cell stays in its column; rows without `cols` keep their width. A tag cell is cut inside its column (`Style.Tag` `maxW`, `tag.cut`; `export_v66_state_tag_fits_column`). A row's text stops 6 before its columns and its button (cut with "..."; a cut line with no tooltip of its own shows whole in one) (`export_headers_over_cells`, `plan_cost_one_column`, `plan_cost_built_plan`, `list_row_button_room`, `list_text_stops_before_button`, `plan_make_text_before_craft`) |
 | `Utils.lua` | Copy box (`ns.Utils.Copy`), shared helpers |
 | `Tooltip.lua` | Tooltip builders, lines under the game's item tooltips |
@@ -90,7 +90,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Cleanup.lua` | Cleanup rules, automatic cleanup, memory cap |
 | `Census.lua` | Player census points and cells for heat maps |
 | `Conditions.lua` | Talents, passives, form, enchant, buffs read for gear snapshots |
-| `Gear.lua`, `GearUI.lua` | Gear snapshots, ledger, item sources; Gear and Professions windows |
+| `Gear.lua`, `GearUI.lua` | Gear snapshots, ledger, item sources (an item's source found in a packed record by its link field, `Store.FieldToken`: `cov1_gear_source_from_packed`); Gear and Professions windows |
 | `Skills.lua` | Skill lines and the skill-up log |
 | `EnhanceData.lua`, `Enhance.lua` | Generated enhancement data; enchants and kits that fit your gear |
 | `Prices.lua` | AH prices seen, ladders, own listings, bids, price history (Auctionator fallback) |
@@ -103,7 +103,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
 | `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page (all-characters days before a character's first reading keep a `part` of `have` / `of` characters, drawn faint, never compared with a total, `econ2a_gold_chart_keeps_history`; Trades counts players by `Economy.PartnerKey`: the name from `Economy.Partner`, your realm added to a bare name, split at the first hyphen after `Guild.Normal` as `IsOwn` (a realm may hold one), `econ2a_trades_count_players`, `econ2a_trades_same_player_with_realm`, `econ2a_hyphenated_realm`, `econ2a_hyphenated_realm_own`, `econ2a_hyphenated_realm_forever`) |
 | `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures. The HUD's secure buttons (apply lure, lure again, weapon row) are placed by the HUD's or the row's screen edges (`FishingGear.PlaceOverRow`), never anchored to the HUD, so the HUD can change in a fight (`fishing_gear_lure_button`, `fishing_safety_weapon_row`, `secure_no_restricted_calls_in_combat`); they leave with a hidden HUD and follow a drag of the HUD or of the docked Overview at once (`fix9_hud_buttons_follow`) |
-| `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records; realms learned from names the server wrote (`Guild.SplitServer`: Forever's "First Surname-Realm" splits at the first hyphen, so a realm with a hyphen is learned whole, `econ2a_hyphenated_realm_forever`) |
+| `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records (a clear no after an earlier yes is never marked by itself, `Guild.YesForNo`: `guild_autono_earlier_yes_kept`); realms learned from names the server wrote (`Guild.SplitServer`: Forever's "First Surname-Realm" splits at the first hyphen, so a realm with a hyphen is learned whole, `econ2a_hyphenated_realm_forever`) |
 | `GuildSync.lua` | Sharing between members over addon messages (consent, officer ranks, wire format at the top) |
 | `GuildActivity.lua` | Guild chat activity per member (officers only) |
 | `GuildChat.lua` | Guild chat kept for the session export (officers only, off by default) |
@@ -111,7 +111,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Audit.lua`, `AuditUI.lua` | Members' statistics, gold flags, reviews |
 | `Groups.lua`, `GroupsUI.lua` | Party / raid records and the Groups page |
 | `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot, and the receipt check (Members › Export: "Gathered by" without your realm, `UI.GatheredName`; over 24 h shown in Length; one line per receipt answer, `rcResult:SetLines`; `export_v66_*`) |
-| `LootData.lua`, `Loot.lua`, `LootUI.lua` | Generated drop data; loot records; the Loot page |
+| `LootData.lua`, `Loot.lua`, `LootUI.lua` | Generated drop data; loot records; the Loot page (a quest's giver / turn-in name and a row's fallback title read only the name field, `FirstField`, `Loot.QuestName`; `perf1_loot_open_reads_names_only`, `perf1_loot_quest_names_same`) |
 | `Minimap.lua` | Minimap button (module `MinimapButton`) |
 | `Credits.lua` | About › Credits |
 | `ChangelogData.lua`, `Changelog.lua` | Generated changelog data; About page |
