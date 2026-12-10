@@ -1,7 +1,13 @@
 {
-  "version": "0.38.4",
+  "version": "0.38.5",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.5",
+      "date": "2026-12-09",
+      "from": "0.38.4",
+      "note": "Trades counts a player once with or without the realm"
+    },
     {
       "version": "0.38.4",
       "date": "2026-12-09",

@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.5", d = "2026-12-09", from = "0.38.4", text = [[
+### Fixed
+
+- **Gold › Trades:** a player named once with your realm and once without it (a letter names only the player) is
+  counted once in the number of players.]] },
     { v = "0.38.4", d = "2026-12-09", from = "0.38.3", text = [[
 ### Fixed
 

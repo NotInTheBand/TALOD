@@ -185,3 +185,30 @@ scenarios.econ2a_tracker_vendor_words = function()
     text = plain(UI.frame().summary:GetText())
     check(text:find("after the cut (1 to a vendor)", 1, true), "AH money after the cut, the rest named: " .. text)
 end
+
+-- Review INFO E2A-2: one player counted once whether a line names them with
+-- their realm or without it (a name alone is on your realm).
+scenarios.econ2a_trades_same_player_with_realm = function()
+    local ns = setup()
+    local c = ns.Economy.Char()
+    local now = time()
+    local realm = GetRealmName()
+    c.log = {
+        { t = now - 50, kind = "transfer", amount = 100, detail = "from Alt: loan" },
+        { t = now - 40, kind = "trade", amount = 50, detail = "Alt-" .. realm },
+        { t = now - 30, kind = "trade", amount = 60, detail = "Bob" },
+        { t = now - 20, kind = "trade", amount = 70, detail = "Bob-Other Realm" },
+    }
+    ns.Data.Changed("economy")
+    local key = ns.Economy.PartnerKey
+    check(key and key("from Alt: loan") == key("Alt-" .. realm), "Alt and Alt-<your realm>: one player")
+    check(key("Bob") ~= key("Bob-Other Realm"), "Bob here and Bob on another realm: two players")
+    local UI = ns.EconomyUI
+    UI.Toggle()
+    UI.state.scope, UI.state.range, UI.state.view = "all", 0, "trades"
+    UI.Refresh()
+    for _ = 1, 30 do MOCK.Tick(0.1) end
+    UI.Refresh()
+    local title = plain(UI.views.trades.card.title:GetText())
+    check(title:find("4 with 3 players", 1, true), "Alt once, Bob twice (two realms): " .. title)
+end

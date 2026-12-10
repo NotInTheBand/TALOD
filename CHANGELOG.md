@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.38.5 — 2026-12-09
+
+### Fixed
+
+- **Gold › Trades:** a player named once with your realm and once without it (a letter names only the player) is
+  counted once in the number of players.
+
 ## 0.38.4 — 2026-12-09
 
 ### Fixed

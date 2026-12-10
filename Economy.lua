@@ -833,6 +833,18 @@ end
 
 -- Whether a mail sender / recipient or trade partner is one of your
 -- characters. A name without a realm is on yours (mail and trade reach only it).
+-- One key per player for counting partners: "name-realm" as NameKey makes it,
+-- a name alone on your realm (mail and trade reach only it), so "Alt" and
+-- "Alt-<your realm>" are one player and "Bob-Other Realm" another.
+function Economy.PartnerKey(detail)
+    local name = Economy.Partner(detail)
+    if not name then return nil end
+    local n, realm = name:match("^(.+)%-([^%-]+)$")
+    if not n then n, realm = name, S.Call(GetRealmName) end
+    if type(realm) ~= "string" or realm == "" then return name:lower() end
+    return NameKey(n, realm)
+end
+
 function Economy.IsOwn(name)
     if type(name) ~= "string" or name == "" then return false end
     local G = ns.Guild

@@ -577,8 +577,9 @@ local function BuildTrades(parent)
             build = function(add)
                 local partners, n = {}, 0
                 for _, item in ipairs(Entries(function(e) return e.kind == "trade" or e.kind == "transfer" end)) do
-                    -- One player however many letters (each subject is its own detail).
-                    local partner = Economy.Partner(item.e.detail) or "?"
+                    -- One player however many letters (each subject is its own detail),
+                    -- with or without your realm in the name.
+                    local partner = Economy.PartnerKey(item.e.detail) or "?"
                     if not partners[partner] then partners[partner], n = true, n + 1 end
                     add(item)
                 end
