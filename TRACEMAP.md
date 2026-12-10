@@ -95,13 +95,13 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `EnhanceData.lua`, `Enhance.lua` | Generated enhancement data; enchants and kits that fit your gear |
 | `Prices.lua` | AH prices seen, ladders, own listings, bids, price history (Auctionator fallback) |
 | `ProfessionData.lua`, `Professions.lua`, `ProfessionsUI.lua` | Generated recipe data; leveling planner, known recipes saved with their spell ID (`skills[char].recipes`, else `true`; contract TC01), crafting log, buying costs by the profit price rule (`Prof.BuyCost`: fresh ladder, at most, usual, Auctionator, never the Wowhead average); Professions tabs (Profit shows each price's basis and mark) |
-| `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); the LootChat and SellJunk modules |
+| `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); your sales per item (`MySales`: a listing past its end is `overdue`, not `listed`; `econ2a_listed_now_not_past_end`); the LootChat and SellJunk modules |
 | `PriceChart.lua` | Price graph with volume |
 | `MarketUI.lua` | The Auction House page (Sell junk's Sold / Always sell / Never sell rows prepared by the background warm-up, `UI.FormatJunkRows`) |
-| `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker |
+| `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker (product value's source `valueSrc` / `atVendor`: vendor money is not "after the cut"; `econ2a_tracker_vendor_words`) |
 | `AHHelper.lua` | AH scan panel, full scan, one search per click |
 | `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
-| `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page |
+| `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page (all-characters days before a character's first reading keep a `part` of `have` / `of` characters, drawn faint, never compared with a total, `econ2a_gold_chart_keeps_history`; Trades counts players by `Economy.Partner`, `econ2a_trades_count_players`) |
 | `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures. The HUD's secure buttons (apply lure, lure again, weapon row) are placed by the HUD's or the row's screen edges (`FishingGear.PlaceOverRow`), never anchored to the HUD, so the HUD can change in a fight (`fishing_gear_lure_button`, `fishing_safety_weapon_row`, `secure_no_restricted_calls_in_combat`); they leave with a hidden HUD and follow a drag of the HUD or of the docked Overview at once (`fix9_hud_buttons_follow`) |
 | `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records |
 | `GuildSync.lua` | Sharing between members over addon messages (consent, officer ranks, wire format at the top) |

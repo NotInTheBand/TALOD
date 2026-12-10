@@ -203,6 +203,10 @@ function Track.Plan(r, count, charKey)
             local units = left * (r.makes or 1)
             local atAH = src == "ah" and math.min(units, listed or 0) or units
             plan.value = atAH * v + (units - atAH) * (vendor or 0)
+            -- Where the money comes from, for the window's words: "vendor" when
+            -- no unit goes to the AH, else "ah" (atVendor: units left at the vendor).
+            plan.valueSrc = (src == "ah" and atAH > 0) and "ah" or "vendor"
+            plan.atVendor = src == "ah" and (units - atAH) or 0
             -- Supply unknown: the vendor part is all that is sure (at least).
             plan.valueAtLeast = (src == "ah" and listed == nil) or nil
         end

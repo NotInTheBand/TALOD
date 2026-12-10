@@ -228,7 +228,15 @@ function UI.Refresh()
     local parts = { "Still to buy: " .. HEX.white .. Money(math.floor(plan.buyCost + 0.5)) .. "|r"
         .. (plan.unpriced > 0 and (HEX.bad .. " + " .. plan.unpriced .. " without a price|r") or "") }
     if plan.value then
-        parts[#parts + 1] = "sells for " .. (plan.valueAtLeast and "at least " or "") .. Money(plan.value) .. " after the cut"
+        if plan.valueSrc == "vendor" and plan.valueAtLeast then
+            -- Sells on the AH, supply not seen: the vendor's price is what is sure.
+            parts[#parts + 1] = "worth at least " .. Money(plan.value) .. HEX.muted .. " (what a vendor pays)|r"
+        elseif plan.valueSrc == "vendor" then
+            parts[#parts + 1] = "a vendor pays " .. Money(plan.value)
+        else
+            parts[#parts + 1] = "sells for " .. (plan.valueAtLeast and "at least " or "") .. Money(plan.value) .. " after the cut"
+                .. ((plan.atVendor or 0) > 0 and (HEX.muted .. " (" .. plan.atVendor .. " to a vendor)|r") or "")
+        end
     end
     if plan.left <= 0 then parts = { HEX.good .. "Done: " .. plan.count .. " made.|r" } end
     frame.summary:SetText(table.concat(parts, HEX.muted .. "  ·  |r"))

@@ -1,7 +1,13 @@
 {
-  "version": "0.38.3",
+  "version": "0.38.4",
   "date": "2026-12-09",
   "history": [
+    {
+      "version": "0.38.4",
+      "date": "2026-12-09",
+      "from": "0.38.3",
+      "note": "Gold chart keeps its history, Trades counts players, listed now, craft tracker vendor words"
+    },
     {
       "version": "0.38.3",
       "date": "2026-12-09",

@@ -147,10 +147,11 @@ local function DetailRows(id, extra)
     out[#out + 1] = { label = "Moves", text = mv.hex .. mv.label .. "|r" .. HEX.muted .. "  " .. ev[1] .. "|r" }
     if ev[2] then out[#out + 1] = { label = "", text = HEX.muted .. ev[2] .. "|r" } end
     local sales = mv.sales
-    if sales.sold > 0 or sales.listed > 0 or sales.expired > 0 then
+    if sales.sold > 0 or sales.listed > 0 or (sales.overdue or 0) > 0 or sales.expired > 0 then
         out[#out + 1] = { label = "You", text = string.format("sold %d auctions (%d units)%s%s%s", sales.sold, sales.units,
             sales.perUnit and (", " .. Money(math.floor(sales.perUnit)) .. " each") or "",
-            sales.listed > 0 and (", " .. sales.listed .. " listed now") or "",
+            (sales.listed > 0 and (", " .. sales.listed .. " listed now") or "")
+                .. ((sales.overdue or 0) > 0 and (", " .. sales.overdue .. " may have ended") or ""),
             sales.expired > 0 and (", " .. sales.expired .. " expired / cancelled") or "") }
         local rate = Market.SellRateText(sales)
         if rate then
@@ -1226,7 +1227,8 @@ local function SellThroughRow(e)
     return {
         icon = icon,
         text = (e.id and Market.ItemText(e.id) or (HEX.white .. (e.name or "?") .. "|r"))
-            .. (s.listed > 0 and (HEX.muted .. "  ·  " .. s.listed .. " listed now|r") or ""),
+            .. (s.listed > 0 and (HEX.muted .. "  ·  " .. s.listed .. " listed now|r") or "")
+            .. ((s.overdue or 0) > 0 and (HEX.muted .. "  ·  " .. s.overdue .. " may have ended|r") or ""),
         cols = { (s.rate and ((s.hard and HEX.bad or "") .. Market.RatePct(s.rate) .. "% likely" .. (s.hard and "|r" or ""))
                 or (HEX.dim .. "?|r")) .. HEX.muted .. string.format("  %d/%d|r", s.sold, s.ended),
             s.failed > 0 and (HEX.bad .. s.failed .. " unsold|r" .. (s.depositLost > 0 and (HEX.muted .. " -" .. Money(s.depositLost) .. "|r") or ""))
@@ -1239,6 +1241,9 @@ local function SellThroughRow(e)
             -- With the age: a date without its year reads as this year's.
             if s.lastFailed then lines[#lines + 1] = "Last unsold: " .. date("%b %d %Y", s.lastFailed) .. " (" .. Market.DaysAgo(s.lastFailed) .. ")" end
             if s.last then lines[#lines + 1] = "Last sold: " .. date("%b %d %Y", s.last) .. " (" .. Market.DaysAgo(s.last) .. ")" end
+            if (s.overdue or 0) > 0 then
+                lines[#lines + 1] = s.overdue .. " may have ended: past their end time, and no auction letter seen for them yet."
+            end
             if e.id then
                 local value, how, info = Market.SaleValue(e.id)
                 lines[#lines + 1] = "Counted at " .. Money(value) .. " each: " .. Market.SaleValueText(how, info)

@@ -512,7 +512,7 @@ function Market.RatePct(rate)
 end
 
 local function NewSales()
-    return { sold = 0, units = 0, pricedUnits = 0, received = 0, proceeds = 0, listed = 0, expired = 0, cancelled = 0, failed = 0, depositLost = 0,
+    return { sold = 0, units = 0, pricedUnits = 0, received = 0, proceeds = 0, listed = 0, overdue = 0, expired = 0, cancelled = 0, failed = 0, depositLost = 0,
         wSold = 0, wEnded = 0, wEnded2 = 0, recentSold = 0, recentEnded = 0, sellTimes = {} }
 end
 
@@ -570,7 +570,14 @@ local function AddSale(out, a)
         -- Time to sell: only when the letter told when it sold.
         if not key and a.closedAt and a.t then out.sellTimes[#out.sellTimes + 1] = a.closedAt - a.t end
     elseif a.status == "listed" then
-        out.listed = out.listed + units
+        -- Past its end with no letter yet: it has ended (sold, expired or not
+        -- known), so not "listed now". With no known length it may still be up.
+        local hours = ns.Economy and ns.Economy.DurationHours and ns.Economy.DurationHours(a.duration)
+        if hours and a.t and time() > a.t + hours * 3600 then
+            out.overdue = out.overdue + units
+        else
+            out.listed = out.listed + units
+        end
     elseif a.status == "expired" or a.status == "cancelled" then
         if not (key and a.status == "expired") then
             out[a.status] = out[a.status] + 1

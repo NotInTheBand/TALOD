@@ -6,6 +6,18 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.38.4", d = "2026-12-09", from = "0.38.3", text = [[
+### Fixed
+
+- **Gold › Overview:** with all characters shown, the "Gold over time" chart no longer loses every earlier day when
+  another of your characters is read for the first time. Days before that show the gold of the characters read by
+  then, drawn faint, and pointing at one says how many characters it counts. The day another character first counts
+  is not shown as a gain.
+- **Gold › Trades:** the count of players counts each player once, not once for every letter subject.
+- **Auction House:** "listed now" (My auctions › By item, and the item's "You" line) no longer counts an auction past
+  its end whose letter has not come yet; it shows as "may have ended" instead.
+- **Craft tracker:** a craft that only a vendor buys now reads "a vendor pays", not "after the cut"; when only some
+  go to the Auction House, it says how many go to a vendor.]] },
     { v = "0.38.3", d = "2026-12-09", from = "0.38.2", text = [[
 ### Changed
 

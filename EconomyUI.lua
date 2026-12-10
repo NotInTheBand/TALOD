@@ -272,20 +272,25 @@ local function BuildOverview(parent)
             self.labels[i]:SetText(FormatMoney(math.floor(lo + (hi - lo) * f)))
         end
         for i, p in ipairs(series) do
-            if i > 1 and self.CreateLine then
+            -- A point that counts fewer characters than the account has is drawn
+            -- faint, and no line joins points over different characters: the
+            -- step would read as a gain or a loss.
+            local alpha = p.n and p.of and p.n < p.of and 0.45 or 1
+            if i > 1 and self.CreateLine and series[i - 1].n == p.n then
                 local l = self.lines[i - 1]
                 if not l then
                     l = self:CreateLine(nil, "ARTWORK")
                     if l.SetThickness then l:SetThickness(2) end
                     self.lines[i - 1] = l
                 end
-                l:SetColorTexture(COLORS.bar[1], COLORS.bar[2], COLORS.bar[3], 1)
+                l:SetColorTexture(COLORS.bar[1], COLORS.bar[2], COLORS.bar[3], alpha)
                 l:SetStartPoint("BOTTOMLEFT", self, X(i - 1), Y(series[i - 1][2]))
                 l:SetEndPoint("BOTTOMLEFT", self, X(i), Y(p[2]))
                 l:Show()
             end
             local d = self.dots[i]
             if not d then d = Style.Texture(self, "OVERLAY", COLORS.bar) d:SetSize(7, 7) self.dots[i] = d end
+            if d.SetAlpha then d:SetAlpha(alpha) end
             d:ClearAllPoints()
             d:SetPoint("CENTER", self, "BOTTOMLEFT", X(i), Y(p[2]))
             d:Show()
@@ -324,7 +329,14 @@ local function BuildOverview(parent)
         -- The hover readout in coins, as every price tooltip.
         local lines = ns.WithCoins(function()
             local l = { p[1], "Gold: " .. FormatMoney(p[2]) }
-            if prev then l[#l + 1] = "Change: " .. FormatMoney(p[2] - prev[2], true) end
+            if p.n and p.of and p.n < p.of then
+                l[#l + 1] = p.n .. " of " .. p.of .. " characters: the others had no reading yet"
+            end
+            if prev and prev.n == p.n then
+                l[#l + 1] = "Change: " .. FormatMoney(p[2] - prev[2], true)
+            elseif prev then
+                l[#l + 1] = "Change: not counted, another character's gold first counted here"
+            end
             if p[3] then
                 l[#l + 1] = "in " .. FormatMoney(p[3].inc) .. "   out " .. FormatMoney(p[3].exp)
                 for k, val in pairs(p[3].by) do l[#l + 1] = (KIND_LABEL[k] or k) .. "  " .. FormatMoney(val, true) end
@@ -395,17 +407,35 @@ local function BuildOverview(parent)
         local days, order = Economy.ScopeDays(state.scope)
         local series = {}
         local from = since and Today(since) or nil
+        -- Each point: { day, gold, the day, n = characters counted, of = characters
+        -- with readings }. A day before another character's first reading counts
+        -- only the characters read by then.
         for _, day in ipairs(order) do
-            if (not from or day >= from) and days[day].money then series[#series + 1] = { day, days[day].money, days[day] } end
+            local d = days[day]
+            local gold = d.money or d.part
+            if (not from or day >= from) and gold then
+                series[#series + 1] = { day, gold, d, n = d.have, of = d.of }
+            end
         end
         if money then
             local today = Today(now)
-            if series[#series] and series[#series][1] == today then series[#series][2] = money
-            elseif not from or today >= from then series[#series + 1] = { today, money, days[today] } end
+            -- Gold now counts every character with gold on record (this one live).
+            local n = state.scope == "all" and #chars or 1
+            local last = series[#series]
+            if last and last[1] == today then last[2], last.n, last.of = money, n, math.max(n, last.of or n)
+            elseif not from or today >= from then series[#series + 1] = { today, money, days[today], n = n, of = n } end
         end
+        -- The subtitle compares points over the same characters: the last run of
+        -- points that count as many characters as the newest one.
+        local first = #series
+        while first > 1 and series[first - 1].n == series[#series].n do first = first - 1 end
+        local fewer = first > 1
         self.chartCard.title:SetText("Gold over time  " .. HEX.muted .. ScopeLabel() .. "  ·  " .. rangeLabel .. "|r")
-        self.chartCard.sub:SetText(#series > 1 and ("from " .. FormatMoney(series[1][2]) .. " to " .. FormatMoney(series[#series][2])
-            .. "  (" .. FormatMoney(series[#series][2] - series[1][2], true) .. ")") or "one point per day: gold at the end of the day")
+        self.chartCard.sub:SetText(#series - first + 1 > 1
+            and ((fewer and ("from " .. series[first][1]:sub(6) .. ": ") or "from ") .. FormatMoney(series[first][2]) .. " to " .. FormatMoney(series[#series][2])
+                .. "  (" .. FormatMoney(series[#series][2] - series[first][2], true) .. ")"
+                .. (fewer and (HEX.muted .. "  ·  earlier days count fewer characters|r") or ""))
+            or (fewer and (HEX.muted .. "earlier days count fewer characters|r") or "one point per day: gold at the end of the day"))
         self.plot:Draw(series)
 
         local rows = { { header = true, text = "By source" } }
@@ -434,7 +464,10 @@ local function BuildOverview(parent)
                 tooltip = function(owner)
                     local lines = { day, "in " .. FormatMoney(d.inc) .. "   out " .. FormatMoney(d.exp) }
                     for k, val in pairs(d.by) do lines[#lines + 1] = (KIND_LABEL[k] or k) .. "  " .. FormatMoney(val, true) end
-                    if d.money then lines[#lines + 1] = "Gold at the end: " .. FormatMoney(d.money) end
+                    if d.money then lines[#lines + 1] = "Gold at the end: " .. FormatMoney(d.money)
+                    elseif d.part then
+                        lines[#lines + 1] = "Gold at the end: " .. FormatMoney(d.part) .. "  (" .. d.have .. " of " .. d.of .. " characters)"
+                    end
                     ns.Tooltip.Text(owner, lines)
                 end }
         end
@@ -544,7 +577,8 @@ local function BuildTrades(parent)
             build = function(add)
                 local partners, n = {}, 0
                 for _, item in ipairs(Entries(function(e) return e.kind == "trade" or e.kind == "transfer" end)) do
-                    local partner = item.e.detail or "?"
+                    -- One player however many letters (each subject is its own detail).
+                    local partner = Economy.Partner(item.e.detail) or "?"
                     if not partners[partner] then partners[partner], n = true, n + 1 end
                     add(item)
                 end

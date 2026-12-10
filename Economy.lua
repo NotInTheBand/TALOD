@@ -1427,6 +1427,15 @@ function Economy.AuctionTotals(auctions)
     return t
 end
 
+-- The player a trade or transfer was with: a trade's detail is the name; a
+-- letter's is "from <name>: <subject>" or "to <name>: <subject>" (names hold
+-- no colon, a realm may hold a space).
+function Economy.Partner(detail)
+    if type(detail) ~= "string" or detail == "" then return nil end
+    local name = detail:match("^from (.-): ") or detail:match("^to (.-): ") or detail:match("^from (.+)$") or detail:match("^to (.+)$")
+    return name or detail
+end
+
 -- Last known gold of every character with economy data, and the total.
 function Economy.AllCharacters()
     local out, total = {}, 0
@@ -1593,7 +1602,10 @@ function Economy.BuildScopeDays(key)
     -- reading on or before the day.
     -- Before a character's first reading its gold is unknown, not 0: a sum
     -- over several characters is known only from the day each of them has one
-    -- (an alt first logged in with 1000g is not a 1000g gain).
+    -- (an alt first logged in with 1000g is not a 1000g gain). Before that the
+    -- day keeps the sum of the characters read by then as a part (`part`,
+    -- `have` of `of` characters), so the chart keeps its history; a part is
+    -- never compared with a total of more characters.
     local readers = 0
     for _, ch in ipairs(chars) do if #ch.withMoney > 0 then readers = readers + 1 end end
     for _, day in ipairs(days) do
@@ -1604,7 +1616,10 @@ function Economy.BuildScopeDays(key)
             local best = list[ch.i]
             if best then total, have = total + ch.days[best].money, have + 1 end
         end
-        out[day].money = (have > 0 and have == readers) and total or nil
+        local o = out[day]
+        o.money = (have > 0 and have == readers) and total or nil
+        o.part = (have > 0 and have < readers) and total or nil
+        o.have, o.of = have, readers
     end
     return out, days
 end
