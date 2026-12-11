@@ -1,7 +1,13 @@
 {
-  "version": "0.38.9",
-  "date": "2026-12-10",
+  "version": "0.38.10",
+  "date": "2026-12-11",
   "history": [
+    {
+      "version": "0.38.10",
+      "date": "2026-12-11",
+      "from": "0.38.9",
+      "note": "No auction data saved without a realm; older data moved to its realm"
+    },
     {
       "version": "0.38.9",
       "date": "2026-12-10",

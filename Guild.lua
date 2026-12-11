@@ -148,7 +148,8 @@ end
 -- Your realm, "" while the game gives none (nil, empty or hidden): no name
 -- is ever built with a bare "-" then. A read that comes back empty after the
 -- realm was known (Guild.realmSeen: noted by Guild.Data and Guild.RealmWait,
--- off this hot path) gives the realm known.
+-- off this hot path) gives the realm known; before that, the one Store.Realm
+-- finds on record for this server.
 local function MyRealm()
     local memo = Guild.readMemo
     local on = memo.owner ~= nil and memo.On()
@@ -156,7 +157,11 @@ local function MyRealm()
     local r = (GetNormalizedRealmName and S.Call(GetNormalizedRealmName)) or (GetRealmName and S.Call(GetRealmName)) or ""
     if r == "" then
         r = GetRealmName and S.Call(GetRealmName) or ""
-        r = r ~= "" and NormRealm(r) or Guild.realmSeen or ""
+        -- Still none: the realm Store.Realm finds from the records (this
+        -- server's characters), so a session the game gives no realm at all
+        -- still names people right.
+        local known = r == "" and not Guild.realmSeen and ns.Store and ns.Store.Realm and ns.Store.Realm()
+        r = r ~= "" and NormRealm(r) or Guild.realmSeen or (known and NormRealm(known)) or ""
         if on and r ~= "" then memo.realm = r end
         return r
     end

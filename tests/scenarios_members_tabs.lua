@@ -253,13 +253,16 @@ end
 -- realm: no saved guild data yet (Guild.Data nil). The first guild page opened
 -- then still draws (one tab marked, one view), and the questions to the guild
 -- go out on a later open once the data is there.
+-- (Since 0.38.10 Store.Realm finds the realm on record for this server: the
+-- state here is a first login on a server with nothing on record yet.)
 local function noRealm(ns)
-    local realm = GetRealmName
+    local realm, known = GetRealmName, ns.Store.Realm
     GetRealmName = function() return "" end
+    ns.Store.Realm = function() return nil end
     ns.Guild.realmSeen = nil
     check(ns.Guild.Mine() ~= nil and ns.Guild.Key() == nil and ns.Guild.Data() == nil,
         "in a guild, no realm yet: no saved guild data")
-    return function() GetRealmName = realm end
+    return function() GetRealmName, ns.Store.Realm = realm, known end
 end
 
 local function asked()

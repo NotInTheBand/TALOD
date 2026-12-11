@@ -747,11 +747,64 @@ local function KeyFor(first, surname, realm)
     return unique
 end
 
+-- This character's realm as GetRealmName gives it ("Some Realm"), or nil
+-- while it cannot be told. The game can give an empty realm, at login or
+-- for a whole session (Forever): saved as "", every realm-faction key was
+-- "-Alliance" (prices, ladders, bids, full scans, listings) and every name
+-- lost its realm. Never "" then; asked in this order:
+-- 1. GetRealmName;
+-- 2. a character on record from the same server: the GUID ("Player-<server>-<id>")
+--    names the server, and a character's record keeps its GUID and realm;
+-- 3. GetNormalizedRealmName ("SomeRealm"), when a realm on record reads the
+--    same without spaces and hyphens (that one's spelling is kept: keys
+--    written in other sessions use it).
+-- Found once a session (a realm never changes while you play); while
+-- nothing answers, asked again at most once a second (hot paths ask).
+local realmNow, realmTry
+local function NoSpace(r) return (tostring(r):gsub("[%s%-]", "")) end
+local function ServerOf(guid) return type(guid) == "string" and guid:match("^Player%-(%d+)%-") or nil end
+Store.ServerOf = ServerOf
+
+-- A realm on record for this GUID's server, else nil.
+function Store.RealmOfServer(server)
+    local c = server and db() and db().chars
+    if not (Tab(c) and Tab(c.info)) then return nil end
+    for _, info in pairs(c.info) do
+        if Tab(info) and Str(info.realm) and info.realm ~= "" and ServerOf(info.guid) == server then return info.realm end
+    end
+    return nil
+end
+
+function Store.Realm()
+    if realmNow then return realmNow end
+    local now = type(GetTime) == "function" and GetTime() or 0
+    if realmTry and now >= realmTry and now - realmTry < 1 then return nil end
+    local r = S.Call(GetRealmName)
+    if not (Str(r) and r ~= "") then
+        r = Store.RealmOfServer(ServerOf(S.Call(UnitGUID, "player")))
+    end
+    if not r then
+        local norm = GetNormalizedRealmName and S.Call(GetNormalizedRealmName)
+        local c = Str(norm) and norm ~= "" and db() and db().chars
+        if Tab(c) and Tab(c.info) then
+            for _, info in pairs(c.info) do
+                if Tab(info) and Str(info.realm) and info.realm ~= "" and NoSpace(info.realm) == NoSpace(norm) then r = info.realm break end
+            end
+        end
+    end
+    if r then
+        realmNow, realmTry = r, nil
+    else
+        realmTry = now
+    end
+    return r
+end
+
 local keyCache
 -- The game's first name and realm, and the surname (nil while unreadable).
 local function PlayerNames()
     local name, surname = S.CallMulti(2, UnitName, "player")
-    local realm = S.Call(GetRealmName)
+    local realm = Store.Realm()
     if type(name) ~= "string" or name == "" then return nil end
     realm = type(realm) == "string" and realm ~= "" and realm or nil
     surname = S.Value(surname)
@@ -809,6 +862,7 @@ local loadAt, loadKind, surnameLogged   -- the surname timing line (LogSurname)
 -- Another character is playing (tests): everything about "me" is read again.
 function Store.ForgetMe()
     meId, meName, keyCache, inWorld, guessed, waitSaid = nil, nil, nil, nil, nil, nil
+    realmNow, realmTry = nil, nil
     loadAt, loadKind, surnameLogged = nil, nil, nil
 end
 
@@ -1099,7 +1153,11 @@ function Store.NoteMe()
     info.class = S.Value(select(2, S.CallMulti(2, UnitClass, "player"))) or info.class
     info.race = S.Value(select(2, S.CallMulti(2, UnitRace, "player"))) or info.race
     info.faction = S.Call(UnitFactionGroup, "player") or info.faction
-    info.realm = S.Call(GetRealmName) or info.realm
+    -- Never "": an empty realm on record made every realm-faction key "-Faction".
+    -- A record saved with "" keeps noRealm until Prices.FixRealmless has moved
+    -- what was saved under "-Faction" (it says whose data that was).
+    if info.realm == "" then info.noRealm = true end
+    info.realm = Store.Realm() or (info.realm ~= "" and info.realm or nil)
     local level = S.Call(UnitLevel, "player")
     if Num(level) then info.level = level end
     -- Never a full name without a surname (Forever: "First Surname-Realm").

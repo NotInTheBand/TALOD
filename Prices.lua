@@ -51,16 +51,22 @@ local function db() return ns.DB() end
 -- Kept once both parts are read: a character's realm and faction do not
 -- change in a session, and every price lookup (tens of thousands in a
 -- profession plan or the Deals list) asks for it.
+-- No realm known yet (Store.Realm): nil, never cached, so the next ask tries
+-- again; nothing is written meanwhile (a "-Faction" key put every realm's
+-- data in one house). The first key found moves any such older data home
+-- (Prices.FixRealmless).
 local realmKey
 function Prices.RealmKey()
     if realmKey then return realmKey end
-    local realm = S.Call(GetRealmName)
+    local realm = ns.Store and ns.Store.Realm and ns.Store.Realm()
+    if type(realm) ~= "string" or realm == "" then return nil end
     local faction = S.Call(UnitFactionGroup, "player")
-    if type(realm) ~= "string" then return nil end
-    if type(faction) ~= "string" then return realm .. "-?" end
+    if type(faction) ~= "string" or faction == "" then return realm .. "-?" end
     realmKey = realm .. "-" .. faction
+    Prices.FixRealmless(realm, faction)
     return realmKey
 end
+
 
 -- Where a look is saved: the auction house in front of you. On Classic Era a
 -- neutral (goblin) house keeps its own key ("<realm>-Neutral"), so its prices
@@ -301,6 +307,220 @@ function Prices.PackLooks(looks)
     local parts = {}
     for i, x in ipairs(looks) do parts[i] = LookText(x.t, x.p, x.n, x.a, x.c, x.b) end
     return #parts > 0 and table.concat(parts, ",") or nil
+end
+
+---------------------------------------------------------------------------
+-- Data saved without a realm ("-Alliance" / "-Horde")
+---------------------------------------------------------------------------
+-- Up to 0.38.9 an empty realm from the game was kept for the session, and
+-- everything keyed by realm-faction went to "-<Faction>". It moves to its
+-- realm's key once a character of that realm and faction plays:
+-- the realm the GUID servers of the realmless characters on record name
+-- (all the same), else, when none has a GUID, the only realm on record for
+-- that faction. Anything else waits: the data stays as it is.
+-- ahFullScan / ahFullScanDone keep the later time; ahOwned and ahScanLog
+-- entries name the realm; ladders and bids keep the newer look of an item;
+-- prices merge an item's looks and daily summary (the newer look is the
+-- price). Spread over frames from the next one, at most FIX_CHUNK items
+-- or FIX_MS a frame
+-- (readers meanwhile see the items moved so far). Logged in
+-- TALODDB.store.legacy.
+local FIX_CHUNK = 200
+local fixing
+-- The realm "-<faction>" belongs to, said from the records, or nil. Every
+-- character of that faction that saved without its realm must name the same
+-- realm: the realm it was given since (noRealm, Store.NoteMe), the record it
+-- was joined into, or its GUID's server (a server with no realm on record, or
+-- two that differ: nil, the data may be another realm's). One that can name
+-- none (no mark, join or GUID) lets the named realm stand only when it is
+-- also the only realm on record. When none can name one, the only realm on
+-- record for that faction.
+function Prices.RealmlessOwner(faction)
+    local c = db().chars
+    if type(c) ~= "table" or type(c.info) ~= "table" then return nil end
+    local St = ns.Store
+    local server = St.ServerOf(S.Call(UnitGUID, "player"))
+    local realms, n, owner, guided, unnamed = {}, 0, nil, false, false
+    for _, info in pairs(c.info) do
+        if type(info) == "table" and (info.faction == nil or info.faction == faction) then
+            local known = type(info.realm) == "string" and info.realm ~= "" and info.realm or nil
+            if known and not info.noRealm then
+                if not realms[known] then realms[known], n = true, n + 1 end
+            else
+                -- A character that saved without its realm: the realm it was
+                -- given since (noRealm), the record it was joined into, or
+                -- its GUID's server says where it played.
+                local into = type(info.joined) == "number" and c.info[info.joined] or nil
+                local r, named
+                if known then
+                    r, named = known, true
+                elseif type(into) == "table" and type(into.realm) == "string" and into.realm ~= "" then
+                    r, named = into.realm, true
+                else
+                    local own = St.ServerOf(info.guid)
+                    if own then r, named = own == server and St.Realm() or St.RealmOfServer(own), true end
+                end
+                if named then
+                    guided = true
+                    if not r or (owner and owner ~= r) then return nil end
+                    owner = r
+                else
+                    unnamed = true
+                end
+            end
+        end
+    end
+    local only = n == 1 and next(realms) or nil
+    -- One that names nothing may have saved it elsewhere: only the only
+    -- realm on record, agreeing with the named one, settles it.
+    if guided then return (not unnamed or only == owner) and owner or nil end
+    if n == 1 then return only end
+    return nil
+end
+
+-- One item's two price entries as one: the newer look stays the price,
+-- the other's look and history join the history (oldest first, at most
+-- MAX_HISTORY), the daily summaries join day by day.
+local function MergePrice(a, b)
+    if type(a) ~= "table" then return b end
+    if type(b) ~= "table" then return a end
+    local new, old = a, b
+    if (tonumber(b.t) or 0) > (tonumber(a.t) or 0) then new, old = b, a end
+    local looks, seen = {}, {}
+    local function Add(x)
+        if type(x.t) == "number" and type(x.p) == "number" and not seen[x.t .. ":" .. x.p] then
+            seen[x.t .. ":" .. x.p] = true
+            looks[#looks + 1] = x
+        end
+    end
+    for _, x in ipairs(Prices.Looks(old)) do Add(x) end
+    for _, x in ipairs(Prices.Looks(new)) do Add(x) end
+    Add({ t = old.t, p = old.p, n = old.n, a = old.a, c = old.c, b = old.b })
+    local kept = {}
+    for _, x in ipairs(looks) do
+        if not (x.t == new.t and x.p == new.p) then kept[#kept + 1] = x end
+    end
+    table.sort(kept, function(x, y) return x.t < y.t end)
+    while #kept > MAX_HISTORY do table.remove(kept, 1) end
+    new.h = Prices.PackLooks(kept)
+    if type(old.d) == "string" or type(new.d) == "string" then
+        local days = ParseDays(new.d)
+        for day, x in pairs(ParseDays(old.d)) do
+            local y = days[day]
+            if y then y[2], y[3], y[4] = math.min(y[2], x[2]), math.max(y[3], x[3]), MaxN(y[4], x[4])
+            else days[day] = x end
+        end
+        new.d = DaysText(days)
+    end
+    if new.name == nil then new.name = old.name end
+    return new
+end
+Prices.MergePrice = MergePrice
+
+local function Newer(a, b)
+    if type(a) ~= "table" then return b end
+    if type(b) ~= "table" then return a end
+    return (tonumber(b.t) or 0) > (tonumber(a.t) or 0) and b or a
+end
+
+-- Moves up to `budget` items of all[from] into all[to], stopping early once
+-- the frame's FIX_MS are spent; returns what is left of the budget (0: spent).
+local FIX_MS = 2
+local function MoveItems(all, from, to, merge, budget, start)
+    if type(all) ~= "table" or type(all[from]) ~= "table" then return budget end
+    local src = all[from]
+    if type(all[to]) ~= "table" then all[to] = {} end
+    local dst = all[to]
+    local Clock = ns.Data and ns.Data.Clock
+    while budget > 0 do
+        local id, e = next(src)
+        if id == nil then break end
+        dst[id] = merge(dst[id], e)
+        src[id] = nil
+        budget = budget - 1
+        local now = start and Clock and Clock()
+        if now and now - start >= FIX_MS then budget = 0 end
+    end
+    if next(src) == nil then all[from] = nil end
+    return budget
+end
+
+function Prices.FixRealmless(realm, faction)
+    if fixing or type(realm) ~= "string" or realm == "" or type(faction) ~= "string" then return end
+    local d = db()
+    if type(d) ~= "table" then return end
+    local from, to = "-" .. faction, realm .. "-" .. faction
+    local function Has(k) return type(d[k]) == "table" and d[k][from] ~= nil end
+    local any = Has("prices") or Has("ladders") or Has("ahBids") or Has("ahFullScan") or Has("ahFullScanDone")
+    for _, e in pairs(type(d.ahOwned) == "table" and d.ahOwned or {}) do
+        if type(e) == "table" and (e.realm == from or e.house == from) then any = true end
+    end
+    for _, e in ipairs(type(d.ahScanLog) == "table" and d.ahScanLog or {}) do
+        if type(e) == "table" and (e.realm == from or e.house == from) then any = true end
+    end
+    if not any or Prices.RealmlessOwner(faction) ~= realm then return end
+    fixing = true
+    -- The small records at once.
+    for _, k in ipairs({ "ahFullScan", "ahFullScanDone" }) do
+        local t = d[k]
+        if type(t) == "table" and t[from] ~= nil then
+            local a, b = tonumber(t[from]), tonumber(t[to])
+            t[to] = (a and b) and math.max(a, b) or b or a
+            t[from] = nil
+        end
+    end
+    for _, e in pairs(type(d.ahOwned) == "table" and d.ahOwned or {}) do
+        if type(e) == "table" then
+            if e.realm == from then e.realm = to end
+            if e.house == from then e.house = to end
+        end
+    end
+    for _, e in ipairs(type(d.ahScanLog) == "table" and d.ahScanLog or {}) do
+        if type(e) == "table" then
+            if e.realm == from then e.realm = to end
+            if e.house == from then e.house = to end
+        end
+    end
+    -- Characters of this server on record with no realm (or joined into one of
+    -- this realm) get it; others keep "" (it says whose other data is).
+    local c, St = d.chars, ns.Store
+    local server = St.ServerOf(S.Call(UnitGUID, "player"))
+    for _, info in pairs(type(c) == "table" and type(c.info) == "table" and c.info or {}) do
+        if type(info) == "table" and info.realm == "" then
+            local into = type(info.joined) == "number" and c.info[info.joined] or nil
+            if (server and St.ServerOf(info.guid) == server) or (type(into) == "table" and into.realm == realm) then
+                info.realm = realm
+            end
+        end
+    end
+    local counts = { prices = 0, ladders = 0, ahBids = 0 }
+    for k in pairs(counts) do
+        for _ in pairs(type(d[k]) == "table" and type(d[k][from]) == "table" and d[k][from] or {}) do counts[k] = counts[k] + 1 end
+    end
+    local function Step()
+        local budget, start = FIX_CHUNK, ns.Data and ns.Data.Clock and ns.Data.Clock()
+        budget = MoveItems(d.prices, from, to, MergePrice, budget, start)
+        budget = MoveItems(d.ladders, from, to, Newer, budget, start)
+        budget = MoveItems(d.ahBids, from, to, Newer, budget, start)
+        Bumped()
+        if budget > 0 then
+            fixing = nil
+            -- Moved: the marks that said where it came from are done with.
+            for _, info in pairs(type(c) == "table" and type(c.info) == "table" and c.info or {}) do
+                if type(info) == "table" and info.noRealm and (info.faction == nil or info.faction == faction) then info.noRealm = nil end
+            end
+            local m = ns.Store.Meta and ns.Store.Meta()
+            if m and type(m.legacy) == "table" then
+                m.legacy[#m.legacy + 1] = { t = time(), key = "prices", what = string.format("data saved without a realm (%d prices, %d ladders, %d bids)",
+                    counts.prices, counts.ladders, counts.ahBids), from = from, to = to }
+            end
+            if ns.Data and ns.Data.Notify then ns.Data.Notify("prices") end
+            return
+        end
+        if C_Timer and C_Timer.After then C_Timer.After(0, Step) else Step() end
+    end
+    -- Not inside the price lookup that found the key: from the next frame.
+    if C_Timer and C_Timer.After then C_Timer.After(0, Step) else Step() end
 end
 
 -- Every old table history of a `prices` store packed (Store migration v3).

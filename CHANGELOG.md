@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.38.10 — 2026-12-11
+
+### Fixed
+
+- **Auction prices:** a session where the game gave no realm name saved prices, full scans, bids and your listings under a house with no realm. They are now kept under your realm (TALOD finds it from your other characters there when the game gives none), and data saved that way moves to your realm's house the next time you play a character of that realm.
+
 ## 0.38.9 — 2026-12-10
 
 ### Changed
