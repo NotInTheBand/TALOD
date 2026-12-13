@@ -28,7 +28,8 @@
 -- leader, zone, zones = { [zone] = seconds }, zl = { zones in the order first
 -- seen }, zi = { [zone] = instance type }, m, names (closed: every member's
 -- name, for search), ev = { "t|kind|who" }, chat = { "t|who|channel|text" },
--- chatHidden, chatDrop, loot = { "t|who|link|count" }, deaths, hidden }.
+-- chatHidden, chatDrop, loot = { "t|who|link|count" }, deaths, hidden,
+-- evt (an event party: the time it was flagged; see "Event parties") }.
 -- m: open session { [Name-Realm] = member }; closed { packed member strings }
 -- (MEMBER_FIELDS, Store.PackList with "|"; read with Groups.Members).
 --
@@ -550,6 +551,101 @@ function Groups.PrefillMarks(s)
         Changed()
     end
     return n
+end
+
+---------------------------------------------------------------------------
+-- Event parties: a host flags a group as an event, then copies every
+-- character name of it, pasted into the guild's bot for the event's PAP.
+---------------------------------------------------------------------------
+-- s.evt = the time (client) the group was flagged; a group flagged after it
+-- ended takes its start, so everyone in it counts. Only members still in the
+-- group at that moment or later are named: someone who left before the host
+-- flagged it was not at the event.
+local NAMES_HEAD = ns.NAME .. "-NAMES^1"
+Groups.NAMES_HEAD = NAMES_HEAD
+-- The guild's bot takes 40 names at a time (a full raid).
+Groups.NAMES_MAX = 40
+
+function Groups.IsEvent(s) return type(s) == "table" and type(s.evt) == "number" end
+
+-- on: true flags it, false clears it. Returns the new state.
+function Groups.SetEvent(s, on)
+    if type(s) ~= "table" then return false end
+    if on then
+        if not Groups.IsEvent(s) then
+            s.evt = Groups.IsOpen(s) and time() or s.start
+        end
+    else
+        s.evt = nil
+    end
+    Changed()
+    return Groups.IsEvent(s)
+end
+
+function Groups.ToggleEvent(s) return Groups.SetEvent(s, not Groups.IsEvent(s)) end
+
+-- Your own name in the record: the character that recorded it.
+local function OwnKey(s)
+    if s.c ~= nil and s.c == ns.Store.Me() then return ns.Guild.Me() end
+    return s.c ~= nil and ns.Store.CharName(s.c) or nil
+end
+
+-- The event's character names, without realm, sorted, each once; plus the
+-- count of names left out because they are not one or two parts of letters
+-- (never guessed). nil when the group is not flagged.
+function Groups.EventNames(s)
+    if not Groups.IsEvent(s) then return nil, 0 end
+    local from = s.evt
+    local seen, out, bad = {}, {}, 0
+    local NameOk = ns.Export and ns.Export.NameOk
+    local function Add(key)
+        if type(key) ~= "string" or key == "" then return end
+        local name = Groups.Short(key)
+        if type(name) ~= "string" or name == "?" or not (NameOk and NameOk(name)) then
+            bad = bad + 1
+            return
+        end
+        local k = name:lower()
+        if seen[k] then return end
+        seen[k] = true
+        out[#out + 1] = name
+    end
+    Add(OwnKey(s))
+    for _, m in ipairs(Groups.Members(s)) do
+        if type(m.left) ~= "number" or m.left >= from then Add(m.key) end
+    end
+    ns.Utils.SortBy(out, function(n) return n:lower() end)
+    return out, bad
+end
+
+-- The text the host pastes into the guild's bot: one line,
+-- "<NAMES_HEAD>^<count>^Name,Name,...". The count lets the bot refuse a
+-- paste that was cut short. The bot takes NAMES_MAX names at a time, so a
+-- longer list comes in parts of NAMES_MAX, each a whole line with its own
+-- count: part (default 1) picks one. Returns the text, the part and the
+-- number of parts; nil when not flagged or nobody is named.
+function Groups.EventNamesText(s, part)
+    local names = Groups.EventNames(s)
+    if not names or #names == 0 then return nil end
+    local parts = math.ceil(#names / Groups.NAMES_MAX)
+    part = math.floor(tonumber(part) or 1)
+    if part < 1 or part > parts then part = 1 end
+    local first = (part - 1) * Groups.NAMES_MAX + 1
+    local some = {}
+    for i = first, math.min(#names, first + Groups.NAMES_MAX - 1) do some[#some + 1] = names[i] end
+    return NAMES_HEAD .. "^" .. #some .. "^" .. table.concat(some, ","), part, parts
+end
+
+-- Opens the copy box with one part of the names; with more than one part
+-- the box says which and what comes next. Returns the part to copy next
+-- time (1 again after the last), or nil when there was nothing to copy.
+function Groups.CopyEventNames(s, part)
+    local text, n, parts = Groups.EventNamesText(s, part)
+    if not text then return nil end
+    -- One line (Design EP1-6): the button already says which part comes next.
+    local extra = parts > 1 and ("Part " .. n .. " of " .. parts .. ", " .. Groups.NAMES_MAX .. " names at a time.") or nil
+    if not ns.Utils.Copy(text, "names", extra) then return nil end
+    return n % parts + 1
 end
 
 -- Ends the open session now (tests, the window's End button).
@@ -1473,6 +1569,25 @@ local function Slash(command, rest)
     if command ~= "groups" then return false end
     local word, more = (rest or ""):match("^(%S*)%s*(.-)$")
     if word and word:lower() == "announce" then SlashAnnounce(more) return true end
+    if word and (word:lower() == "event" or word:lower() == "names") then
+        local s = Groups.Current()
+        if not s then
+            ns.Print("you are not in a group. Open one in History and use its Event button.")
+            return true
+        end
+        if word:lower() == "event" then
+            local on = (more or ""):lower()
+            Groups.SetEvent(s, on == "" and not Groups.IsEvent(s) or on == "on")
+            ns.Print("this group is " .. (Groups.IsEvent(s) and "an event party: "
+                .. ns.Cmd.Text("groups", "names") .. " copies its names." or "not an event party."))
+        elseif not Groups.IsEvent(s) then
+            ns.Print("this group is not an event party: " .. ns.Cmd.Text("groups", "event on") .. " first.")
+        elseif not Groups.CopyEventNames(s, (more or ""):match("^(%d+)")) then
+            ns.Print("nobody in this group could be named yet.")
+        end
+        if ns.GroupsUI and ns.GroupsUI.Refresh then ns.GroupsUI.Refresh() end
+        return true
+    end
     local arg = (rest or ""):lower():match("^(%S*)")
     local views = { now = "now", history = "history", parties = "party", party = "party", raids = "raid", raid = "raid" }
     if ns.GroupsUI then ns.GroupsUI.Show(views[arg]) end

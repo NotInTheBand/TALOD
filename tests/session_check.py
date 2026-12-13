@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Independent checker for TALOD-SESSION v1 bundles (with TALOD-ATT v1 and TALOD-CHAT v1 blocks).
+"""Independent checker for TALOD-SESSION v1 bundles (with TALOD-ATT v1, TALOD-ROSTER v1 and TALOD-CHAT v1 blocks).
 
 Written from the format specs, not from the addon's Lua, so the two can catch each other's mistakes.
 Standard library only. Not shipped.
 
     python tests/session_check.py check <bundle.txt>            OK, or the first bad line and why (exit 0 / 1)
-    python tests/session_check.py receipt <bundle.txt> [toUnix]  the A, C and AC receipt codes (hhhh-hhhh)
+    python tests/session_check.py receipt <bundle.txt> [toUnix]  the receipt codes for A, C, AC, R, AR, CR, ACR (hhhh-hhhh)
     python tests/session_check.py --self-test                    built-in cases (exit 0 / 1)
 
 Where the specs left a rule open, TIS settled it in D-162 ("Clarifications", which win over the older ATT and CHAT
@@ -40,7 +40,11 @@ M_KINDS = ("join", "leave", "kick", "promote", "demote", "motd", "rankperm")
 M_SRCS = ("sys", "diff", "log")
 CHAT_ORDER = {"K": 0, "S": 1, "P": 2, "C": 3, "H": 4, "M": 5}
 SORT_KEY = {"K": "rankIndex", "S": "fromUnix", "P": "hourUnix", "C": "unix", "H": "fromUnix", "M": "loUnix"}
-FIELDS = {"G": 6, "E": 8, "R": 13, "B": 4, "X": 5, "K": 3, "S": 3, "P": 4, "C": 5, "H": 4, "M": 11, "END": 3}
+FIELDS = {"G": 6, "E": 8, "V": 3, "R": 13, "B": 4, "X": 5, "K": 3, "S": 3, "P": 4, "C": 5, "H": 4, "M": 11, "END": 3,
+          "Y": 5, "N": 12}
+MAX_MEMBERS = 1000          # ROSTER v1: N lines, and Y skipped
+RECEIPT_PARTS = ("A", "C", "AC", "R", "AR", "CR", "ACR")
+HEADS = ("TALOD-ATT^", "TALOD-ROSTER^", "TALOD-CHAT^")
 
 NUM_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 CLASS_RE = re.compile(r"^[A-Z]{1,20}$")
@@ -219,6 +223,7 @@ class Bundle(object):
         self.g = None
         self.att = []          # dicts: line, start, end, r, b
         self.chat = None       # dict: line, seq, frm, to, rows
+        self.roster = None     # dict: yline, read, members, notes, skipped, ranks
         self.row_count = None
         self.crc = None
 
@@ -286,6 +291,8 @@ def check_bytes(data):
         if ln == "TALOD-ATT^1":
             if bd.chat is not None:
                 raise Bad(n, "an ATT block after the CHAT block (ATT blocks come first)")
+            if bd.roster is not None:
+                raise Bad(n, "an ATT block after the ROSTER block (ATT blocks come first)")
             if len(bd.att) >= MAX_ATT_BLOCKS:
                 raise Bad(n, "more than %d ATT blocks" % MAX_ATT_BLOCKS)
             pos, blk = att_block(body, pos, bd)
@@ -293,21 +300,27 @@ def check_bytes(data):
                 raise Bad(blk["eline"], "ATT blocks must be in ascending startUnix order, no two equal")
             last_start = blk["start"]
             bd.att.append(blk)
+        elif ln == "TALOD-ROSTER^1":
+            if bd.roster is not None:
+                raise Bad(n, "a second ROSTER block (at most one)")
+            if bd.chat is not None:
+                raise Bad(n, "a ROSTER block after the CHAT block (ROSTER comes before CHAT)")
+            pos, bd.roster = roster_block(body, pos, bd)
         elif ln == "TALOD-CHAT^1":
             if bd.chat is not None:
                 raise Bad(n, "a second CHAT block (at most one)")
             pos, bd.chat = chat_block(body, pos, bd)
-        elif ln.startswith("TALOD-ATT^") or ln.startswith("TALOD-CHAT^"):
+        elif ln.startswith(HEADS):
             raise Bad(n, "unsupported block version %r (this checker knows 1)" % ln)
         else:
-            raise Bad(n, "expected TALOD-ATT^1, TALOD-CHAT^1 or END, found a %r line" % ln.split("^", 1)[0])
+            raise Bad(n, "expected TALOD-ATT^1, TALOD-ROSTER^1, TALOD-CHAT^1 or END, found a %r line" % ln.split("^", 1)[0])
 
     if end_at is None:
         raise Bad(lines[-1][0] + 1, "END line missing (the bundle is cut short)")
     n, ln = lines[end_at]
     check_line_chars(n, ln)
-    if not bd.att and bd.chat is None:
-        raise Bad(n, "the bundle has no block (at least one ATT or CHAT block)")
+    if not bd.att and bd.chat is None and bd.roster is None:
+        raise Bad(n, "the bundle has no block (at least one ATT, ROSTER or CHAT block)")
     f = fields(n, ln, "END")
     rc = num(n, f[1], "rowCount", 1, MAX_ROWCOUNT)
     if not CRC_RE.match(f[2]):
@@ -359,10 +372,23 @@ def att_block(body, pos, bd):
     seen_b = set()
     in_b = False
     pos += 1
+    # TC10 D-1503: one optional V^event^<flaggedUnix> line right after E (an event party), inside the span.
+    if pos < len(body) and body[pos][1].split("^", 1)[0] == "V":
+        n, ln = body[pos]
+        check_line_chars(n, ln)
+        size += len(ln.encode("utf-8")) + 1
+        f = fields(n, ln, "V")
+        if f[1] != "event":
+            raise Bad(n, "V kind must be event")
+        at = unix(n, f[2], "flaggedUnix")
+        if not start <= at <= end:
+            raise Bad(n, "must have startUnix <= flaggedUnix <= endUnix")
+        blk["event"] = at
+        pos += 1
     while pos < len(body):
         n, ln = body[pos]
         kind = ln.split("^", 1)[0]
-        if ln.startswith("TALOD-ATT^") or ln.startswith("TALOD-CHAT^"):
+        if ln.startswith(HEADS):
             break
         check_line_chars(n, ln)
         size += len(ln.encode("utf-8")) + 1
@@ -465,7 +491,7 @@ def chat_block(body, pos, bd):
     pos += 1
     while pos < len(body):
         n, ln = body[pos]
-        if ln.startswith("TALOD-ATT^") or ln.startswith("TALOD-CHAT^"):
+        if ln.startswith(HEADS):
             break
         check_line_chars(n, ln)
         kind = ln.split("^", 1)[0]
@@ -566,6 +592,80 @@ def chat_block(body, pos, bd):
     return pos, ch
 
 
+def roster_block(body, pos, bd):
+    """TALOD-ROSTER v1: Y, then K lines (rank ascending), then N lines, one per member."""
+    hn, _ = body[pos]
+    pos += 1
+    if pos >= len(body):
+        raise Bad(hn + 1, "ROSTER block has no Y line")
+    n, ln = body[pos]
+    check_line_chars(n, ln)
+    if ln.split("^", 1)[0] != "Y":
+        raise Bad(n, "the line after TALOD-ROSTER^1 must be the Y line")
+    f = fields(n, ln, "Y")
+    yline = n
+    read = unix(n, f[1], "readUnix")
+    count = num(n, f[2], "members", 1, MAX_MEMBERS)
+    if f[3] not in ("0", "1"):
+        raise Bad(n, "officerNotes %r must be 0 or 1" % f[3])
+    notes = f[3] == "1"
+    skipped = num(n, f[4], "skipped", 0, MAX_MEMBERS)
+    ro = {"yline": yline, "read": read, "members": [], "notes": notes, "skipped": skipped, "ranks": []}
+    seen = {}
+    pos += 1
+    while pos < len(body):
+        n, ln = body[pos]
+        if ln.startswith(HEADS):
+            break
+        check_line_chars(n, ln)
+        kind = ln.split("^", 1)[0]
+        if kind == "K":
+            if ro["members"]:
+                raise Bad(n, "a K line after an N line (ranks come first)")
+            f = fields(n, ln, "K")
+            ri = num(n, f[1], "rankIndex", 0, 9)
+            if ro["ranks"] and ri <= ro["ranks"][-1]:
+                raise Bad(n, "K rankIndex must be ascending, each once")
+            text(n, f[2], "rankName", 0, 32)
+            ro["ranks"].append(ri)
+        elif kind == "N":
+            if len(ro["members"]) >= MAX_MEMBERS:
+                raise Bad(n, "more than %d N lines" % MAX_MEMBERS)
+            f = fields(n, ln, "N")
+            person(n, f[1], f[2], "member", False)
+            if not CLASS_RE.match(f[3]):
+                raise Bad(n, "CLASS %r must be 1-20 of A-Z" % f[3])
+            num(n, f[4], "level", 1, 99)
+            num(n, f[5], "rankIndex", 0, 9)
+            if f[6] not in ("0", "1"):
+                raise Bad(n, "online %r must be 0 or 1" % f[6])
+            if f[7] != "":
+                if f[6] == "1":
+                    raise Bad(n, "lastOnlineUnix must be empty for a member online")
+                if unix(n, f[7], "lastOnlineUnix") > read:
+                    raise Bad(n, "lastOnlineUnix after the Y readUnix")
+            if f[8] not in ("", "AFK", "DND") or (f[8] != "" and f[6] != "1"):
+                raise Bad(n, "status %r must be empty, or AFK / DND for a member online" % f[8])
+            text(n, f[9], "zone", 0, 64)
+            text(n, f[10], "note", 0, 64)
+            text(n, f[11], "officerNote", 0, 64)
+            if not notes and f[11] != "":
+                raise Bad(n, "an officer note while Y says officer notes were not read")
+            key = char_key(f[1], f[2])
+            if key in seen:
+                raise Bad(n, "%s is listed twice in the roster (line %d)" % (f[1], seen[key]))
+            seen[key] = n
+            ro["members"].append((f[1], f[2]))
+        else:
+            raise Bad(n, "a ROSTER block holds only K and N lines after Y, found a %r line" % kind)
+        pos += 1
+    if len(ro["members"]) != count:
+        raise Bad(yline, "Y says %d members, the block has %d N lines" % (count, len(ro["members"])))
+    if char_key(bd.g["name"], bd.g["erealm"]) not in seen:
+        raise Bad(yline, "the exporter has no N line of their own")
+    return pos, ro
+
+
 def check_file(path):
     with open(path, "rb") as fh:
         return check_bytes(fh.read())
@@ -575,7 +675,7 @@ def receipt_codes(bd, to_unix=None):
     if to_unix is None:
         to_unix = bd.chat["to"] if bd.chat is not None else 0
     out = []
-    for parts in ("A", "C", "AC"):
+    for parts in RECEIPT_PARTS:
         c = crc32_hex(("TIS-RCPT^2^%s^%d^%d^%s" % (bd.crc, to_unix, bd.row_count, parts)).encode("utf-8"))
         out.append((parts, c[:4] + "-" + c[4:]))
     return out
@@ -736,6 +836,23 @@ def self_test():
         expect_bad("forbidden U+%04X (D-162 #9)" % cp, build(b), "forbidden character U+%04X" % cp, ln)
     b, ln = replace(valid_att(), "R^Corwin", field_set(12, "x" * 450))
     expect_bad("line over 480 bytes", build(b), "over 480", ln)
+
+    # TC10 D-1503: the event-party V line.
+    def with_v(v, at=3):
+        out = [G] + list(ATT1) + list(ATT2)
+        out.insert(at, v)
+        return out
+    expect_ok("valid V line (D-1503)", build(with_v("V^event^%d" % (T0 + 300))))
+    expect_ok("valid V at the start (D-1503)", build(with_v("V^event^%d" % T0)))
+    expect_ok("valid V at the end (D-1503)", build(with_v("V^event^%d" % (T0 + 7200))))
+    expect_bad("V kind (D-1503)", build(with_v("V^raid^%d" % T0)), "V kind", 5)
+    expect_bad("V fields (D-1503)", build(with_v("V^event^%d^x" % T0)), "fields", 5)
+    expect_bad("V before start (D-1503)", build(with_v("V^event^%d" % (T0 - 1))), "flaggedUnix <= endUnix", 5)
+    expect_bad("V after end (D-1503)", build(with_v("V^event^%d" % (T0 + 7201))), "flaggedUnix <= endUnix", 5)
+    b = with_v("V^event^%d" % T0)
+    b.insert(4, "V^event^%d" % T0)
+    expect_bad("two V lines (D-1503)", build(b), "unknown line type 'V'", 6)
+    expect_bad("V after R (D-1503)", build(with_v("V^event^%d" % T0, 4)), "unknown line type 'V'", 6)
 
     # Line 1, G, structure.
     expect_bad("line 1", build(valid_att()).replace(b"TALOD-SESSION^1", b"TALOD-SESSION", 1), "line 1", 1)
@@ -1085,10 +1202,46 @@ def self_test():
     cut = good.decode("utf-8").split("\n")
     expect_bad("cut short", "\n".join(cut[:12]).encode("utf-8"), "END line missing", 13)
 
+    # ROSTER v1 (D-1521): accepted where it stands, and each of its rules.
+    roster = ["TALOD-ROSTER^1", "Y^%d^3^1^0" % (T0 + 19000), "K^0^Guild Master", "K^1^Officer",
+              "N^Aldric Vane^Stormreach^WARRIOR^60^1^1^^AFK^Ironforge^main tank^loot council",
+              "N^Brenna Ashby^Stormreach^PRIEST^60^4^0^%d^^Stormwind City^^" % (T0 + 100),
+              "N^Élise Moreau^Silver Hand^ROGUE^60^4^0^^^^^"]
+    with_roster = [G] + ATT1 + ATT2 + roster + CHAT
+    expect_ok("roster between ATT and CHAT", build(with_roster))
+    expect_ok("roster alone", build([G] + roster))
+    rl = len([G] + ATT1 + ATT2) + 2       # the bundle line of TALOD-ROSTER^1
+
+    def rost(i, v):
+        b = list(with_roster)
+        b[rl - 2 + i] = v
+        return build(b)
+    expect_bad("roster after chat", build([G] + CHAT + roster), "ROSTER block after the CHAT", len(CHAT) + 3)
+    expect_bad("att after roster", build([G] + roster + ATT1), "ATT block after the ROSTER", len(roster) + 3)
+    expect_bad("second roster", build([G] + roster + roster), "second ROSTER", len(roster) + 3)
+    expect_bad("Y count high", rost(1, "Y^%d^4^1^0" % (T0 + 19000)), "Y says 4", rl + 1)
+    expect_bad("Y fields", rost(1, "Y^%d^3^1" % (T0 + 19000)), "Y line has 4 fields", rl + 1)
+    expect_bad("Y skipped", rost(1, "Y^%d^3^1^1001" % (T0 + 19000)), "skipped", rl + 1)
+    expect_bad("K order", rost(3, "K^0^Officer"), "ascending", rl + 3)
+    expect_bad("N level", rost(4, "N^Aldric Vane^Stormreach^WARRIOR^0^1^1^^^^^"), "level", rl + 4)
+    expect_bad("N online + last", rost(4, "N^Aldric Vane^Stormreach^WARRIOR^60^1^1^%d^^^^" % T0), "lastOnlineUnix",
+               rl + 4)
+    expect_bad("N last after read", rost(5, "N^Brenna Ashby^Stormreach^PRIEST^60^4^0^%d^^^^" % (T0 + 19001)),
+               "after the Y readUnix", rl + 5)
+    expect_bad("N status offline", rost(5, "N^Brenna Ashby^Stormreach^PRIEST^60^4^0^^DND^^^"), "status", rl + 5)
+    expect_bad("N twice", rost(6, "N^aldric vane^stormreach^ROGUE^60^4^0^^^^^"), "listed twice", rl + 6)
+    expect_bad("N officer note unread", rost(1, "Y^%d^3^0^0" % (T0 + 19000)), "officer note", rl + 4)
+    expect_bad("no exporter", rost(4, "N^Corwin^Stormreach^MAGE^58^1^1^^^^^"), "no N line", rl + 1)
+    bdr = check_bytes(build(with_roster))
+    if len(bdr.roster["members"]) != 3 or bdr.roster["skipped"] != 0:
+        failures.append("roster members / skipped read back")
+    if [p for p, _ in receipt_codes(bdr)] != list(RECEIPT_PARTS):
+        failures.append("receipt parts list")
+
     # Receipt: zlib against an independent bitwise CRC, and the string's shape.
     bd = check_bytes(good)
     codes = dict(receipt_codes(bd))
-    for parts in ("A", "C", "AC"):
+    for parts in RECEIPT_PARTS:
         s = "TIS-RCPT^2^%s^%d^%d^%s" % (bd.crc, T0 + 20000, bd.row_count, parts)
         want = bitwise_crc(s.encode("utf-8"))
         if codes[parts] != want[:4] + "-" + want[4:]:

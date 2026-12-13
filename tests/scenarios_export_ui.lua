@@ -670,21 +670,33 @@ scenarios.export_ui_chat_cut_foot = function()
 end
 
 ---------------------------------------------------------------------------
--- Where the export goes: "your guild's bot", never "website"
+-- Where the export goes: "your guild's bot or website" (0.40.0: the person
+-- asked for the website to import it), never "website" alone.
 ---------------------------------------------------------------------------
+local function OnlyBotOrWebsite(text)
+    local low = text:lower()
+    local at = low:find("website", 1, true)
+    while at do
+        if low:sub(math.max(1, at - 7), at - 1) ~= "bot or " then return false end
+        at = low:find("website", at + 1, true)
+    end
+    return true
+end
+
 scenarios.export_ui_no_website = function()
     local ns = setup()
     for _, file in ipairs({ "ExportUI.lua", "Export.lua", "GroupsUI.lua", "Commands.lua", "Navigation.lua" }) do
         local f = assert(io.open(ADDON_DIR .. "/" .. file, "rb"))
         local text = f:read("*a")
         f:close()
-        check(not text:lower():find("website", 1, true), file .. ": no \"website\"")
+        check(OnlyBotOrWebsite(text), file .. ": \"website\" only as \"bot or website\"")
     end
     for key, why in pairs(ns.Export.WHY) do
-        check(not why:lower():find("website", 1, true), "Export.WHY." .. key)
+        check(OnlyBotOrWebsite(why), "Export.WHY." .. key)
     end
     local help = table.concat(ns.Cmd.HelpLines and ns.Cmd.HelpLines() or {}, "\n")
-    check(help:find("guild's bot", 1, true) and not help:lower():find("website", 1, true), "the command help says the bot")
+    check(help:find("guild's bot or website", 1, true) and OnlyBotOrWebsite(help), "the command help says the bot or website")
+    check(not OnlyBotOrWebsite("paste it on the website"), "the check itself refuses \"website\" alone")
 end
 
 ---------------------------------------------------------------------------

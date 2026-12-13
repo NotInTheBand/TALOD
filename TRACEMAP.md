@@ -110,7 +110,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `GuildUI.lua` | Recruit and Members pages, guild mini window |
 | `Audit.lua`, `AuditUI.lua` | Members' statistics, gold flags, reviews |
 | `Groups.lua`, `GroupsUI.lua` | Party / raid records and the Groups page |
-| `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot, and the receipt check (Members › Export: "Gathered by" without your realm, `UI.GatheredName`; over 24 h shown in Length; one line per receipt answer, `rcResult:SetLines`; `export_v66_*`) |
+| `Export.lua`, `ExportUI.lua` | The TALOD-SESSION v1 bundle for the guild site's bot or website, and the receipt check (Members › End of day, was Export; 0.40.0 adds the TALOD-ROSTER v1 block, `Export.RosterBlock`, `UI.RosterLine`, receipt part R and `Groups.Store().rosterSent`, `export_roster_*`; "Gathered by" without your realm, `UI.GatheredName`; over 24 h shown in Length; one line per receipt answer, `rcResult:SetLines`; `export_v66_*`; an event party's `V^event^<flaggedUnix>` line after E, TC10 D-1503, `export_event_party_*`) |
 | `LootData.lua`, `Loot.lua`, `LootUI.lua` | Generated drop data; loot records; the Loot page (a quest's giver / turn-in name and a row's fallback title read only the name field, `FirstField`, `Loot.QuestName`; `perf1_loot_open_reads_names_only`, `perf1_loot_quest_names_same`) |
 | `Minimap.lua` | Minimap button (module `MinimapButton`) |
 | `Credits.lua` | About › Credits |
@@ -130,7 +130,7 @@ file.
 |---|---|---|
 | out → TALOA | `TALOD.lua` and `TALOD_Archive.lua` saved files (prices, ladders, economy, archive) | formats in `Store.lua`, `Prices.lua`, `Economy.lua`, `Archive.lua` |
 | out → TALOA | `ProfessionData.lua` vendor prices and items | `tools/gen_professions.py` |
-| out → guild site bot | TALOD-SESSION v1 bundle (ATT blocks from `Groups.lua`, CHAT block from `GuildChat.lua`) in the copy box | `Export.lua`, `ExportUI.lua` |
+| out → guild site bot or website | TALOD-SESSION v1 bundle (ATT blocks from `Groups.lua`, ROSTER block read live from the game's guild roster, CHAT block from `GuildChat.lua`) in the copy box | `Export.lua`, `ExportUI.lua` |
 | in ← guild site bot | receipt code (TIS-RCPT v2) the officer types back | `Export.lua` (Receipt) |
 | out ↔ other players | guild sharing addon messages (prefix `ns.COMM_PREFIX`) | `GuildSync.lua` |
 | out ↔ other players | version check on the hidden channel `ns.VERSION_CHANNEL` | `Version.lua`, `Signature.lua` |
@@ -172,6 +172,7 @@ module's accessors, never by index. `TALODArchiveDB` = `{ v = 1, stores = { [rul
 | A window shows stale numbers | the writer did not call `Data.Changed`; `Data.lua` signatures catch it after maxAge |
 | A guild chat export stops moving forward | `GuildChat.lua` `Build`: a window whose sessions and their P rows alone fill the block is cut at the end of the last session within half the room (halved when none fits); a block is never cut just before its first chat line (halved instead); the cut `to` and the receipt cursor in `GC.ExportBlock` |
 | The session bundle is refused by the bot | the bot names a rule; the same rules are kept in `Export.lua`; `tests/session_check.py` |
+| The End of day export has no roster | the tab's "Guild roster not added" line names why (`Export.WHY.roster_*`): not in a guild, roster not listed yet, read incomplete or moved, over 1000, or too big for the bundle; `Export.RosterBlock` |
 
 ## 7. Tests, tools and release
 

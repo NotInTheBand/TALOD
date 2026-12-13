@@ -309,6 +309,36 @@ function UI.NoteText(listed, ready, chat, events)
     return listed .. " groups listed, none can go in yet. Point at a row's state to see why.", "threshold"
 end
 
+-- The roster's line in "What goes in": after a build what went in (or why
+-- it didn't), before one the member count the game lists now; and when the
+-- guild's bot or website last confirmed a roster.
+function UI.RosterLine(rep)
+    local text
+    if rep and rep.roster then
+        local r = rep.roster
+        text = "Guild roster  " .. White(Count(r.members) .. (r.members == 1 and " member" or " members"))
+            .. Muted(" · officer notes " .. (r.notes and "included" or "not readable at your rank"))
+        if (r.skipped or 0) > 0 then
+            text = text .. Muted(" · ") .. Tone(Count(r.skipped) .. " left out: your guild's bot or website can't take " .. (r.skipped == 1 and "it" or "them"), "threshold")
+        end
+    else
+        local why
+        for _, e in ipairs(rep and rep.left or {}) do
+            if e.why:find("^roster_") and e.why ~= "roster_skipped" then why = e.text:gsub("^guild roster:? ?", "") end
+        end
+        if why then
+            text = Tone("Guild roster not added", "threshold") .. Muted("  (" .. why .. ")")
+        else
+            local n = type(GetNumGuildMembers) == "function" and ns.Secret.Value(ns.Secret.Call(GetNumGuildMembers)) or nil
+            text = "Guild roster  " .. Muted((type(n) == "number" and n > 0) and (Count(n) .. " members, read at the build")
+                or "read at the build")
+        end
+    end
+    local sent = Groups.Store().rosterSent
+    if type(sent) == "table" and type(sent.at) == "number" then text = text .. Muted(" · last confirmed " .. When(sent.at)) end
+    return text
+end
+
 local function NothingNew()
     if #TickedList() > 0 then return false end
     local f = ChatFacts()
@@ -329,7 +359,8 @@ function UI.Build()
         if i > L.blocks then state.builtMore[s] = true end
     end
     state.building, state.stopped, state.result, state.report, state.refused = true, false, nil, nil, nil
-    local ok, why = Export.Build({ only = only, validate = true }, function(result, report)
+    -- The End of day export carries the guild roster too (whole, or not at all).
+    local ok, why = Export.Build({ only = only, validate = true, roster = true }, function(result, report)
         state.building = false
         state.result, state.report = result, report
         state.refused = not result and report and report.refused or nil
@@ -393,6 +424,9 @@ function UI.CheckReceipt(code)
         elseif (e.ids and #e.ids or 0) > 0 then
             Add("Groups: already marked Exported. Nothing changed.", "muted")
         end
+    end
+    if res.roster then
+        Add("Roster confirmed: " .. Count(res.roster) .. (res.roster == 1 and " member" or " members") .. " sent.", "good")
     end
     if chat then
         if res.chat then
@@ -670,7 +704,7 @@ function UI.BuildTab(body)
 
     v.n1 = Num(1, -6)
     v.build = Style.Button(r, "Build export", 120, function() UI.Build() end,
-        "Builds the export over a few frames. Nothing is sent: you copy it and paste it to your guild's bot.",
+        "Builds the export over a few frames. Nothing is sent: you copy it and paste it to your guild's bot or website.",
         { kind = "primary" })
     v.build:SetPoint("TOPLEFT", 30, -6)
     v.buildNote = Line(v.build, -4)
@@ -680,7 +714,7 @@ function UI.BuildTab(body)
     v.copyText = Style.Text(r, "GameFontHighlightSmall")
     v.copyText:SetPoint("TOPLEFT", 30, -74)
     v.copyText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
-    v.copyText:SetText("Copy it (Ctrl+C) and paste it to your guild's bot.")
+    v.copyText:SetText("Copy it (Ctrl+C) and paste it to your guild's bot or website.")
     v.copy = Style.Button(r, "Show to copy", 120, function() UI.Copy() end,
         "Shows the export selected, ready for Ctrl+C. The game cannot put text on the clipboard itself.", { small = true })
     v.copy:SetPoint("TOPLEFT", v.copyText, "BOTTOMLEFT", 0, -6)
@@ -690,7 +724,7 @@ function UI.BuildTab(body)
     v.rcText = Style.Text(r, "GameFontHighlightSmall")
     v.rcText:SetPoint("TOPLEFT", 30, -162)
     v.rcText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
-    v.rcText:SetText("Type the receipt your guild's bot gives you.")
+    v.rcText:SetText("Type the receipt your guild's bot or website gives you.")
     v.code = Style.SearchBox(r, function(text) state.code = text end, "1a2b-3c4d")
     v.code:SetPoint("TOPLEFT", v.rcText, "BOTTOMLEFT", 0, -6)
     v.code:SetWidth(120)
@@ -744,7 +778,7 @@ function UI.BuildTab(body)
     end
 
     function v:Footer()
-        return "Build, copy, paste it to your guild's bot, then type its receipt. Nothing leaves the game from here."
+        return "Build, copy, paste it to your guild's bot or website, then type its receipt. Nothing leaves the game from here."
     end
 
     function v:Refresh()
@@ -855,11 +889,13 @@ function UI.BuildTab(body)
         else
             lines[#lines + 1] = "Guild events  " .. Muted("need guild chat on")
         end
-        local left = {}
         local rep = state.report
+        lines[#lines + 1] = UI.RosterLine(rep)
+        local left = {}
         if rep then
             for _, e in ipairs(rep.left or {}) do
-                if e.why ~= "more" and e.why ~= "full" and e.why ~= "chat_big" and e.why ~= "chat_rows" then
+                if e.why ~= "more" and e.why ~= "full" and e.why ~= "chat_big" and e.why ~= "chat_rows"
+                    and not e.why:find("^roster_") then
                     left[#left + 1] = e.n .. " " .. e.text
                 end
             end

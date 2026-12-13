@@ -118,7 +118,9 @@ Cmd.LIST = {
         { "[now|history [parties|raids]]", "your parties and raids: who, where, how long, chat, loot", old = "[now|parties|raids]" },
         { "announce [on|off]", "tell your group when you are out of mana or eating / drinking (no word: its settings)" },
         { "announce oom on|off|<percent>", "the out-of-mana line, or its threshold (5-30)" },
-        { "announce drink|eat on|off", "the drinking / eating line" } } },
+        { "announce drink|eat on|off", "the drinking / eating line" },
+        { "event [on|off]", "mark the group you are in as an event party (hosts)" },
+        { "names [part]", "copy the event party's character names, to paste into your guild's bot for the event's PAP (40 at a time: part 2 is the next 40)" } } },
 
     -- Character (Gear.lua, Enhance.lua, Skills.lua, Professions.lua)
     { id = "gear", page = "gear", words = { "gear" }, help = {
@@ -173,7 +175,7 @@ Cmd.LIST = {
         { "key", "set the recruit key: press the key or mouse button for one recruit step", path = "recruit", page = "recruit" },
         { "invite [name]", "whisper + guild invite to one player (or your target); on WoW Forever the whisper only, you type /ginvite", path = "recruit", page = "recruit" },
         { "check", "opens a copyable report of your invites of the last hour: confirmed by the game, answered, unconfirmed", path = "recruit", page = "recruit" },
-        { "export [receipt]", "officers: the Export tab (groups and guild chat for your guild's bot); with a receipt, checks it", path = "members", page = "members" },
+        { "export [receipt]", "officers: the End of day tab (groups, guild roster and guild chat for your guild's bot or website); with a receipt, checks it", path = "members", page = "members" },
     } },
     { id = "audit", page = "audit", words = { "audit" }, help = {
         { "[me|target|guild|flagged|everyone|ledger|history|status]", "statistics ledger: members' gold and activity, flags",

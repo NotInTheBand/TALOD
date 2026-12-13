@@ -6,6 +6,19 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.40.1", d = "2026-12-12", from = "0.40.0", text = [[
+### Changed
+
+- **Members › End of day:** a group marked as an event party now says so in the export, so your guild's bot shows which groups were events. Your guild's bot must be up to date to read it.]] },
+    { v = "0.40.0", d = "2026-12-12", from = "0.39.0", text = [[
+### Added
+
+- **Members › End of day (officers):** the Export tab is now End of day. Its export carries your guild's member list as well as your groups and guild chat: every member's name, class, level, rank, zone, public note, online now or when last online, and officer notes when your rank can read them. Your guild's bot or website keeps its member list in step from it. A member your guild's bot or website can't take is counted, never guessed, and the list goes in whole or not at all.
+- **Receipt:** a receipt that confirms the member list says so, and the tab shows when a list was last confirmed.]] },
+    { v = "0.39.0", d = "2026-12-12", from = "0.38.10", text = [[
+### Added
+
+- **Event parties (Groups page):** an event host can mark the group they are in, or one in History, as an event party with the new **Event** button (or `{cmd} groups event`). **Copy names** (or `{cmd} groups names`) then gives every character who was in the group since it was marked, on one line, ready to paste into your guild's bot for the event's PAP. Over 40 names come in parts of 40, since your guild's bot takes 40 at a time: each press copies the next part (or `{cmd} groups names 2`). Event parties are tagged "event" on the Groups page.]] },
     { v = "0.38.10", d = "2026-12-11", from = "0.38.9", text = [[
 ### Fixed
 

@@ -17,6 +17,8 @@ local views = {}
 -- view: now / history / session (one group of History, opened from its row).
 -- chip: all / party / raid. mode / nowMode: members / chat / loot / timeline.
 local state = { view = "now", chip = "all", mode = "members", nowMode = "members" }
+-- Copy names: the part each group copies next (a list over Groups.NAMES_MAX comes in parts).
+local namesPart = {}
 
 local function Hex(c) return string.format("|cff%02x%02x%02x", (c[1] or 1) * 255, (c[2] or 1) * 255, (c[3] or 1) * 255) end
 local function Muted(s) return HEX.muted .. s .. "|r" end
@@ -248,7 +250,7 @@ local function BuildNow(parent)
                 or "Group records are off (settings, Groups).")
             return
         end
-        self.card.title:SetText(Title(s))
+        self.card.title:SetText(Title(s) .. (Groups.IsEvent(s) and (HEX.accent .. "  event|r") or ""))
         self.card.sub:SetText(Muted(Groups.MemberCount(s) .. " players · " .. Dur(Groups.Duration(s))))
         self.where:SetText(Muted("Now in ") .. White(s.zone or "?") .. Muted("  ·  since " .. When(s.start)
             .. (s.leader and ("  ·  led by " .. Groups.Short(s.leader)) or "") .. "  ·  " .. #(s.chat or {}) .. " chat lines  ·  "
@@ -346,7 +348,8 @@ local function BuildHistory(parent)
                 return {
                     id = s.id,
                     label = When(s.start), sort = { label = s.start },
-                    text = (open and (HEX.good .. "now|r  ") or "") .. Muted(Title(s) .. "  ") .. table.concat(names, ", ")
+                    text = (open and (HEX.good .. "now|r  ") or "") .. (Groups.IsEvent(s) and (HEX.accent .. "event|r  ") or "")
+                        .. Muted(Title(s) .. "  ") .. table.concat(names, ", ")
                         .. (more > 0 and Muted("  +" .. more) or ""),
                     accent = open and COLORS.accent or nil,
                     cols = { Dur(Groups.Duration(s)), tostring(Groups.MemberCount(s)), tostring(#(s.chat or {})) },
@@ -803,7 +806,7 @@ local function BuildSession(parent)
         if s and ns.ExportUI and ns.ExportUI.IncludeAgain then ns.ExportUI.IncludeAgain(s)
         elseif s then Groups.IncludeAgain(s) end
         UI.Refresh()
-    end, "Puts this group in the next export once more (ticked on Members > Export).", { small = true })
+    end, "Puts this group in the next export once more (ticked on Members > End of day).", { small = true })
     v.again:SetPoint("TOPRIGHT", -8, -2)
     v.exportTag = Style.Tag(v.top.content)
     v.receipt = Style.Text(v.top.content, "GameFontDisableSmall", "RIGHT")
@@ -826,7 +829,8 @@ local function BuildSession(parent)
             return
         end
         local open = Groups.IsOpen(s)
-        self.top.title:SetText(Title(s) .. (open and (HEX.good .. "  now|r") or ""))
+        self.top.title:SetText(Title(s) .. (open and (HEX.good .. "  now|r") or "")
+            .. (Groups.IsEvent(s) and (HEX.accent .. "  event|r") or ""))
         self.top.sub:SetText(When(s.start) .. " to " .. (open and "now" or When(s.stop)) .. "  ·  " .. Dur(Groups.Duration(s))
             .. (s.c and ("  ·  as " .. tostring(ns.Store.CharName(s.c) or "?")) or ""))
         local lines = {}
@@ -909,13 +913,34 @@ local function Build()
             .. "the next pull. Which ones, the threshold and where: Settings > Groups > Announce to your group."
     end, { small = true, title = "Announce to group chat" }))
     if ns.Options and ns.Options.Bind then ns.Options.Bind("groupsAnnounce", "quick", "groups") end
-    -- Officers: Members > Export, with the group shown here ticked.
+    -- Officers: Members > End of day, with the group shown here ticked.
     frame.export = frame.header:Add(Style.Button(frame, "Export", 60, function()
         if not ns.ExportUI then return end
         local s = state.view == "session" and state.session and Groups.ById(state.session) or nil
         ns.ExportUI.OpenWith(s)
-    end, "Opens Members > Export, with this group ticked when one is open. You copy the export and paste it to your guild's bot.",
-        { small = true, title = "Export for your guild's bot" }))
+    end, "Opens Members > End of day, with this group ticked when one is open. You copy the export and paste it to your guild's bot or website.",
+        { small = true, title = "Export for your guild's bot or website" }))
+    -- Event hosts: flag the group as an event, then copy its names for the
+    -- guild's bot, for the event's PAP (one paste there).
+    frame.event = frame.header:Add(Style.Button(frame, "Event: off", 78, function()
+        local s = UI.Shown()
+        if not s then return end
+        Groups.ToggleEvent(s)
+        UI.Refresh()
+    end, function()
+        return "On: marks this group as an event party. Copy names then gives every character in it since you "
+            .. "marked it, ready to paste into your guild's bot for the event's PAP."
+    end, { small = true, title = "Event party" }))
+    frame.names = frame.header:Add(Style.Button(frame, "Copy names", 100, function()
+        local s = UI.Shown()
+        if not s then return end
+        local nextPart = Groups.CopyEventNames(s, namesPart[s.id])
+        namesPart[s.id] = nextPart
+        UI.Refresh()
+    end, "Every character name of this event party on one line, ready to copy (Ctrl+C) and paste into your guild's "
+        .. "bot for the event's PAP. Over " .. Groups.NAMES_MAX .. " names come in parts of " .. Groups.NAMES_MAX
+        .. ": each press copies the next. The game cannot put text on the clipboard itself.",
+        { small = true, title = "Copy names" }))
     frame.footer = Style.Text(frame, "GameFontDisableSmall")
     frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 12)
     frame.footer:SetPoint("RIGHT", -PAD, 0)
@@ -936,6 +961,24 @@ function UI.Refresh()
     frame.announce:SetLabel("Announce: " .. (on and "on" or "off"))
     frame.announce:SetOn(on)
     frame.export:SetShown(Officer() and ns.ExportUI ~= nil)
+    local shown = UI.Shown()
+    local evt = Groups.IsEvent(shown)
+    frame.event:SetLabel("Event: " .. (evt and "on" or "off"))
+    frame.event:SetOn(evt)
+    frame.event:SetEnabled(shown ~= nil, "Open a group first: Now, or one in History.")
+    local names = evt and Groups.EventNames(shown) or nil
+    local _, part, parts = Groups.EventNamesText(shown, shown and namesPart[shown.id])
+    frame.names:SetLabel(parts and parts > 1 and ("Copy part " .. part .. "/" .. parts) or "Copy names")
+    frame.names:SetEnabled(names ~= nil and #names > 0,
+        evt and "Nobody in this group could be named yet." or "Turn Event on for this group first.")
+end
+
+-- The group the window shows: the one you are in (Now) or the one opened
+-- from History; nil on the History list.
+function UI.Shown()
+    if state.view == "now" then return Groups.Current() end
+    if state.view == "session" and state.session then return Groups.ById(state.session) end
+    return nil
 end
 
 -- Old and new names: now; history (all); parties / party, raids / raid

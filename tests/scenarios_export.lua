@@ -179,6 +179,14 @@ local function TestValidate(t, L)
         if not text(e[5], 0, 64) or not ITYPES[e[6]] or e[7] ~= g[4] or e[8] ~= g[5] then return false, "E fields" end
         bytes = bytes + #lines[i + 1] + 1
         i = i + 2
+        -- TC10 D-1503: one optional V^event^<flaggedUnix> line after E, inside the span.
+        if lines[i] and lines[i]:sub(1, 2) == "V^" then
+            local v = fields(lines[i])
+            local at = #v == 3 and v[2] == "event" and num(v[3])
+            if not at or at < st or at > en then return false, "V" end
+            bytes = bytes + #lines[i] + 1
+            i = i + 1
+        end
         local r, b, who, self = 0, 0, {}, false
         while lines[i] and lines[i]:sub(1, 2) == "R^" do
             local f = fields(lines[i])
@@ -1434,4 +1442,114 @@ scenarios.export_d172_x_window = function()
     end
     local bad = swap("X^1^1800005000^1800005000^1")
     check(E.Validate(bad) ~= true and not TestValidate(bad, L), "from = to is still refused")
+end
+
+---------------------------------------------------------------------------
+-- Event parties (TC10 D-1503): a flagged group carries V^event^<flaggedUnix>
+-- right after E, in server time, inside the block's span.
+---------------------------------------------------------------------------
+local function withV(lines, at)
+    local out = {}
+    for i, l in ipairs(lines) do
+        out[#out + 1] = l
+        if i == 2 then out[#out + 1] = "V^event^" .. at end
+    end
+    return out
+end
+
+scenarios.export_event_party_flag = function()
+    local ns = setup()
+    local E = ns.Export
+    local s = partyRecord(ns)
+    s.evt = P0 + 600
+    local r = E.Compose()
+    -- The offset measured on the build is 120 (as in the party sample).
+    local want = bundle(join({ "TALOD-SESSION^1", gLine(ns) }, withV(partyLines(), P0 + 600 + 120)))
+    check(r and r.text == want, "flagged party byte for byte:\n" .. tostring(r and r.text) .. "\nwanted:\n" .. want)
+    check(r.rows == 9, "END counts the V line: " .. tostring(r.rows))
+    local ok, why = TestValidate(r.text, E.LIMITS)
+    check(ok, "strict rules: " .. tostring(why))
+    check(E.Validate(r.text) == true, "Export.Validate agrees")
+end
+
+local function clampCase(evt, at, what)
+    return function()
+        local ns = setup()
+        local E = ns.Export
+        local s = partyRecord(ns)
+        s.evt = evt
+        local r = E.Compose()
+        local want = bundle(join({ "TALOD-SESSION^1", gLine(ns) }, withV(partyLines(), at)))
+        check(r and r.text == want, what .. ":\n" .. tostring(r and r.text))
+        check(E.Validate(r.text) == true and TestValidate(r.text, E.LIMITS), "valid: " .. what)
+    end
+end
+-- Flagged after it ended (Groups.SetEvent then takes the start, but older
+-- records or a clock step may not): the time stays inside the span.
+scenarios.export_event_party_flag_after_end = function() clampCase(P0 + 99999, 1799993720, "after the end: the end")() end
+scenarios.export_event_party_flag_before_start = function() clampCase(P0 - 500, 1799990120, "before the start: the start")() end
+
+scenarios.export_event_party_validator = function()
+    local ns = setup()
+    local E = ns.Export
+    local L = E.LIMITS
+    local head = { "TALOD-SESSION^1", gLine(ns) }
+    local good = join(head, withV(partyLines(), 1799990720), CHAT_LINES)
+    check(E.Validate(bundle(good)) == true and TestValidate(bundle(good), L), "the good one with a V line")
+    local function swap(i, line)
+        local t = {}
+        for k, l in ipairs(good) do t[k] = l end
+        t[i] = line
+        return t
+    end
+    local function insert(i, line)
+        local t = {}
+        for k, l in ipairs(good) do
+            if k == i then t[#t + 1] = line end
+            t[#t + 1] = l
+        end
+        return t
+    end
+    local cases = {
+        { "V kind", swap(5, "V^raid^1799990720") },
+        { "V field count", swap(5, "V^event^1799990720^x") },
+        { "V before the start", swap(5, "V^event^1799990119") },
+        { "V after the end", swap(5, "V^event^1799993721") },
+        { "V leading zero", swap(5, "V^event^01799990720") },
+        { "two V lines", insert(6, "V^event^1799990720") },
+        { "V after R", insert(7, "V^event^1799990720") },
+    }
+    for _, c in ipairs(cases) do
+        local t = bundle(c[2])
+        check(E.Validate(t) ~= true, "Export.Validate refuses: " .. c[1])
+        check(not TestValidate(t, L), "the test copy refuses: " .. c[1])
+    end
+    for _, at in ipairs({ 1799990120, 1799993720 }) do
+        local t = bundle(swap(5, "V^event^" .. at))
+        check(E.Validate(t) == true and TestValidate(t, L), "V at the span's edge is taken: " .. at)
+    end
+end
+
+-- The V line counts toward the block's bytes: a block one byte over its
+-- limit only because of the V line loses a line.
+scenarios.export_event_party_flag_bytes = function()
+    local ns = setup()
+    local E = ns.Export
+    local L = E.LIMITS
+    local s = partyRecord(ns)
+    s.evt = P0 + 600
+    local r = E.Compose()
+    local block = r.text:match("(TALOD%-ATT%^1\n.-)END")
+    check(block and block:find("\nV^event^", 1, true), "the flagged block")
+    local full = #block
+    L.blockBytes = full
+    r = E.Compose()
+    check(r.text:match("(TALOD%-ATT%^1\n.-)END") == block, "at its exact size: every line kept")
+    L.blockBytes = full - 1
+    local rep
+    r, rep = E.Compose()
+    local cut = r.text:match("(TALOD%-ATT%^1\n.-)END")
+    check(cut and #cut <= full - 1 and cut:find("\nV^event^", 1, true), "one byte less: a line goes, V stays: " .. tostring(cut and #cut))
+    check(why(rep, "bytes") >= 1, "counted as bytes")
+    check(TestValidate(r.text, L) and E.Validate(r.text) == true, "valid")
 end

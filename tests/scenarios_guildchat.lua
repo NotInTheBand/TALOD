@@ -809,10 +809,13 @@ end
 scenarios.export_bundle_att = function()
     local ns = pastSetup()
     local base = MOCK.now - 3 * 86400
-    groupRecord(ns, base, base + 3600, people("", 4, base, base + 3600), { "Benchy-Mockrealm" })
+    local s = groupRecord(ns, base, base + 3600, people("", 4, base, base + 3600), { "Benchy-Mockrealm" })
+    s.evt = base + 600   -- an event party (D-1503): the first block carries a V line
     groupRecord(ns, base + 7200, base + 9000, people("", 2, base + 7200, base + 9000))
     local r = ns.Export.Compose({ chat = false })
     check(r and r.blocks == 2 and not r.chat, "groups only")
+    local _, vs = r.text:gsub("\nV%^event%^", "")
+    check(vs == 1 and r.text:find("\nV^event^" .. (base + 600) .. "\n", 1, true), "one V line, for the flagged group")
     dump(ns, "att", r)
 end
 

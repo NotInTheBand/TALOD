@@ -33,7 +33,9 @@ local FORMAT = ns.NAME
 local SESSION_HEAD = FORMAT .. "-SESSION^1"
 local ATT_HEAD = FORMAT .. "-ATT^1"
 local CHAT_HEAD = FORMAT .. "-CHAT^1"
+local ROSTER_HEAD = FORMAT .. "-ROSTER^1"
 Export.SESSION_HEAD, Export.ATT_HEAD, Export.CHAT_HEAD = SESSION_HEAD, ATT_HEAD, CHAT_HEAD
+Export.ROSTER_HEAD = ROSTER_HEAD
 local byte, sub, format, concat = string.byte, string.sub, string.format, table.concat
 
 Export.LIMITS = {
@@ -47,6 +49,9 @@ Export.LIMITS = {
     rowCount = 40000,       -- lines between line 1 and END
     span = 86400,           -- seconds per block: a longer record is cut
     exportsKept = 8,        -- recent bundles the receipt check knows
+    rosterMembers = 1000,   -- N lines of the roster block (a guild's cap)
+    rosterText = 64,        -- characters of a roster zone, note or officer note
+    rosterFresh = 300,      -- seconds: an older copy of the game's member list is refused (Review EOD-T1)
 }
 
 local INSTANCE_TYPES = { none = true, party = true, raid = true, pvp = true, arena = true, scenario = true }
@@ -351,6 +356,13 @@ Export.WHY = {
     exname = "your own name can't be read, and your guild's bot needs it",
     guild = "you are not in a guild",
     ready = "not closed and saved yet",
+    roster_noguild = "guild roster: you are not in a guild",
+    roster_empty = "guild roster: the game has not listed your guild yet: open the guild window, then build again",
+    roster_big = "guild roster too large for this bundle",
+    roster_read = "guild roster: the game did not list every member: build again in a moment",
+    roster_moved = "guild roster changed while it was read: build again in a moment",
+    roster_old = "guild roster: the game's member list is out of date: open the guild window, then build again",
+    roster_skipped = "guild members whose name, class or level your guild's bot or website cannot take (nobody is marked as left)",
 }
 
 local function Note(report, why, n)
@@ -532,6 +544,13 @@ local function BuildBlock(s, so, ex, report, dry)
     if #eLine > L.lineBytes then eFields[5] = "" eLine = JoinLine(eFields) end
     if #eLine > L.lineBytes then Note(report, "self") return nil, "self" end
     head[2] = eLine
+    -- An event party (Groups.SetEvent): V^event^<server time of the flag>,
+    -- inside the block's span, so the guild's bot can show which groups were
+    -- events. A group flagged after it ended carries its start.
+    if G.IsEvent(s) then
+        local at = math.max(start, math.min(floor(s.evt) + so, stop))
+        head[3] = JoinLine({ "V", "event", Fmt(at) })
+    end
 
     -- Bytes per block: benched players go first, then the least time.
     local function Size()
@@ -559,10 +578,121 @@ local function BuildBlock(s, so, ex, report, dry)
     -- so the same record always gives the same bytes (by bytes: Lua's < follows
     -- the client's locale).
     table.sort(rows, function(a, b) return ByteLess(a.key, b.key) end)
-    local lines = { head[1], head[2], selfLine }
+    local lines = {}
+    for _, l in ipairs(head) do lines[#lines + 1] = l end
+    lines[#lines + 1] = selfLine
     for _, r in ipairs(rows) do lines[#lines + 1] = r.line end
     for _, b in ipairs(bench) do lines[#lines + 1] = b.line end
     return lines, start, size
+end
+
+---------------------------------------------------------------------------
+-- The guild roster block (TALOD-ROSTER v1): the whole guild as the game lists
+-- it at the export, so the guild's bot or website keeps its member list in step.
+-- Only a complete read goes out: the member count did not move during the
+-- read and every index gave a name. A member whose name, class, level or rank
+-- the bundle cannot carry is left out and counted in Y's last field; the
+-- receiving side then marks nobody as gone from that roster.
+---------------------------------------------------------------------------
+local function OfflineSecs(y, mo, d, h)
+    if not (Num(y) or Num(mo) or Num(d) or Num(h)) then return nil end
+    local function V(v) return Num(v) and v > 0 and floor(v) or 0 end
+    return (((V(y) * 365 + V(mo) * 30 + V(d)) * 24) + V(h)) * 3600
+end
+
+-- The client's away / busy flag: a number (1 away, 2 busy) on the newer
+-- engine, "<AFK>" / "<DND>" text on older ones.
+local function Status(v)
+    if v == 1 or (type(v) == "string" and v:find("AFK", 1, true)) then return "AFK" end
+    if v == 2 or (type(v) == "string" and v:find("DND", 1, true)) then return "DND" end
+    return ""
+end
+
+local function NLine(m, cap)
+    return JoinLine({ "N", m.name, m.realm, m.cls, Fmt(m.lvl), Fmt(m.rank), m.online and "1" or "0",
+        m.last and Fmt(m.last) or "", m.status, Sanitize(m.zone, cap), Sanitize(m.note, cap), Sanitize(m.onote, cap) })
+end
+
+-- Returns the block's lines (TALOD-ROSTER^1 first) and { members, skipped,
+-- notes, read }, or nil and why ("noguild", "empty", "big", "read", "moved").
+-- GetGuildRosterInfo and GetGuildRosterLastOnline get only the indexes the
+-- client itself counts (1 to GetNumGuildMembers).
+function Export.RosterBlock(readUnix)
+    local L = Export.LIMITS
+    if not (IsInGuild and S.Call(IsInGuild) == true) then return nil, "noguild" end
+    if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return nil, "read" end
+    -- The client's member list is as old as its last GUILD_ROSTER_UPDATE (it can be hours old: read at login or when
+    -- the window opened). The Y line carries that time, so "last online" and leavers are judged from it; a copy older
+    -- than rosterFresh is refused and a fresh one asked for.
+    local age = ns.Guild and ns.Guild.RosterAge and ns.Guild.RosterAge()
+    if not Num(age) or age > L.rosterFresh then
+        if ns.Guild and ns.Guild.RequestRoster then ns.Guild.RequestRoster() end
+        return nil, "old"
+    end
+    readUnix = readUnix - floor(age)
+    local total = S.Value(S.Call(GetNumGuildMembers))
+    if not Num(total) or total < 1 then return nil, "empty" end
+    if total > L.rosterMembers then return nil, "big" end
+    local notes = ns.Guild and ns.Guild.Can and ns.Guild.Can("officerNotes") == true
+    local lastOnline = type(GetGuildRosterLastOnline) == "function" and GetGuildRosterLastOnline or nil
+    local V = S.Value
+    local list, seen, skipped = {}, {}, 0
+    for i = 1, total do
+        if i % 50 == 0 then Step() end
+        local ok, name, _, rank, lvl, _, zone, note, onote, online, status, cls = pcall(GetGuildRosterInfo, i)
+        if not ok then return nil, "read" end
+        name = V(name)
+        if type(name) ~= "string" or name == "" then return nil, "read" end
+        rank, lvl, cls, online = V(rank), V(lvl), V(cls), V(online)
+        local full = ns.Guild and ns.Guild.FromFull and ns.Guild.FromFull(name) or name
+        local n, r = SplitKey(full)
+        local key = n and r and MemberKey(n, r)
+        if not (n and NameOk(n) and RealmOk(r) and ClassOk(cls) and LevelOk(lvl) and Num(rank) and rank >= 0
+            and rank <= 9 and rank == floor(rank)) or seen[key] then
+            skipped = skipped + 1
+        else
+            seen[key] = true
+            local on = online == true or online == 1
+            local last
+            if not on and lastOnline then
+                local secs = OfflineSecs(S.CallMulti(4, lastOnline, i))
+                if secs then
+                    last = readUnix - secs
+                    if last < ns.Utils.EXPORT_FLOOR then last = nil end
+                end
+            end
+            list[#list + 1] = { key = key, name = n, realm = r, cls = cls, lvl = lvl, rank = rank, online = on,
+                last = last, status = on and Status(V(status)) or "", zone = V(zone), note = V(note),
+                onote = notes and V(onote) or "" }
+        end
+    end
+    if V(S.Call(GetNumGuildMembers)) ~= total then return nil, "moved" end
+    if #list == 0 then return nil, "empty" end
+    -- Rank, then name: the same roster gives the same bytes.
+    table.sort(list, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        return ByteLess(a.key, b.key)
+    end)
+
+    local lines = { ROSTER_HEAD, JoinLine({ "Y", Fmt(readUnix), Fmt(#list), notes and "1" or "0", Fmt(skipped) }) }
+    local G = ns.Guild
+    local numRanks = G and G.NumRanks and G.NumRanks() or 0
+    for k = 0, math.min((Num(numRanks) and numRanks or 0) - 1, 9) do
+        local rn = G.RankName(k)
+        lines[#lines + 1] = JoinLine({ "K", Fmt(k), Sanitize(rn, 32) })
+    end
+    for _, m in ipairs(list) do
+        Step()
+        -- Long text in several scripts can pass the line cap: shorter text, never a refused bundle.
+        local line
+        for _, cap in ipairs({ L.rosterText, 32, 16, 0 }) do
+            line = NLine(m, cap)
+            if #line <= L.lineBytes then break end
+        end
+        if #line > L.lineBytes then return nil, "read" end
+        lines[#lines + 1] = line
+    end
+    return lines, { members = #list, skipped = skipped, notes = notes, read = readUnix }
 end
 
 ---------------------------------------------------------------------------
@@ -760,6 +890,29 @@ function Export.Compose(opts)
         end
     end
 
+    -- The guild roster (opts.roster: the End of day export), whole or not at all.
+    local roster, rosterInfo
+    if opts.roster then
+        progress.stage = "roster"
+        Moved()
+        local lines, info = Export.RosterBlock(ServerNow())
+        if not lines then
+            Note(report, "roster_" .. tostring(info))
+        else
+            local size = 0
+            for _, l in ipairs(lines) do size = size + #l + 1 end
+            if used + size + endReserve > L.bundleBytes or 1 + attRows + #lines > L.rowCount then
+                Note(report, "roster_big")
+            else
+                used = used + size
+                attRows = attRows + #lines
+                roster, rosterInfo = lines, info
+                report.roster = info
+                if info.skipped > 0 then Note(report, "roster_skipped", info.skipped) end
+            end
+        end
+    end
+
     -- The guild chat block, in the room the groups left.
     progress.stage = "chat"
     Moved()
@@ -825,7 +978,7 @@ function Export.Compose(opts)
         end
     end
 
-    if #blocks == 0 and not chat then
+    if #blocks == 0 and not chat and not roster then
         report.refused = "nothing"
         return nil, report
     end
@@ -843,6 +996,7 @@ function Export.Compose(opts)
     for _, lines in ipairs(blocks) do
         for _, line in ipairs(lines) do Add(line) end
     end
+    if roster then for _, line in ipairs(roster) do Add(line) end end
     if chat then for _, line in ipairs(chat) do Add(line) end end
     -- The row count leaves line 1 out.
     rows = #out - 1
@@ -852,7 +1006,7 @@ function Export.Compose(opts)
 
     report.blocks, report.groups = #blocks, #taken
     local result = { text = text, crc = hex, rows = rows, bytes = #text, to = chatTo, from = chatFrom,
-        blocks = #blocks, chat = chat ~= nil, report = report, records = taken }
+        blocks = #blocks, chat = chat ~= nil, roster = rosterInfo, report = report, records = taken }
 
     -- Remembered for the receipt: which records this bundle carried.
     local d = G.Store()
@@ -860,7 +1014,7 @@ function Export.Compose(opts)
     local starts, ids = {}, {}
     for i, s in ipairs(taken) do starts[i], ids[i] = s.start, s.id end
     local entry = { crc = hex, to = chatTo or 0, rows = rows, at = time(), c = ns.Store.Me(), ids = ids,
-        starts = starts, chat = chat and true or nil, from = chatFrom }
+        starts = starts, chat = chat and true or nil, from = chatFrom, roster = rosterInfo and rosterInfo.members or nil }
     -- The same bundle made again (same CRC): one entry, refreshed where it
     -- stands (copies left by an older build are dropped).
     local at
@@ -922,7 +1076,8 @@ end
 
 function Export.ShowCode(hex) return sub(hex, 1, 4) .. "-" .. sub(hex, 5, 8) end
 
-Export.PARTS = { "A", "C", "AC" }
+-- What the site committed: A (attendance), C (chat), R (roster), in that order.
+Export.PARTS = { "A", "C", "AC", "R", "AR", "CR", "ACR" }
 function Export.ReceiptCandidates(e)
     local out = {}
     for _, parts in ipairs(Export.PARTS) do out[parts] = Export.ReceiptCode(e.crc, e.to, e.rows, parts) end
@@ -962,6 +1117,12 @@ function Export.CheckReceipt(code)
                     -- Kept for the group header ("Exported, receipt 1a2b-3c4d").
                     e.rc = c
                     if parts:find("A", 1, true) then res.marked = MarkExport(e) end
+                    -- The roster: nothing to remove, only when the site last took one.
+                    if parts:find("R", 1, true) and e.roster then
+                        local d = ns.Groups.Store()
+                        d.rosterSent = { at = time(), n = e.roster, rc = c }
+                        res.roster = e.roster
+                    end
                     if parts:find("C", 1, true) then
                         local GC = ns.GuildChat
                         if e.chat and GC and type(GC.Receipt) == "function" then
@@ -1073,6 +1234,15 @@ function Export.Validate(text)
         lastStart = st
         blockBytes = blockBytes + #lines[i + 1] + 1
         i = i + 2
+        -- An event party: one optional V line right after E.
+        if lines[i] and sub(lines[i], 1, 2) == "V^" then
+            local v = Fields(lines[i])
+            if #v ~= 3 or v[2] ~= "event" then return false, i, "V line" end
+            local at = N(v[3])
+            if not at or at < st or at > en then return false, i, "V time" end
+            blockBytes = blockBytes + #lines[i] + 1
+            i = i + 1
+        end
         local r, b, who, self = 0, 0, {}, false
         while lines[i] and sub(lines[i], 1, 2) == "R^" do
             if i % 128 == 0 then Step() end
@@ -1113,6 +1283,55 @@ function Export.Validate(text)
         if blockBytes > L.blockBytes then return false, i, "block over " .. L.blockBytes .. " bytes" end
         blocks = blocks + 1
         if blocks > L.blocks then return false, i, "more than " .. L.blocks .. " blocks" end
+    end
+
+    local rosterSeen = false
+    if lines[i] == ROSTER_HEAD then
+        rosterSeen = true
+        local y = lines[i + 1] and Fields(lines[i + 1])
+        if not y or y[1] ~= "Y" or #y ~= 5 then return false, i + 1, "Y line" end
+        local read, count, skipped = N(y[2]), N(y[3]), N(y[5])
+        if not read or read < ns.Utils.EXPORT_FLOOR then return false, i + 1, "Y readUnix" end
+        if not count or count < 1 or count > L.rosterMembers then return false, i + 1, "Y members" end
+        if y[4] ~= "0" and y[4] ~= "1" then return false, i + 1, "Y officerNotes" end
+        if not skipped or skipped > L.rosterMembers then return false, i + 1, "Y skipped" end
+        local yAt = i + 1
+        i = i + 2
+        local lastRank = -1
+        while lines[i] and sub(lines[i], 1, 2) == "K^" do
+            local f = Fields(lines[i])
+            if #f ~= 3 or not N(f[2]) or N(f[2]) > 9 or N(f[2]) <= lastRank or not TextOk(f[3], 0, 32) then
+                return false, i, "roster K line"
+            end
+            lastRank = N(f[2])
+            i = i + 1
+        end
+        local n, who, self = 0, {}, false
+        while lines[i] and sub(lines[i], 1, 2) == "N^" do
+            if i % 128 == 0 then Step() end
+            local f = Fields(lines[i])
+            if #f ~= 12 then return false, i, "N field count" end
+            if not NameOk(f[2]) or not RealmOk(f[3]) then return false, i, "N name / realm" end
+            if not ClassOk(f[4]) or not LevelOk(N(f[5])) then return false, i, "N class / level" end
+            if not N(f[6]) or N(f[6]) > 9 then return false, i, "N rank" end
+            if f[7] ~= "0" and f[7] ~= "1" then return false, i, "N online" end
+            if f[8] ~= "" and (f[7] == "1" or not N(f[8]) or N(f[8]) < ns.Utils.EXPORT_FLOOR or N(f[8]) > read) then
+                return false, i, "N last online"
+            end
+            if not (f[9] == "" or ((f[9] == "AFK" or f[9] == "DND") and f[7] == "1")) then return false, i, "N status" end
+            if not TextOk(f[10], 0, 64) or not TextOk(f[11], 0, 64) or not TextOk(f[12], 0, 64) then
+                return false, i, "N text"
+            end
+            if y[4] == "0" and f[12] ~= "" then return false, i, "N officer note not readable" end
+            local k = MemberKey(f[2], f[3])
+            if who[k] then return false, i, "N twice" end
+            who[k] = true
+            if f[2] == g[4] and f[3] == g[5] then self = true end
+            n = n + 1
+            i = i + 1
+        end
+        if n ~= count then return false, yAt, "Y members differs from the N lines" end
+        if not self then return false, yAt, "no exporter N line" end
     end
 
     if lines[i] == CHAT_HEAD then
@@ -1178,7 +1397,7 @@ function Export.Validate(text)
         if rows < 1 or rows > L.chatRows then return false, i, "chat row count" end
     end
 
-    if blocks == 0 and not chatSeen then return false, i, "no block" end
+    if blocks == 0 and not chatSeen and not rosterSeen then return false, i, "no block" end
     local en = lines[i] and Fields(lines[i])
     if not en or en[1] ~= "END" or #en ~= 3 then return false, i, "unknown line" end
     if lines[i + 1] ~= nil then return false, i + 1, "text after END" end

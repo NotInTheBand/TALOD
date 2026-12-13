@@ -1,7 +1,25 @@
 {
-  "version": "0.38.10",
-  "date": "2026-12-11",
+  "version": "0.40.1",
+  "date": "2026-12-12",
   "history": [
+    {
+      "version": "0.40.1",
+      "date": "2026-12-12",
+      "from": "0.40.0",
+      "note": "event party flag in the export (V line, TC10 D-1503)"
+    },
+    {
+      "version": "0.40.0",
+      "date": "2026-12-12",
+      "from": "0.39.0",
+      "note": "End of day export: the guild roster block, receipt part R"
+    },
+    {
+      "version": "0.39.0",
+      "date": "2026-12-12",
+      "from": "0.38.10",
+      "note": "Event parties: flag a group, copy its names for event PAP"
+    },
     {
       "version": "0.38.10",
       "date": "2026-12-11",

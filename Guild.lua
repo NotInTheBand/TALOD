@@ -88,6 +88,8 @@ local function GI() return C_GuildInfo end
 
 local PERMS = {
     invite = "CanGuildInvite", promote = "CanGuildPromote", demote = "CanGuildDemote", remove = "CanGuildRemove",
+    -- The end-of-day export sends officer notes only when the game lets this character read them.
+    officerNotes = "CanViewOfficerNote",
 }
 
 -- True only when the game says yes; unknown is no.
@@ -4124,6 +4126,12 @@ end
 ---------------------------------------------------------------------------
 -- Asks for the roster and the guild event log (login, window open, the
 -- Refresh button; never on a timer).
+-- Seconds since the client last sent GUILD_ROSTER_UPDATE (its member list is that old); nil before the first.
+function Guild.RosterAge()
+    if not Calls.rosterEventAt then return nil end
+    return math.max(0, GetTime() - Calls.rosterEventAt)
+end
+
 function Guild.RequestRoster()
     if not Guild.Mine() then return end
     local fn = Fn(GI(), "GuildRoster", "GuildRoster")
@@ -5747,6 +5755,7 @@ local function OnEvent(event, ...)
     end
     if event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
         rosterDirty, Calls.rosterGen = true, Calls.rosterGen + 1
+        if event == "GUILD_ROSTER_UPDATE" then Calls.rosterEventAt = GetTime() end
     elseif event == "PLAYER_ENTERING_WORLD" then
         local isLogin, isReload = ...
         if isLogin or isReload then Guild.RequestRoster() end

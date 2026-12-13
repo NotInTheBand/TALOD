@@ -2567,7 +2567,7 @@ local PAGES = {
             { key = "promote", label = "Promotions", build = BuildPromotions },
             { key = "log", label = "Log", build = BuildLog },
             { key = "sharing", label = "Sharing", build = BuildSharing },
-            { key = "export", label = "Export", build = BuildExport },
+            { key = "export", label = "End of day", build = BuildExport },
         },
     },
 }

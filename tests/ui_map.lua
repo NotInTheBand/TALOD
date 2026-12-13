@@ -23,7 +23,7 @@ M.nav = {
   } },
   { group = "Guild", pages = {
     { key = "recruit", label = "Recruit", icon = "horn", tabs = { "Find", "Invited", "Results" }, views = {  } },
-    { key = "members", label = "Members", icon = "banner", tabs = { "Roster", "Promotions", "Log", "Sharing", "Export" }, views = { ["Roster"] = { "Basics", "Activity", "Shared" } } },
+    { key = "members", label = "Members", icon = "banner", tabs = { "Roster", "Promotions", "Log", "Sharing", "End of day" }, views = { ["Roster"] = { "Basics", "Activity", "Shared" } } },
     { key = "audit", label = "Audit", icon = "scale", tabs = {  }, views = {  } },
   } },
   { group = "TALOD", pages = {
@@ -109,7 +109,7 @@ M.locations = {
   ["loot/world"] = { label = "Character > Loot > Open world", kind = "tab" },
   ["loot/wishlist"] = { label = "Character > Loot > Wishlist", kind = "tab" },
   ["members"] = { label = "Guild > Members", kind = "page" },
-  ["members/export"] = { label = "Guild > Members > Export", kind = "tab" },
+  ["members/export"] = { label = "Guild > Members > End of day", kind = "tab" },
   ["members/log"] = { label = "Guild > Members > Log", kind = "tab" },
   ["members/promotions"] = { label = "Guild > Members > Promotions", kind = "tab" },
   ["members/roster"] = { label = "Guild > Members > Roster", kind = "tab" },

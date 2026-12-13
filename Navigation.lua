@@ -164,7 +164,7 @@ local PAGES = {
             Tab("promotions", "Promotions", "members your rules say are due"),
             Tab("log", "Log", "joins, leaves, kicks and rank changes"),
             Tab("sharing", "Sharing", "what you share with officers"),
-            Tab("export", "Export", "officers: groups and guild chat for your guild's bot"),
+            Tab("export", "End of day", "officers: groups, the guild roster and guild chat for your guild's bot or website"),
         } },
     { key = "audit", label = "Audit", group = "Guild", glyph = "scale", module = "AuditUI", section = "audit",
         desc = "Gold and activity from the game's statistics, for you and members who share: flags gold that looks bought.",
