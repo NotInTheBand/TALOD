@@ -244,6 +244,26 @@ function Track.SetCount(n, charKey)
     Changed()
 end
 
+-- Max: the most crafts of the recipe your bags cover now, from its own
+-- materials only (not the mailbox, not what you could make or buy first).
+-- The count is a total, so a tracked recipe's crafts already done are added.
+-- Returns the count to set (1..999), or nil when the bags cover none.
+function Track.MaxCount(r, charKey)
+    if not (r and r.reagents and #r.reagents > 0) then return nil end
+    local canMake = ns.Market.CraftPlan(r).canMake or 0
+    if canMake <= 0 then return nil end
+    local t = Track.Current(charKey)
+    local done = (t and DATA().recipes[t.id] == r) and Track.Done(t, charKey or ns.Gear.CharKey()) or 0
+    return math.min(999, done + canMake)
+end
+
+-- Recipes the game makes one per click whatever the count: Enchanting in the
+-- Classic Era Craft window (an enchant asks for its target).
+function Track.OnePerClick(r)
+    local T = C_TradeSkillUI
+    return r ~= nil and r.prof == "Enchanting" and not (type(T) == "table" and type(T.CraftRecipe) == "function")
+end
+
 function Track.Stop(charKey)
     charKey = charKey or ns.Gear.CharKey()
     local t = charKey and Store()[charKey]

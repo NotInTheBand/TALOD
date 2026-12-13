@@ -160,6 +160,20 @@ local function Build()
         UI.SetCount(n + (IsShiftKeyDown and IsShiftKeyDown() and 5 or 1))
     end, "One more (Shift: five).", { title = "Crafts" })
     frame.plus:SetPoint("LEFT", frame.count, "RIGHT", 4, 0)
+    -- Max only sets the count; Craft next still sends one command per click.
+    frame.max = Style.Button(frame, "Max", 44, function(self)
+        if not self:IsEnabled() then return end
+        local plan = CurrentPlan()
+        local n = plan and Track.MaxCount(plan.r)
+        if n then UI.SetCount(n) end
+    end, function()
+        local plan = CurrentPlan()
+        local lines = { "As many crafts as the materials in your bags make now (not counting the mailbox, or what you would make or buy first)." }
+        if plan and plan.done > 0 then lines[#lines + 1] = "Crafts already done count in the total." end
+        if plan and Track.OnePerClick(plan.r) then lines[#lines + 1] = "The game makes this one per click." end
+        return lines
+    end, { title = "Max" })
+    frame.max:SetPoint("LEFT", frame.plus, "RIGHT", 6, 0)
     frame.track = Style.Button(frame, "", 120, function()
         if preview then
             Track.Start(preview.r, preview.n)
@@ -225,6 +239,7 @@ function UI.Refresh()
     frame.count:SetText(plan.count .. (plan.count == 1 and " craft" or " crafts")
         .. (plan.done > 0 and (HEX.muted .. "  (" .. math.min(plan.done, plan.count) .. " done)|r") or ""))
     frame.track:SetLabel(preview and (HEX.good .. "Track it|r") or "Stop tracking")
+    frame.max:SetEnabled(Track.MaxCount(r) ~= nil, "no materials for it in your bags.")
     local parts = { "Still to buy: " .. HEX.white .. Money(math.floor(plan.buyCost + 0.5)) .. "|r"
         .. (plan.unpriced > 0 and (HEX.bad .. " + " .. plan.unpriced .. " without a price|r") or "") }
     if plan.value then

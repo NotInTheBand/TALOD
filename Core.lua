@@ -23,6 +23,8 @@ C.RECOMMENDED_NAMEPLATE_DISTANCE = 41
 C.SKULL_MIN_DELTA = 10           -- Classic shows "??" (UnitLevel -1) at 10+ levels above you
 C.MAX_RANGE_UNITS = 20           -- range-probe at most this many nameplates per tick
 C.UNKNOWN_RANGE = 10             -- an unknown distance ranks as this near (unknown is never safe)
+C.CROWD_WINDOW = 5               -- crowd summary: plain alerts this many seconds apart count as one burst
+C.CROWD_AT = 3                   -- ... and the summary starts at this many
 C.CLASSES = { "WARRIOR", "ROGUE", "MAGE", "PRIEST", "WARLOCK", "HUNTER", "DRUID", "SHAMAN", "PALADIN" }
 
 ns.COLORS = {
@@ -126,6 +128,7 @@ ns.defaults = {
     alertLoudAbove = 3,              -- "louder" alert for this many levels above you (and ??)
     alertLoudClasses = {},           -- [classFile] = true: always the loud alert
     alertLoudKoS = true,
+    alertCrowd = true,               -- 3+ plain alerts within 5 s: one "N enemies nearby" line
 
     -- Nearby panel
     panelShown = true,

@@ -343,9 +343,12 @@ end
 -- only reagents).
 function Utils.BagIDs(which)
     local out = {}
-    for bag = 0, Num(NUM_BAG_SLOTS) or 4 do out[#out + 1] = bag end
+    local last = Num(NUM_BAG_SLOTS) or 4
+    for bag = 0, last do out[#out + 1] = bag end
+    -- Only a reagent bag past the carried ones: an index inside 0..last would
+    -- count that bag twice.
     local reagent = Utils.ReagentBag()
-    if reagent and which ~= "general" then out[#out + 1] = reagent end
+    if reagent and reagent > last and which ~= "general" then out[#out + 1] = reagent end
     return out
 end
 

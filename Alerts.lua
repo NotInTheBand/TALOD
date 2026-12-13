@@ -158,11 +158,140 @@ function Alerts.Fire(e, source)
     end
 end
 
+---------------------------------------------------------------------------
+-- Crowd summary (alertCrowd): from the 3rd plain alert within 5 s, one line
+-- "5 enemies nearby + 2 ? · 1 KoS · 2 higher level · nearest 20–30 yd"
+-- replaces a line each. Leading edge: the first two fire as always, nothing
+-- is held back. Loud and kill-on-sight players always alert one by one, with
+-- their sound, and are counted in the line. The numbers are read from the
+-- Spotter's list when the line is drawn, so they match the panel. One chat
+-- line per burst; the burst ends after a full window with no new sighting.
+---------------------------------------------------------------------------
+local plainTimes = {}     -- GetTime() of recent plain alerts (the window's)
+local burst              -- { last, shownAt, dirty, most = { enemies, hidden, kos, higher } }
+
+-- The line's numbers, from the list (in view only): enemies that would pass
+-- the level filter; hidden ones as "?" (never folded in, never 0); an
+-- unknown level counts as higher; an unknown range is "? yd".
+function Alerts.CrowdCounts()
+    local db = ns.DB()
+    local mine = S.Call(UnitLevel, "player")
+    local c = { enemies = 0, hidden = 0, kos = 0, higher = 0 }
+    for _, e in pairs(ns.Spotter.nearby) do
+        if e.unit and not e.dead then
+            if e.hostile == nil then
+                c.hidden = c.hidden + 1
+            elseif e.hostile == true then
+                local kos = ns.ListOf(e.key) == "kos"
+                local gapOK = kos or e.skull or not (e.level and mine) or e.level - mine >= (db.alertMinLevelGap or -60)
+                if gapOK then
+                    c.enemies = c.enemies + 1
+                    if kos then c.kos = c.kos + 1 end
+                    if e.skull or not e.level or not mine or e.level > mine then c.higher = c.higher + 1 end
+                    local near = e.hi or e.lo
+                    if near and (not c.nearest or near < (c.nearest.hi or c.nearest.lo)) then c.nearest = e end
+                end
+            end
+        end
+    end
+    return c
+end
+
+function Alerts.CrowdText(c)
+    local unknown = ns.ColorCode("unknown")
+    local parts = { c.enemies .. (c.enemies == 1 and " enemy" or " enemies") .. " nearby"
+        .. (c.hidden > 0 and (" " .. unknown .. "+ " .. c.hidden .. " ?|r") or "") }
+    if c.kos > 0 then parts[#parts + 1] = c.kos .. " KoS" end
+    if c.higher > 0 then parts[#parts + 1] = c.higher .. " higher level" end
+    parts[#parts + 1] = "nearest " .. (c.nearest and ns.FormatRange(c.nearest.lo, c.nearest.hi) or ns.FormatRange())
+    return table.concat(parts, " · ")
+end
+
+local function ShowCrowd(now, counted)
+    local db = ns.DB()
+    local c = counted or Alerts.CrowdCounts()
+    -- Within one burst a number never goes down.
+    local most = burst.most
+    for _, k in ipairs({ "enemies", "hidden", "kos", "higher" }) do
+        most[k] = math.max(most[k] or 0, c[k])
+        c[k] = most[k]
+    end
+    local text = Alerts.CrowdText(c)
+    if db.alertCenterText then Alerts.Show(text, ns.GetColor("danger"), false) end
+    if db.alertChat and not burst.chat then
+        burst.chat = true
+        ns.Print("enemies: " .. text)
+    end
+    burst.shownAt, burst.dirty = now, false
+end
+
+-- While a burst is open a short timer follows it (no per-frame tick: the
+-- line costs nothing when no crowd is around).
+local timerOn = false
+local function CrowdStep()
+    timerOn = false
+    Alerts.CrowdTick()
+    if burst and C_Timer and C_Timer.After then
+        timerOn = true
+        C_Timer.After(0.25, CrowdStep)
+    end
+end
+local function WatchCrowd()
+    if timerOn or not (C_Timer and C_Timer.After) then return end
+    timerOn = true
+    C_Timer.After(0.25, CrowdStep)
+end
+
+local function CrowdSighting(e, now)
+    if e.keyed then lastAlertAt[e.key] = now end
+    if burst and now - burst.last <= ns.C.CROWD_WINDOW then
+        burst.last, burst.dirty = now, true
+        return true
+    end
+    local keep = {}
+    for _, t in ipairs(plainTimes) do if now - t <= ns.C.CROWD_WINDOW then keep[#keep + 1] = t end end
+    keep[#keep + 1] = now
+    plainTimes = keep
+    if #plainTimes < ns.C.CROWD_AT then return false end
+    -- Only a crowd that is still there: three quick sightings of which one
+    -- is left in view fire one by one.
+    local c = Alerts.CrowdCounts()
+    if c.enemies + c.hidden < ns.C.CROWD_AT then return false end
+    burst = { last = now, most = {} }
+    ShowCrowd(now, c)
+    WatchCrowd()
+    return true
+end
+
+-- Called by the crowd timer: the line follows the list at most once a second, and
+-- the burst ends after a full window with no new sighting.
+function Alerts.CrowdTick()
+    if not burst then return end
+    local now = GetTime()
+    if now - burst.last > ns.C.CROWD_WINDOW then
+        burst, plainTimes = nil, {}
+        return
+    end
+    if burst.dirty and now - (burst.shownAt or 0) >= 1 then ShowCrowd(now) end
+end
+
+function Alerts.InCrowd() return burst ~= nil end
+
 -- A new sighting, or one whose hostility the game showed only after it was
 -- listed (revealed: hidden at first, e.g. in combat).
 function Alerts.OnSpotted(e, source, isNew, revealed)
     if not isNew and not revealed then return end
-    if Alerts.ShouldAlert(e, source) then Alerts.Fire(e, source) end
+    if not Alerts.ShouldAlert(e, source) then return end
+    local db = ns.DB()
+    local loud = ns.IsLoud(e) or ns.ListOf(e.key) == "kos"
+    if db.alertCrowd and not loud then
+        if CrowdSighting(e, GetTime()) then return end
+    elseif burst then
+        -- A loud one fires on its own (its line is above the summary) and
+        -- keeps the burst open: it is counted in the line.
+        burst.last, burst.dirty = GetTime(), true
+    end
+    Alerts.Fire(e, source)
 end
 
 function Alerts.OnVanished(e)
@@ -181,7 +310,7 @@ function Alerts.Test()
         guild = "Test Guild", hostile = true, lo = 8, hi = 10 }, "test")
 end
 
-function Alerts.Reset() wipe(lastAlertAt) end
+function Alerts.Reset() wipe(lastAlertAt) burst, plainTimes = nil, {} end
 
 -- One player's key changed (name shown or hidden): the repeat limit follows,
 -- unless the name is on a list (then the alert by name is wanted).

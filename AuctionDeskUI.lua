@@ -407,7 +407,22 @@ local function AuctionTooltip(it)
     end
 end
 
+-- What an ended post brought (the one expression for a row and a group):
+-- sold = the letter's money less the deposit; expired / cancelled = the
+-- deposit lost (negative). nil when not known (never "-0").
+local function Result(it)
+    local a = it.a
+    if not a then return nil end
+    if it.status == "sold" then return a.received and (a.received - (a.deposit or 0)) or nil end
+    if it.status == "expired" or it.status == "cancelled" then return a.deposit and -a.deposit or nil end
+    return nil
+end
+UI.MineResult = Result
+
+local GroupRow
+
 local function MineRow(it)
+    if it.group then return GroupRow(it) end
     local id = it.id
     local icon = id and select(2, Market.ItemInfo(id)) or nil
     local e, a = it.e, it.a
@@ -427,38 +442,122 @@ local function MineRow(it)
             tooltip = ListingTooltip(entry),
         }
     end
+    local v = Result(it)
     local result
-    if it.status == "sold" then
-        result = a.received and (HEX.good .. Money(a.received - (a.deposit or 0)) .. "|r") or ns.UNKNOWN
-    elseif it.status == "expired" or it.status == "cancelled" then
-        -- The deposit lost; unknown when the post was not seen (never "-0").
-        result = a.deposit and (HEX.bad .. "-" .. Money(a.deposit) .. "|r") or ns.UNKNOWN
-    else
-        result = ns.UNKNOWN
-    end
+    if v == nil then result = ns.UNKNOWN
+    elseif it.status == "sold" then result = HEX.good .. Money(v) .. "|r"
+    else result = HEX.bad .. "-" .. Money(-v) .. "|r" end
     local o = OUTCOME[it.status]
     return {
         icon = icon, text = name,
         cols = { by, posted, result, o and { tag = o[1], tone = o[2] } or { tag = "ended", tone = "unknown" }, "",
             (a.buyout and a.buyout > 0) and Money(math.floor(a.buyout / count + 0.5)) or ns.UNKNOWN, tostring(count) },
-        sort = { [3] = a.received and (a.received - (a.deposit or 0)) or (a.deposit and -a.deposit) or nil, [7] = count },
+        sort = { [3] = v, [7] = count },
         tooltip = AuctionTooltip(it),
     }
 end
 
 UI.MineRow = MineRow
 
+-- Seconds left of a live listing (nil: not known).
+local function SecondsLeft(it)
+    local e = it.e
+    if e and type(e.left) == "number" then return e.left end
+    local ends = (e and e.endsAt) or it.endsAt
+    return ends and math.max(0, ends - time()) or nil
+end
+
+-- Group identical: one row for the same item, stack, unit price, status and
+-- character, "xN". Sums use Result (the rows' own expression); a group that
+-- mixes known and unknown says "at least" (sold) or "at most" (a loss) with the unknown counted, never a
+-- clean total. Standing: the worst member's, or ? when one is not known.
+GroupRow = function(g)
+    local first = g.members[1]
+    local row = MineRow(first)
+    local n = #g.members
+    row.text = row.text .. HEX.muted .. "  x" .. n .. "|r"
+    local newest
+    for _, it in ipairs(g.members) do if it.t and (not newest or it.t > newest) then newest = it.t end end
+    row.cols[2] = newest and (HEX.muted .. Prices.Age(newest) .. "|r") or ns.UNKNOWN
+    if g.status == "listed" then
+        local soonest, soonIt, worst, unknown
+        for _, it in ipairs(g.members) do
+            local left = SecondsLeft(it)
+            if left and (not soonest or left < soonest) then soonest, soonIt = left, it end
+            local tag = StandingTag(it.e or { standing = it.unit and it.id and Desk.Standing(it.id, it.unit) or { state = "unknown" } })
+            if type(tag) == "table" and tag.sort then
+                if not worst or tag.sort < worst.sort then worst = tag end
+            else
+                unknown = true
+            end
+        end
+        row.cols[3] = soonIt and ("from " .. LeftText(soonIt.e or { endsAt = soonIt.endsAt })) or ns.UNKNOWN
+        row.cols[4] = (worst and (worst.sort == 1 or not unknown)) and worst or ns.UNKNOWN
+        row.sort = row.sort or {}
+        row.sort[3] = soonest
+    else
+        local sum, known, missing = 0, 0, 0
+        for _, it in ipairs(g.members) do
+            local v = Result(it)
+            if v then sum, known = sum + v, known + 1 else missing = missing + 1 end
+        end
+        local tone = g.status == "sold" and HEX.good or HEX.bad
+        local money = known > 0 and (tone .. (sum < 0 and "-" or "") .. Money(math.abs(sum)) .. "|r") or nil
+        if not money then
+            row.cols[3] = ns.UNKNOWN
+        elseif missing > 0 then
+            -- Narrow column: ">=" for at least (as Deals); the hover counts the unknown ones.
+            -- An unknown sale only adds; an unknown deposit only takes away, so a
+            -- loss with some unknown is at most its known part ("<= -90c").
+            local gain = g.status == "sold"
+            row.cols[3] = HEX.muted .. (gain and ">= " or "<= ") .. "|r" .. money
+            g.note = string.format("Got: %s %s; %d of them with no amount known.", gain and "at least" or "at most", money, missing)
+        else
+            row.cols[3] = money
+            g.note = "Got: " .. money .. " in all."
+        end
+        row.sort = row.sort or {}
+        row.sort[3] = known > 0 and sum or nil
+    end
+    local status = OUTCOME[g.status] and OUTCOME[g.status][1] or (g.status == "listed" and "listed" or "ended?")
+    row.tooltip = function(owner)
+        ns.Tooltip.Text(owner, { (row.text or ""),
+            string.format("%d auctions of %d each, %s, %s.", n, g.count or 1, status, tostring(g.char)),
+            g.note, HEX.muted .. "Turn off Group identical to see each one.|r" })
+    end
+    return row
+end
+
 -- Every row of the list (all filters), counted by status: the live listings
 -- of this character (with the posting time from the log when it matches),
 -- then every other post of every character, newest first.
-local function MineBuild(add, filter)
+-- range: the list's time range key, read only when grouping (the range is
+-- applied before the groups are made, so a group counts only its auctions
+-- inside it).
+local function MineBuild(add, filter, group, range)
     local Economy = ns.Economy
     local me = ns.Gear and ns.Gear.CharKey()
     local counts = { all = 0, listed = 0, sold = 0, expired = 0, cancelled = 0, unknown = 0 }
+    local since = group and Style.RangeStart(range) or nil
+    local groups, order = {}, {}
     local function Put(it, fields)
         counts.all = counts.all + 1
         counts[it.status] = (counts[it.status] or 0) + 1
-        if filter == "all" or filter == it.status then add(it, fields) end
+        if not (filter == "all" or filter == it.status) then return end
+        if not group then add(it, fields) return end
+        if since and fields.time and fields.time < since then return end
+        local count = (it.e and it.e.count) or (it.a and it.a.count) or 1
+        local unit = (it.e and it.e.unit) or it.unit
+        if not unit and it.a and it.a.buyout and it.a.buyout > 0 then unit = math.floor(it.a.buyout / count + 0.5) end
+        local name = it.id or (it.e and it.e.name) or LinkName(it.a and it.a.name)
+        local k = table.concat({ tostring(name), count, tostring(unit), it.status, tostring(it.char) }, "^")
+        local g = groups[k]
+        if not g then
+            g = { group = true, members = {}, status = it.status, char = it.char, count = count, unit = unit, id = it.id }
+            groups[k] = g
+            order[#order + 1] = g
+        end
+        g.members[#g.members + 1] = it
     end
     local listings = Desk.Listings()
     local posted = {}
@@ -521,7 +620,12 @@ local function MineBuild(add, filter)
             Put(it, { id = it.id, time = when })
         end
     end
-    return { counts = counts, totals = Economy and Economy.AuctionTotals(every) or {}, sums = sums, listings = listings }
+    -- The groups in the order their first auction came (listed, then newest).
+    for i, g in ipairs(order) do
+        if i % 256 == 0 then ns.Data.Step() end
+        add(g, { id = g.id, timed = false })
+    end
+    return { counts = counts, groups = group and #order or nil, totals = Economy and Economy.AuctionTotals(every) or {}, sums = sums, listings = listings }
 end
 
 function UI.BuildMine(parent)
@@ -534,6 +638,14 @@ function UI.BuildMine(parent)
         Page().Refresh()
     end)
     v.chips:SetPoint("TOPLEFT", 6, -4)
+    -- Group identical (ahMineGroup): this view's own switch, off by default.
+    v.group = Style.Button(v.card.content, "Group identical", 120, function()
+        ns.DB().ahMineGroup = not ns.DB().ahMineGroup
+        v:Refresh()
+    end, "One row for auctions of the same item, stack, price, status and character, with how many (xN). "
+        .. "Turn it off to see each auction.", { title = "Group identical" })
+    v.group:SetPoint("TOPRIGHT", -6, -4)
+    if ns.Options and ns.Options.Bind then ns.Options.Bind("ahMineGroup", "tool", "ah/mine") end
     local holder = CreateFrame("Frame", nil, v.card.content)
     holder:SetPoint("TOPLEFT", 0, -28)
     holder:SetPoint("BOTTOMRIGHT")
@@ -543,6 +655,12 @@ function UI.BuildMine(parent)
             Page().ShowOnAH(item.id)
             if Prices.Entry(item.id) then Open(item.id) end
         end })
+    -- Grouped, the range is applied before grouping: a new range rebuilds.
+    local setRange = v.list.SetRange
+    function v.list:SetRange(key)
+        setRange(self, key)
+        if ns.DB().ahMineGroup and v.built then v:Refresh() end
+    end
 
     function v:Footer()
         return "Your live listings (standing against the lowest at your last look) and every auction you posted, all characters, "
@@ -552,11 +670,16 @@ function UI.BuildMine(parent)
     function v:Refresh()
         local filter = Page().state.mineFilter or "all"
         self.chips:Select(filter)
+        local group = ns.DB().ahMineGroup and true or false
+        local range = group and (self.list.range or "all") or "all"
+        self.group:SetOn(group)
+        self.built = true
         local data = ns.Data.List(self.list, {
-            name = "desk:mine", sources = { "prices", "economy" }, key = { tostring(Desk.Listings()), filter }, maxAge = 60,
+            name = "desk:mine", sources = { "prices", "economy" }, key = { tostring(Desk.Listings()), filter, tostring(group), range },
+            maxAge = 60,
             row = MineRow, empty = filter == "all" and "No auctions yet: post something at the Auction House."
                 or "None with this status.",
-            build = function(add) return MineBuild(add, filter) end,
+            build = function(add) return MineBuild(add, filter, group, range) end,
         })
         local c, t, s = data.counts, data.totals, data.sums
         for _, f in ipairs(FILTERS) do self.chips:SetCount(f.key, c[f.key] or 0) end

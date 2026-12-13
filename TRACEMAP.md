@@ -79,7 +79,7 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Navigation.lua` | Pages, Home, Go to, main window size and place |
 | `Outbox.lua` | The only sender of whispers and invites (pace, throttle hold, queue) |
 | `Spotter.lua` | Nearby enemy list, the "spotted" / "vanished" / "rekeyed" events |
-| `Alerts.lua` | Enemy-spotted alert rules and sounds |
+| `Alerts.lua` | Enemy-spotted alert rules and sounds; crowd summary (`alertCrowd`, `C.CROWD_WINDOW` / `C.CROWD_AT`: leading edge, loud and KoS one by one, counts from `Spotter.nearby`, `scenarios_alert_crowd.lua`) |
 | `Journal.lua` | Sightings, kill-on-sight / avoid lists, notes; the Enemies page |
 | `Plates.lua` | Nameplate badges, target readout (Blizzard, Plater, EllesmereUI plates) |
 | `Overview.lua`, `OverviewUI.lua` | Overview data and its window |
@@ -98,9 +98,9 @@ data and `tests/scenarios_ui_map.lua` checks every route. Floating pieces (`Nav.
 | `Market.lua` | Market statistics, sale value, deals, crafting profit and the profit price rule (`FreshLadder`, `UsualPrice`, `SellPrice`, `BagPrice`, `TotalMark`, `BasisText`); your sales per item (`MySales`: a listing past its end is `overdue`, not `listed`; `econ2a_listed_now_not_past_end`); the LootChat and SellJunk modules |
 | `PriceChart.lua` | Price graph with volume |
 | `MarketUI.lua` | The Auction House page (Sell junk's Sold / Always sell / Never sell rows prepared by the background warm-up, `UI.FormatJunkRows`) |
-| `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker (product value's source `valueSrc` / `atVendor`: vendor money is not "after the cut"; `econ2a_tracker_vendor_words`) |
+| `CraftTrack.lua`, `CraftTrackUI.lua` | Craft route planner and its tracker (product value's source `valueSrc` / `atVendor`: vendor money is not "after the cut"; `econ2a_tracker_vendor_words`); Max sets the count from the bags, `Track.MaxCount` / `Track.OnePerClick`, `crafttrack_max`) |
 | `AHHelper.lua` | AH scan panel, full scan, one search per click |
-| `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts |
+| `AuctionDesk.lua`, `AuctionDeskUI.lua` | Listings vs market, reset plans, deposits; their AH page parts; My auctions Group identical (`ahMineGroup`: range applied before grouping, `UI.MineResult` the one sum, `my_auctions_group_identical`) |
 | `Economy.lua`, `EconomyUI.lua` | Money and bag changes by context, auctions posted → sold; the Gold page (all-characters days before a character's first reading keep a `part` of `have` / `of` characters, drawn faint, never compared with a total, `econ2a_gold_chart_keeps_history`; Trades counts players by `Economy.PartnerKey`: the name from `Economy.Partner`, your realm added to a bare name, split at the first hyphen after `Guild.Normal` as `IsOwn` (a realm may hold one), `econ2a_trades_count_players`, `econ2a_trades_same_player_with_realm`, `econ2a_hyphenated_realm`, `econ2a_hyphenated_realm_own`, `econ2a_hyphenated_realm_forever`) |
 | `Fishing.lua`, `FishingUI.lua`, `FishingData.lua`, `FishingSafety.lua`, `FishingGoals.lua`, `FishingGear.lua` | Fishing log, HUD, generated zone data, safety, goals, gear and lures. The HUD's secure buttons (apply lure, lure again, weapon row) are placed by the HUD's or the row's screen edges (`FishingGear.PlaceOverRow`), never anchored to the HUD, so the HUD can change in a fight (`fishing_gear_lure_button`, `fishing_safety_weapon_row`, `secure_no_restricted_calls_in_combat`); they leave with a hidden HUD and follow a drag of the HUD or of the docked Overview at once (`fix9_hud_buttons_follow`) |
 | `Guild.lua` | Recruits, invites, roster diffs, event log, promotions, cold recruit records (a clear no after an earlier yes is never marked by itself, `Guild.YesForNo`: `guild_autono_earlier_yes_kept`); realms learned from names the server wrote (`Guild.SplitServer`: Forever's "First Surname-Realm" splits at the first hyphen, so a realm with a hyphen is learned whole, `econ2a_hyphenated_realm_forever`) |

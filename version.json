@@ -1,7 +1,13 @@
 {
-  "version": "0.40.1",
-  "date": "2026-12-12",
+  "version": "0.41.0",
+  "date": "2026-12-13",
   "history": [
+    {
+      "version": "0.41.0",
+      "date": "2026-12-13",
+      "from": "0.40.1",
+      "note": "craft tracker Max (SUG-007), My auctions Group identical (SUG-006)"
+    },
     {
       "version": "0.40.1",
       "date": "2026-12-12",

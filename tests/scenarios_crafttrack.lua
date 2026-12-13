@@ -126,6 +126,10 @@ scenarios.crafttrack_reagent_bag = function()
     local scan = U.ScanBags()
     check(scan[2589].n == 28 and #scan[2589].slots == 3, "reagent bag summed: " .. scan[2589].n)
     check(#U.BagIDs("general") == 5, "general bags leave the reagent bag out")
+    -- A reagent index inside the carried bags (a client that names it 0) never counts a bag twice.
+    Enum.BagIndex = { ReagentBag = 0 }
+    check(#U.BagIDs() == 5, "reagent index 0: the backpack once")
+    Enum.BagIndex = { ReagentBag = 5 }
     MOCK.FireEvent("BAG_UPDATE_DELAYED")
     check(U.ItemCount(2589) == 28, "item count")
     -- A market for the route (the Wowhead average is never a price): making bolts from linen is cheaper.
@@ -181,4 +185,70 @@ scenarios.crafttrack_learned_since_read = function()
     check(plan.next and plan.next.root, "the vest step is ready")
     local _, msg = Track.CraftNext()
     check(type(msg) == "string" and not msg:find("cannot make"), "no stale refusal: " .. tostring(msg))
+end
+
+-- Max: the craft tracker's count set to what the bags make now (the recipe's
+-- own materials only). It sets a number and sends nothing; Craft next still
+-- sends one command for that count.
+scenarios.crafttrack_max = function()
+    local ns = setup()
+    local Track, UI = ns.CraftTrack, ns.CraftTrackUI
+    local bolt = ns.ProfessionData.recipes[2963]       -- Bolt of Linen Cloth: 2 linen
+    MOCK.bagCounts["0:1"] = 210
+    MOCK.FireEvent("BAG_UPDATE_DELAYED")
+    check(Track.MaxCount(bolt) == 105, "210 linen make 105 bolts: " .. tostring(Track.MaxCount(bolt)))
+
+    -- A preview: Max sets 105, and the click is no game command.
+    local sent = {}
+    MOCK.blocked = {}
+    GetTradeSkillLine = function() return "Tailoring" end
+    GetNumTradeSkills = function() return 1 end
+    GetTradeSkillInfo = function() return "Bolt of Linen Cloth", "optimal", 105 end
+    DoTradeSkill = function(i, n) sent[#sent + 1] = { i, n } end
+    check(UI.Open(bolt), "window on a preview")
+    check(UI.frame().max:IsEnabled(), "Max enabled with linen in the bags")
+    UI.frame().max:Fire("OnClick", "LeftButton")
+    UI.frame().track:Fire("OnClick", "LeftButton")
+    check(Track.Current().n == 105, "Max set 105: " .. tostring(Track.Current().n))
+    check(#sent == 0 and #MOCK.blocked == 0, "Max sends nothing and is never blocked")
+
+    -- Craft next then sends exactly one command for the 105.
+    UI.frame().craft:Fire("OnClick", "LeftButton")
+    check(#sent == 1 and sent[1][1] == 1 and sent[1][2] == 105, "one DoTradeSkill(1, 105): " .. tostring(sent[1] and sent[1][2]))
+
+    -- Tracked with 10 already made: the count is a total, so Max = done + what the bags make.
+    ns.DB().craftLogEnabled = true
+    for _ = 1, 10 do ns.Professions.RecordCraft(2963) end
+    MOCK.bagCounts["0:1"] = 30
+    MOCK.FireEvent("BAG_UPDATE_DELAYED")
+    check(Track.Plan().done == 10, "10 done: " .. tostring(Track.Plan().done))
+    UI.Refresh()
+    UI.frame().max:Fire("OnClick", "LeftButton")
+    check(Track.Current().n == 25, "10 done + 15 from the bags: " .. tostring(Track.Current().n))
+
+    -- Over 999: the count stays capped.
+    MOCK.bagCounts["0:1"] = 2400
+    MOCK.FireEvent("BAG_UPDATE_DELAYED")
+    check(Track.MaxCount(bolt) == 999, "capped at 999: " .. tostring(Track.MaxCount(bolt)))
+
+    -- No materials: the count is left alone and Max is off, with its reason.
+    MOCK.bags[0][1] = nil
+    MOCK.FireEvent("BAG_UPDATE_DELAYED")
+    Track.SetCount(7)
+    UI.Refresh()
+    check(Track.MaxCount(bolt) == nil, "no linen: nothing to set")
+    check(not UI.frame().max:IsEnabled() and UI.frame().max.why == "no materials for it in your bags.", "Max off, with why")
+    UI.frame().max:Fire("OnClick", "LeftButton")
+    check(Track.Current().n == 7, "the count is unchanged: " .. tostring(Track.Current().n))
+    -- A recipe with no materials never gets a count from Max.
+    check(Track.MaxCount({ name = "Nothing", prof = "Tailoring", reagents = {} }) == nil, "no reagents: nil")
+
+    -- Enchanting in the Classic Era Craft window: one per click, and the tooltip says so.
+    local rod = ns.ProfessionData.recipes[7421]
+    check(Track.OnePerClick(rod) and not Track.OnePerClick(bolt), "Era enchanting is one per click")
+    C_TradeSkillUI = { CraftRecipe = function() end }
+    check(not Track.OnePerClick(rod), "the newer engine takes a count")
+    C_TradeSkillUI = nil
+    GetTradeSkillLine, GetNumTradeSkills, GetTradeSkillInfo, DoTradeSkill = nil, nil, nil, nil
+    Track.Stop()
 end

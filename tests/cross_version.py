@@ -78,8 +78,9 @@ VERBOSE = "-v" in sys.argv
 # 0.34.6 adds none; 0.34.7 adds the group announcement settings (Groups.lua); 0.34.8,
 # 0.34.9 and 0.34.10 add none. The next version adds the Overview settings
 # (Core.lua); its two tables hold edits and the selected tab, so any value.
-# 0.36.0 adds guildChatRecord (GuildChat.lua, off by default).
-NEW_KEYS = {"guildChatRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
+# 0.36.0 adds guildChatRecord (GuildChat.lua, off by default). 0.41.0 adds
+# ahMineGroup (AuctionDesk.lua, off) and alertCrowd (Core.lua, on).
+NEW_KEYS = {"ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
             "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
             "groupsAnnounceInstance": "true",
             "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",

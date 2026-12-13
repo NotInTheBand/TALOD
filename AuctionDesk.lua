@@ -840,6 +840,6 @@ local function Slash(command, rest)
 end
 
 ns.RegisterModule("AuctionDesk", {
-    defaults = { deskMinProfit = 5000 },
+    defaults = { deskMinProfit = 5000, ahMineGroup = false },
     slash = Slash,
 })

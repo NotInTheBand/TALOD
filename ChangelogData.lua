@@ -6,6 +6,12 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.41.0", d = "2026-12-13", from = "0.40.1", text = [[
+### Added
+
+- **Craft tracker, Max:** sets the number of crafts to as many as the materials in your bags make now. When you are already tracking the craft, the crafts you have made count in the total. It only sets the number: Craft next still starts one craft per click. It is greyed out, with the reason, when your bags hold none of the materials.
+- **Auction House › My auctions › Auctions, Group identical:** a switch that shows auctions of the same item, stack, price, status and character as one row with how many (x12). A total shows >= (at least) for sales and <= (at most) for losses when some of the group's money is not known. The time range and the status chips still apply. Turn it off to see each auction.
+- **Alerts, several enemies at once:** when 3 or more enemies appear within 5 seconds, one line with the count ("5 enemies nearby + 2 ? · 1 KoS · 2 higher level · nearest 20–30 yd") replaces a line each, with one chat line. The first two still alert one by one, and kill-on-sight and loud alerts always do, with their sound. Players the game hides are counted as ?. On by default; Settings › Alerts › How to alert turns it off.]] },
     { v = "0.40.1", d = "2026-12-12", from = "0.40.0", text = [[
 ### Changed
 

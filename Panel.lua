@@ -983,7 +983,8 @@ local function Create()
             end,
             -- Mute stops kill-on-sight alerts too (Alerts.ShouldAlert, vanish): said so.
             tooltip = function()
-                return db().alertsEnabled and { "Enemy alerts on", "Center text, sound and chat when an enemy appears.", hint = "Click: mute" }
+                return db().alertsEnabled and { "Enemy alerts on", "Center text, sound and chat when an enemy appears."
+                        .. (db().alertCrowd and " Several at once are shown as one line." or ""), hint = "Click: mute" }
                     or { "Enemy alerts muted", "No center text, sound or chat, kill-on-sight players and vanished stealthers included. "
                         .. "The list and count still show every enemy.", hint = "Click: turn alerts on" }
             end },

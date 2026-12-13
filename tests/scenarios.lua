@@ -307,7 +307,7 @@ scenarios.vanish_heuristic = function()
     plateAdd("nameplate4", MOCK.Enemy({ guid = "Player-1-R", name = "Sneak", level = 20, distance = 8 }))
     resetOutput()
     plateRemove("nameplate4")
-    check(alertText() == nil, "setting off")
+    check(alertText() == nil, "setting off: " .. tostring(alertText()))
 end
 
 scenarios.combat_lockdown = function()

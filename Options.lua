@@ -128,6 +128,7 @@ Options.SETTINGS = {
     { id = "settings.alerts.loudclass.paladin", key = "alertLoudClasses.PALADIN", label = "Paladin (class-colored name)", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.centertext", key = "alertCenterText", label = "Center-screen text", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.chat", key = "alertChat", label = "Chat line (with zone)", home = "settings/alerts", type = "preference", notify = true },
+    { id = "settings.alerts.crowd", key = "alertCrowd", label = "Several enemies at once: one line with the count", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.sound", key = "alertSound", label = "Sound for loud alerts", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.alerts.soundchoice", key = "alertSoundChoice", label = "Sound", home = "settings/alerts", type = "preference", notify = true },
     { id = "settings.safety.flagindicator", key = "flagIndicator", label = "Always show my PvP flag", home = "settings/alerts", type = "preference", quick = "Home > On screen" },
@@ -174,6 +175,7 @@ Options.SETTINGS = {
     { id = "char.setting.profPlanFrom", key = "profPlanFrom", label = "Start skill set by hand", home = "prof/plan", type = "tool option" },
     { id = "char.setting.profPlanResale", key = "profPlanResale", label = "Resale", home = "prof/plan", type = "tool option" },
     { id = "char.setting.profPlanExcluded", key = "profPlanExcluded", label = "Excluded recipes", home = "prof/plan", type = "tool option" },
+    { id = "ah.setting.mineGroup", key = "ahMineGroup", label = "Group identical", home = "ah/mine", type = "tool option" },
     { id = "char.setting.enhance", key = "enhanceHidden / enhanceMineOnly", label = "Enhance profession filter", home = "gear/enhance", type = "tool option" },
     { id = "econ.settings.enabled", key = "economyEnabled", label = "Track my money and trades", home = "settings/gold", type = "preference" },
     { id = "fish.settings.fishingEnabled", key = "fishingEnabled", label = "Log my fishing", home = "settings/fishing", type = "preference" },
@@ -1084,6 +1086,9 @@ Options.AddSection("alerts", {
         { label = "How to alert", build = function(p, y)
             y = Checkbox(p, y, "alertCenterText", "Center-screen text")
             y = Checkbox(p, y, "alertChat", "Chat line (with zone)")
+            y = Checkbox(p, y, "alertCrowd", "Several enemies at once: one line with the count",
+                "When 3 or more enemies appear within 5 seconds, one line with the count replaces a line each. "
+                .. "Kill-on-sight and loud alerts still show one by one. Players the game hides are counted as ?.")
             y = Checkbox(p, y, "alertSound", "Sound for loud alerts")
             local soundChoices = {}
             for _, sound in ipairs(ns.ALERT_SOUNDS) do soundChoices[#soundChoices + 1] = { value = sound.key, label = sound.label } end
