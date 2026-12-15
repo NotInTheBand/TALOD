@@ -218,6 +218,14 @@ local function login(fill, mutant)
             local d = cpuMs() - t
             n = math.floor(n * target / math.max(d, 0.05))
         end
+        -- The calibration above can miss in the frame by more than the 1.5 ms
+        -- kept over the floor (a sort timed apart runs a little faster or
+        -- slower than the same sort inside the frame). Smaller shuffled lists,
+        -- made here, are sorted after the main one until the target is reached,
+        -- so the C work in that frame reaches the target whatever the miss;
+        -- one of them is an eighth of the main sort, well inside the 2.5x guard.
+        local spares = {}
+        for k = 1, 16 do spares[k] = shuffled(math.max(1000, math.floor(n / 8))) end
         local list, nums = shuffled(n), {}
         for i = 1, 3500 do nums[i] = i end
         local text = "zqm" .. table.concat(nums, " zqm")
@@ -229,7 +237,13 @@ local function login(fill, mutant)
             if size - nuse >= 3000 then return end
             local t = cpuMs()
             table.sort(list)
+            local k = 0
+            while cpuMs() - t < target and k < #spares do
+                k = k + 1
+                table.sort(spares[k])
+            end
             mutant.sortMs = cpuMs() - t
+            spares = nil
             string.gsub(text, "%w+", {})
             list = nil
         end)

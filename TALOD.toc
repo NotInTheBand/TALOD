@@ -2,7 +2,7 @@
 ## Title: |cffff7f3fTALOD|r
 ## Notes: World PvP awareness: enemy-spotted alerts, an enemies-nearby panel with distances, nameplate badges, PvP-flag safety for Hardcore, a journal of who you met, a player census for heat maps, a gear ledger, a fishing log, guild recruiting / roster tools and a members' gold and activity audit. WoW Forever and Classic Era.
 ## Author: NotInTheBand
-## Version: 0.41.0
+## Version: 0.46.0
 ## Category: PvP
 ## SavedVariables: TALODDB
 ## IconTexture: Interface\AddOns\TALOD\media\textures\TALOD-icon-128.png
@@ -61,6 +61,7 @@ Guild.lua
 GuildSync.lua
 GuildActivity.lua
 GuildChat.lua
+GuildBank.lua
 GuildUI.lua
 Audit.lua
 AuditUI.lua
@@ -71,6 +72,16 @@ ExportUI.lua
 LootData.lua
 Loot.lua
 LootUI.lua
+LootPins.lua
+SimData.lua
+Sim.lua
+SimClassesWarrior.lua
+SimClassesHybrids.lua
+SimClassesCasters.lua
+SimClassesPhysical.lua
+SimSets.lua
+SimBuffs.lua
+LootBis.lua
 Minimap.lua
 Credits.lua
 ChangelogData.lua

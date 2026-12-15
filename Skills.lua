@@ -103,7 +103,8 @@ local function LineInfo(infoFn, i)
     end
     return F("name", "skillName"), F("isHeader", "header"), F("isExpanded", "expanded"),
         F("rank", "skillRank", "skillLevel", "currentRank"), F("modifier", "skillModifier", "rankModifier", "tempPoints"),
-        F("maxRank", "skillMaxRank", "maxSkillLevel", "max"), F("category", "categoryName", "skillType")
+        F("maxRank", "skillMaxRank", "maxSkillLevel", "max"), F("category", "categoryName", "skillType"),
+        F("skillLineID", "skillID", "skillLineId")
 end
 
 -- Weapon item subclasses -> vanilla skill names.
@@ -170,17 +171,22 @@ local function ReadProfessions()
 end
 
 -- { [name] = { rank, max, mod, cat } } for every visible skill line, plus
--- the set of categories that are collapsed (their skills are not listed).
+-- the set of categories that are collapsed (their skills are not listed), plus
+-- { [name] = skill line id } where the client gives a line's id (the same in
+-- every language; never saved). The ids table is one table every call reuses: read it before
+-- the next call.
+local LINE_IDS = {}
 local function ReadLines()
     local numFn, infoFn = LineAPI()
     if not numFn then
         if Skills.HasProfessions() then return ReadProfessions() end
         return nil
     end
-    local out, collapsed, cat = {}, {}, nil
+    local out, collapsed, ids, cat = {}, {}, LINE_IDS, nil
+    for k in pairs(ids) do ids[k] = nil end
     local n = S.Call(numFn) or 0
     for i = 1, n do
-        local name, isHeader, isExpanded, rank, mod, max, category = LineInfo(infoFn, i)
+        local name, isHeader, isExpanded, rank, mod, max, category, lineId = LineInfo(infoFn, i)
         if type(name) == "string" then
             if isHeader then
                 cat = name
@@ -190,11 +196,12 @@ local function ReadLines()
                 if type(max) == "number" and max > 1 then
                     out[name] = { rank = rank, max = max, mod = (type(mod) == "number" and mod ~= 0) and mod or nil,
                         cat = cat or (type(category) == "string" and category) or CategoryOf(name) or "Other" }
+                    if type(lineId) == "number" then ids[name] = lineId end
                 end
             end
         end
     end
-    return out, collapsed
+    return out, collapsed, ids
 end
 Skills.ReadLines = ReadLines
 
@@ -419,7 +426,7 @@ local function BuildView(parent)
                 .. "weapons you hold are read instead. Open a profession window to add one it leaves out.|r" }
         end
         self.list:SetItems(rows)
-        self.left.sub:SetText(count .. " skills  ·  bars: rank of max  ·  7 days: gained in the last 7 days")
+        self.left.sub:SetText(ns.Plural(count, "skill") .. "  ·  bars: rank of max  ·  7 days: gained in the last 7 days")
 
         -- The skill-up log (thousands of lines): kept until skills change.
         ns.Data.List(self.log, {
@@ -456,12 +463,12 @@ local function StatusText()
     local c = Skills.Char()
     local n = 0
     for _, _ in pairs(c and c.current or {}) do n = n + 1 end
-    return string.format("This character: %d skills, %d log entries.", n, c and #c.log or 0)
+    return "This character: " .. ns.Plural(n, "skill") .. ", " .. ns.Plural(c and #c.log or 0, "log entry", "log entries") .. "."
 end
 
 local function PricesText()
     local n, newest = ns.Prices.Count()
-    return string.format("%d prices logged for %s%s. Also " .. ns.Cmd.Text("price") .. " <item>.", n, ns.Prices.RealmKey() or "?",
+    return string.format("%s logged for %s%s. Also " .. ns.Cmd.Text("price") .. " <item>.", ns.Plural(n, "price"), ns.Prices.RealmKey() or "?",
         newest and (", newest " .. ns.Prices.Age(newest)) or "")
 end
 

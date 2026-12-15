@@ -195,7 +195,7 @@ local function ListKey(c, name)
 end
 function Gear.List(c, name)
     if type(c) ~= "table" then return NONE end
-    return ns.Data.Memo("gear:" .. name .. ":" .. tostring(c), ListKey(c, name), function()
+    return ns.Data.Memo("gear:" .. name .. ":" .. ns.ObjectId(c), ListKey(c, name), function()
         local out = {}
         for i = 1, Gear.Count(c, name) do
             local r = Gear.Item(c, name, i)
@@ -213,7 +213,7 @@ end
 function Gear.ListKept(c, name, landed)
     if type(c) ~= "table" then return NONE end
     local D = ns.Data
-    if not (D.Clock and D.Clock()) or D.InJob() or D.Has("gear:" .. name .. ":" .. tostring(c), ListKey(c, name)) then
+    if not (D.Clock and D.Clock()) or D.InJob() or D.Has("gear:" .. name .. ":" .. ns.ObjectId(c), ListKey(c, name)) then
         return Gear.List(c, name)
     end
     local job = "job:gear:" .. name
@@ -221,7 +221,7 @@ function Gear.ListKept(c, name, landed)
         -- The page redraws once it ended, also when a gear change dropped it
         -- (the redraw asks again): a dropped job left it on its loading line.
         D.Background(job, function() Gear.List(c, name) end, { "gear" }, { budget = D.UI_BUDGET,
-            done = function() if landed and C_Timer and C_Timer.After then C_Timer.After(0, landed) end end })
+            done = function() if landed and C_Timer and C_Timer.After then ns.After(0, landed) end end })
     end
     return nil
 end
@@ -242,7 +242,7 @@ function Gear.SnapshotHeads(c)
     local name = "snapshots"
     local p, live = PackList(c, name), LiveList(c, name)
     local key = ns.Data.Key({ "gear" }) .. "|" .. (p and #p or 0) .. "|" .. #live .. "|" .. tostring(live[#live])
-    return ns.Data.Memo("gear:heads:" .. tostring(c), key, function()
+    return ns.Data.Memo("gear:heads:" .. ns.ObjectId(c), key, function()
         HEAD_PLAN = HEAD_PLAN or ns.Store.FieldPlan(SPECS.snapshots.spec,
             { "t", "level", "zone", "reason", "name", "buffs", "partial" }, { "stats" })
         local out, at = {}, {}
@@ -336,12 +336,12 @@ local function PackOne(c, name, step)
         local m = Settled(c, name)
         if m <= 0 then return 0 end
         if type(c.links) ~= "table" then c.links = {} end
-        local intern = ns.Store.Interner(c.links)
+        local intern = ns.Store.Interner(c.links, step)
         local spec, refs, out = SPECS[name].spec, {}, {}
         for i = 1, m do refs[i] = live[i] end
         for i = 1, m do
             out[i] = ns.Store.PackRecord(refs[i], spec, intern) or refs[i]
-            if step and i % 16 == 0 then step() end
+            if step and i % 4 == 0 then step() end
         end
         local same = c[name] == live and Settled(c, name) >= m
         for i = 1, m do
@@ -505,6 +505,16 @@ local function Capture()
         local link = S.Call(GetInventoryItemLink, "player", slot[1])
         items[slot[1]] = type(link) == "string" and link or nil
     end
+    -- Nameless links: named by id, or the item string until the game answers (Gear.Keepable).
+    local later = false
+    for id, link in pairs(items) do
+        if not ns.LinkNamed(link) then
+            local kept = Gear.Keepable(link)
+            items[id] = kept
+            later = later or (kept ~= link and kept == ns.ItemString(link))
+        end
+    end
+    if later then Gear.NameLater(items) end
     local cond = Conditions.Capture()
     local stats = ReadStats()
     return { t = time(), level = Num(S.Call(UnitLevel, "player")), zone = ZoneName(), items = items,
@@ -525,12 +535,121 @@ function Gear.IsPartial(snap)
     return snap and (snap.partial or not Gear.StatsReadable(snap.stats)) and true or false
 end
 
+-- Which item a link is: its item string (ns.ItemKey), not the name or colour
+-- around it. The same equipped item can come back with an empty name ("[]")
+-- while the game's item cache is cold: that is not a change of gear.
+local ItemKey = ns.ItemKey
+Gear.ItemKey = ItemKey
+
+-- c.seen (saved) is keyed by whole links, as written so far; a link of the
+-- same item with or without its name counts as seen. The item strings of a
+-- character's seen links, built once a session and kept up to date here.
+local seenKeys = setmetatable({}, { __mode = "k" })
+local function SeenKeys(c)
+    local seen = c.seen
+    local idx = seenKeys[seen]
+    if not idx then
+        idx = {}
+        for link in pairs(seen) do
+            local k = ItemKey(link)
+            if k then idx[k] = true end
+        end
+        seenKeys[seen] = idx
+    end
+    return idx
+end
+local function Seen(c, link)
+    return c.seen[link] == true or (link ~= nil and SeenKeys(c)[ItemKey(link)] == true)
+end
+local function MarkSeen(c, link)
+    c.seen[link] = true
+    local k = ItemKey(link)
+    if k then SeenKeys(c)[k] = true end
+end
+Gear.Seen = Seen
+
 local function SameItems(a, b)
     for _, slot in ipairs(SLOTS) do
-        if a[slot[1]] ~= b[slot[1]] then return false end
+        if not ns.SameItem(a[slot[1]], b[slot[1]]) then return false end
     end
     return true
 end
+
+-- The same items as `old`: keep old's link where the new read lost the
+-- item's name (an empty "[]" while the cache was busy).
+local function KeepNames(cap, old)
+    for _, slot in ipairs(SLOTS) do
+        local id = slot[1]
+        local a, b = cap.items[id], old and old.items[id]
+        if a and b and a ~= b and ItemKey(a) == ItemKey(b) and not ns.LinkNamed(a) and ns.LinkNamed(b) then cap.items[id] = b end
+    end
+end
+
+-- A gear record never keeps a link without the item's name ("|h[]|h": the game hands those out
+-- while its item cache is cold). Such a link is named by ns.LinkItemName (by the link, or by its
+-- item id when the item has no random suffix) when the game knows the name; otherwise its item
+-- string stands in (the item's identity: ItemKey gives the same), and the record is filled in
+-- with the named link, in place, when the game's item info for that id arrives
+-- (GET_ITEM_INFO_RECEIVED). Filling in is not a change of gear: nothing is recorded. A name the
+-- game gives by id only is never kept for an item with a random suffix: it is the base name.
+-- unnamed[item string] = { link = the nameless link, id = item id, at = { [record table] = true } }
+-- (weak: a capture dropped meanwhile is not kept alive); unnamedIds[id] = { [item string] = true }.
+local unnamed, unnamedIds, unnamedN = {}, {}, 0
+local function Named(link, name)
+    return (link:gsub("|h%[%]|h", "|h[" .. name:gsub("%%", "%%%%") .. "]|h", 1))
+end
+local function Keepable(link)
+    if type(link) ~= "string" or ns.LinkNamed(link) then return link end
+    local key = ns.ItemString(link)
+    if not key or key == link then return link end
+    local name = ns.LinkItemName(link)
+    if name then return Named(link, name) end
+    local id = tonumber(key:match("^item:(%d+)"))
+    if not id then return link end
+    if not unnamed[key] then
+        unnamed[key] = { link = link, id = id, at = setmetatable({}, { __mode = "k" }) }
+        unnamedIds[id] = unnamedIds[id] or {}
+        unnamedIds[id][key] = true
+        unnamedN = unnamedN + 1
+    end
+    return key
+end
+Gear.Keepable = Keepable
+-- The record table t holds an item string in place of a link: filled in later (see above).
+local function NameLater(t)
+    for _, v in pairs(t) do
+        if type(v) == "string" and v:sub(1, 5) == "item:" then
+            local u = unnamed[v]
+            if u then u.at[t] = true end
+        end
+    end
+end
+-- The game answered for item id: every record still holding one of its item strings gets the
+-- named link (each item string of the id on its own: another suffix or enchant is another name).
+local function FillNames(id)
+    local keys = id and unnamedIds[id]
+    if not keys then return end
+    local c = Gear.Char()
+    local any = false
+    for key in pairs(keys) do
+        local u = unnamed[key]
+        local name = u and ns.LinkItemName(u.link)
+        if name then
+            keys[key], unnamed[key], unnamedN = nil, nil, unnamedN - 1
+            local named = Named(u.link, name)
+            for t in pairs(u.at) do
+                for k, v in pairs(t) do
+                    if v == key then t[k], any = named, true end
+                end
+            end
+            if c and c.seen[key] then MarkSeen(c, named) end
+        end
+    end
+    if next(keys) == nil then unnamedIds[id] = nil end
+    if any then ns.Data.Changed("gear") end
+end
+Gear.FillNames = FillNames
+Gear.NameLater = NameLater
 
 ---------------------------------------------------------------------------
 -- Items
@@ -576,9 +695,27 @@ function Gear.ItemBasics(link)
     return S.Value(id), S.Value(equipLoc), S.Value(icon)
 end
 
--- "Item name" from a link, for chat and plain text.
+-- "Item name" from a link, for chat and plain text (the unknown mark while the game has no name).
 function Gear.ItemName(link)
-    return type(link) == "string" and link:match("|h%[(.-)%]|h") or link
+    if type(link) ~= "string" then return link end
+    if not link:find("|h[", 1, true) and link:sub(1, 5) ~= "item:" then return link end
+    return ns.LinkItemName(link) or ns.UnknownText("?")
+end
+-- A recorded link as text: an item string kept until the game named the item shows as [name],
+-- a link saved without its name (older versions) gets its name in place; the unknown mark
+-- while the game has none.
+function Gear.LinkText(link)
+    if type(link) ~= "string" then return link end
+    if link:sub(1, 5) == "item:" then
+        local name = ns.LinkItemName(link)
+        return name and ("[" .. name .. "]") or ns.UnknownText("[?]")
+    end
+    if link:find("|h[]|h", 1, true) then
+        local name = ns.LinkItemName(link)
+        if name then return (link:gsub("|h%[%]|h", "|h[" .. name:gsub("%%", "%%%%") .. "]|h", 1)) end
+        return ns.UnknownText("[?]")
+    end
+    return link
 end
 
 -- Label for a tooltip stat key: the game's own string when it has one.
@@ -664,27 +801,40 @@ local function SaveSnapshot(c, cap, reason, name)
     c.snapshots[#c.snapshots + 1] = snap
     TrimSnapshots(c)
     MaybePack(c, "snapshots")
-    for _, link in pairs(cap.items) do c.seen[link] = true end
+    for _, link in pairs(cap.items) do if not Seen(c, link) then MarkSeen(c, link) end end
     return snap
 end
 
 -- The newest source of an item: packed records are matched on their link
 -- field without a decode.
+-- The same item with or without its name counts (ns.ItemKey).
 local function SourceOf(c, link)
+    local key = ItemKey(link)
+    if not key then return nil end
     local live = LiveList(c, "acquired")
     for i = #live, 1, -1 do
         local a = live[i]
-        if type(a) == "table" and a.link == link then return a end
+        if type(a) == "table" and ItemKey(a.link) == key then return a end
     end
     local p = PackList(c, "acquired")
     if not p or #p == 0 then return nil end
-    local tok = ns.Store.FieldToken(link, type(c.links) == "table" and c.links or nil)
-    if not tok then return nil end
+    -- Every dictionary text of this item (named or not) is one token.
+    local toks = {}
+    local dict = type(c.links) == "table" and c.links or nil
+    for _, text in ipairs(dict or {}) do
+        if type(text) == "string" and ItemKey(text) == key then
+            local tok = ns.Store.FieldToken(text, dict)
+            if tok then toks[tok] = true end
+        end
+    end
+    local own = ns.Store.FieldToken(link, dict)
+    if own then toks[own] = true end
     for i = #p, 1, -1 do
         local s = p[i]
         if type(s) == "string" then
-            if s:match("^[^|]*|([^|]*)") == tok then return Decode(c, "acquired", s) end
-        elseif type(s) == "table" and s.link == link then
+            local t = s:match("^[^|]*|([^|]*)")
+            if t and toks[t] then return Decode(c, "acquired", s) end
+        elseif type(s) == "table" and ItemKey(s.link) == key then
             return s
         end
     end
@@ -739,15 +889,17 @@ end
 
 -- Records a gear change from `before` to `after` (both captures).
 local function RecordChange(c, before, after, offline)
+    KeepNames(after, before)
     local changes = {}
     local oldItems, newItems = {}, {}
     for _, slot in ipairs(SLOTS) do
         local id = slot[1]
         local old, new = before.items[id], after.items[id]
-        if old ~= new then
+        if not ns.SameItem(old, new) then
             local src = new and SourceOf(c, new)
             changes[#changes + 1] = { slot = id, old = old, new = new,
                 src = src and { kind = src.kind, detail = src.detail, zone = src.zone, level = src.level, t = src.t, cost = src.cost } or nil }
+            if unnamedN > 0 then NameLater(changes[#changes]) end
             oldItems[id], newItems[id] = old, new
         end
     end
@@ -930,8 +1082,9 @@ function Gear.ScanBags()
     local kind = CurrentSource()
     local added = false
     EachBagLink(function(link)
-        if not IsGear(link) or c.seen[link] then return end
-        c.seen[link] = true
+        if not IsGear(link) or Seen(c, link) then return end
+        link = Keepable(link)
+        MarkSeen(c, link)
         added = true
         if baseline or not db().gearSources then return end
         local a = { t = time(), link = link, kind = kind, zone = ZoneName(), level = Num(S.Call(UnitLevel, "player")) }
@@ -943,6 +1096,7 @@ function Gear.ScanBags()
             context.money = now
         end
         c.acquired[#c.acquired + 1] = a
+        if unnamedN > 0 then NameLater(a) end
         Trim(c, "acquired", MAX_ACQUIRED)
         MaybePack(c, "acquired")
     end)
@@ -955,6 +1109,10 @@ end
 -- Events and tick
 ---------------------------------------------------------------------------
 local function OnEvent(event, ...)
+    if event == "GET_ITEM_INFO_RECEIVED" then
+        if unnamedN > 0 then FillNames(tonumber((...))) end
+        return
+    end
     if not db().gearEnabled then return end
     if WINDOW_EVENTS[event] then
         OnWindow(event)
@@ -1002,6 +1160,7 @@ local function Tick()
         lastRefresh = now
         local cap = Capture()
         if SameItems(cap.items, current.items) then
+            KeepNames(cap, current)
             if cap.complete then
                 current = cap
                 Repair(Gear.Char(), cap)
@@ -1096,8 +1255,9 @@ local function Slash(command, rest)
         if snap then ns.Print("snapshot taken" .. (snap.name and (": " .. snap.name) or "") .. ".") end
     elseif sub == "status" then
         local snaps, ledger, acquired = Gear.Stats()
-        ns.Print(string.format("gear ledger %s: %d snapshots, %d ledger entries, %d items with a source.",
-            db().gearEnabled and "on" or "off", snaps, ledger, acquired))
+        ns.Print(string.format("gear ledger %s: %s, %s, %s with a source.",
+            db().gearEnabled and "on" or "off", ns.Plural(snaps, "snapshot"), ns.Plural(ledger, "ledger entry", "ledger entries"),
+            ns.Plural(acquired, "item")))
     elseif sub == "on" or sub == "off" then
         db().gearEnabled = sub == "on"
         ns.Print("gear ledger " .. sub .. ".")
@@ -1112,8 +1272,8 @@ end
 ---------------------------------------------------------------------------
 local function StatusText()
     local snaps, ledger, acquired = Gear.Stats()
-    return string.format("This character: %d snapshots, %d ledger entries, %d items with a source. Characters: %d.",
-        snaps, ledger, acquired, #Gear.Characters())
+    return string.format("This character: %s, %s, %s with a source. Characters: %d.",
+        ns.Plural(snaps, "snapshot"), ns.Plural(ledger, "ledger entry", "ledger entries"), ns.Plural(acquired, "item"), #Gear.Characters())
 end
 
 local function BuildSettings(parent, y)
@@ -1163,7 +1323,8 @@ StaticPopupDialogs[ns.POPUP .. "GEAR_DELETE"] = {
 
 ns.Options.AddSection("gear", { status = StatusText, groups = { { label = "Recording", build = BuildSettings } } })
 
-local events = { "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD" }
+local events = { "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD",
+    "GET_ITEM_INFO_RECEIVED" }
 for event in pairs(WINDOW_EVENTS) do events[#events + 1] = event end
 for _, event in ipairs(Conditions.TALENT_EVENTS) do events[#events + 1] = event end
 

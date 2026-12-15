@@ -144,3 +144,41 @@ scenarios.lag_perf_report = function()
     check(#ns.Data.Timings() == 0, "reset empties the list")
     debugprofilestop = nil
 end
+
+-- /talod perf frames: off until asked, then the worst whole frame of the last seconds with the
+-- addon's share and the page that was open; nothing saved; off stops it.
+scenarios.lag_perf_frames = function()
+    local clock = 0
+    debugprofilestop = function() clock = clock + 0.25 return clock end
+    local ns = boot(16001)
+    local D = ns.Data
+    check(not D.WatchFrames(), "off by default")
+    check(D.FrameReport() == nil, "no report while off")
+    local keys = {}
+    for k in pairs(TALODDB) do keys[k] = true end
+    slash("perf frames")
+    check(D.WatchFrames(), "the first call starts watching")
+    ns.Nav.Go("loot")
+    for _ = 1, 20 do MOCK.Tick(0.016) end
+    -- One long frame (another addon, the game): 85 ms between frames.
+    MOCK.Tick(0.085)
+    for _ = 1, 5 do MOCK.Tick(0.016) end
+    local r = D.FrameReport(60)
+    check(r and r.worst and math.abs(r.worst.ms - 85) < 0.01, "the worst frame is the long one: " .. tostring(r and r.worst and r.worst.ms))
+    check(r.worst.page == "loot", "with the page that was open: " .. tostring(r.worst.page))
+    check(r.mine and r.mine.maxShare > 0, "the addon's share is counted: " .. tostring(r.mine and r.mine.maxShare))
+    local shown
+    local show = ns.Probe.ShowText
+    ns.Probe.ShowText = function(text) shown = text end
+    slash("perf frames")
+    check(shown and shown:find("worst frame 85.0 ms", 1, true) and shown:find("loot", 1, true), "the report: " .. tostring(shown))
+    shown = nil
+    slash("perf")
+    check(shown and shown:find("Whole frames", 1, true), "/talod perf shows the frames too while watching")
+    ns.Probe.ShowText = show
+    -- Nothing saved.
+    for k in pairs(TALODDB) do check(keys[k], "no saved key added: " .. tostring(k)) end
+    slash("perf frames off")
+    check(not D.WatchFrames() and D.FrameReport() == nil, "off stops it")
+    debugprofilestop = nil
+end

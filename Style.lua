@@ -110,9 +110,14 @@ local ROLES = {
     tab = { face = "body", size = 13, color = "t3" }, body = { face = "body", size = 12, color = "t2" },
     meta = { face = "body", size = 11, color = "t3" }, label = { face = "body", size = 10, color = "t4" },
     figure = { face = "body", size = 17, color = "t1" },
+    -- The Loot page's picture parts: a banner headline, a screen headline / big figure,
+    -- item names in item rows and slots, the gain figure.
+    display = { face = "title", size = 30, color = "white", rgb = { 1, 1, 1 } }, hero = { face = "title", size = 22, color = "t1" },
+    itemName = { face = "body", size = 13, color = "t1" }, gain = { face = "body", size = 15, color = "t1" },
 }
 local CLASSIC_FONTS = { title = "GameFontNormalLarge", cardTitle = "GameFontNormal", tab = "GameFontNormal",
-    body = "GameFontHighlightSmall", meta = "GameFontDisableSmall", label = "GameFontNormalSmall", figure = "GameFontNormalLarge" }
+    body = "GameFontHighlightSmall", meta = "GameFontDisableSmall", label = "GameFontNormalSmall", figure = "GameFontNormalLarge",
+    display = "GameFontNormalHuge", hero = "GameFontNormalLarge", itemName = "GameFontHighlight", gain = "GameFontHighlight" }
 Style.FONTS = {}
 local fontObjects
 
@@ -162,7 +167,7 @@ local function ApplyFonts()
         local font = objects and objects[role]
         if font then
             pcall(font.SetFont, font, font.face, SizeOf(role), "")
-            local c = COLORS[r.color]
+            local c = r.rgb or COLORS[r.color]
             if font.SetTextColor then font:SetTextColor(c[1], c[2], c[3], 1) end
             if font.SetShadowColor then font:SetShadowColor(0, 0, 0, 0.85) end
             if font.SetShadowOffset then font:SetShadowOffset(1, -1) end
@@ -198,7 +203,10 @@ function Style.RefreshTones()
 end
 
 local lookName
+-- Goes up with every change of look (a tag set again to the same text and tone repaints then).
+local paintGen = 0
 function Style.SetLook(name)
+    paintGen = paintGen + 1
     local look = Style.LOOKS[name] or Style.LOOKS.ledger
     lookName = Style.LOOKS[name] and name or "ledger"
     CopyInto(COLORS, look.colors)
@@ -211,6 +219,31 @@ end
 
 function Style.Look() return lookName end
 function Style.IsLedger() return lookName == "ledger" end
+
+-- The "estimated / about" sign before a gain, chosen here from the look and nowhere else:
+-- U+2248 where the ledger's body face (Arial Narrow) draws it; "~" wherever the classic
+-- templates' Friz Quadrata is in use (its U+2248 sits low and small and reads as "--").
+-- A line redrawn on every refresh picks between two written-out texts (no string made per
+-- refresh): Style.Approx() == "~" and "... ~ ..." or "... U+2248 ...".
+function Style.Approx()
+    if lookName == "ledger" and type(Style.FONTS.body) ~= "string" then return "\226\137\136" end
+    return "~"
+end
+
+-- An arrow inside a label: "down" (a dropdown's mark) or "right". The ledger's
+-- body face (Arial Narrow) has the characters; the classic look's Friz Quadrata
+-- does not (they print as an empty box there), so it gets the game's own small
+-- arrow textures inline, present on both clients.
+local ARROW_CHAR = { down = "\226\150\190", right = "\226\134\146", check = "\226\156\147" }
+-- The classic face (Friz Quadrata) has none of these characters: the game's own small textures.
+local ARROW_TEX = { down = "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up", right = "Interface\\ChatFrame\\ChatFrameExpandArrow",
+    check = "Interface\\Buttons\\UI-CheckBox-Check" }
+function Style.Arrow(kind)
+    kind = kind or "down"
+    if lookName == "ledger" then return ARROW_CHAR[kind] or "" end
+    local tex = ARROW_TEX[kind]
+    return tex and ("|T" .. tex .. ":12:12|t") or ""
+end
 
 -- The saved settings that shape the look: classicLook, textSize, compactRows.
 -- Main runs it before any window is built; a change later reaches windows
@@ -372,23 +405,23 @@ end
 Style.Thin = Thin
 
 -- 1 px border; frame:SetBorderColor(r, g, b, a) recolors it.
-function Style.Border(f, c)
+-- bare: no SetBorderColor on the frame (the caller colours the edges it gets back itself).
+local BORDER_EDGES = { { "TOPLEFT", "TOPRIGHT", true }, { "BOTTOMLEFT", "BOTTOMRIGHT", true },
+    { "TOPLEFT", "BOTTOMLEFT", false }, { "TOPRIGHT", "BOTTOMRIGHT", false } }
+function Style.Border(f, c, bare)
     local edges = {}
-    for i, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+    for i = 1, 4 do
+        local e = BORDER_EDGES[i]
         local t = Texture(f, "BORDER", c)
-        if side == "TOP" or side == "BOTTOM" then
-            Thin(t, true)
-            t:SetPoint(side .. "LEFT")
-            t:SetPoint(side .. "RIGHT")
-        else
-            Thin(t, false)
-            t:SetPoint("TOP" .. side)
-            t:SetPoint("BOTTOM" .. side)
-        end
+        Thin(t, e[3])
+        t:SetPoint(e[1])
+        t:SetPoint(e[2])
         edges[i] = t
     end
-    f.SetBorderColor = function(_, r, g, b, a)
-        for _, t in ipairs(edges) do t:SetColorTexture(r, g, b, a or 1) end
+    if not bare then
+        f.SetBorderColor = function(_, r, g, b, a)
+            for _, t in ipairs(edges) do t:SetColorTexture(r, g, b, a or 1) end
+        end
     end
     return edges
 end
@@ -553,6 +586,7 @@ end
 -- A glyph region: g:SetGlyph(name), g:SetTone(tone). Returns a texture, or
 -- a font string where the atlas is missing (same two methods).
 function Style.Glyph(parent, name, size, tone, layer)
+    if Style.GLYPHS2 and Style.GLYPHS2[name] then return Style.Glyph2(parent, name, size, tone, layer) end
     size = size or 14
     local g
     if Style.HasMedia() then
@@ -632,65 +666,87 @@ local TONE_SHAPE = { safe = "circle", threshold = "triangle", danger = "diamond"
 local TAG_FILL = { safe = 0.16, threshold = 0.16, danger = 0.22, good = 0.15, bad = 0.15, compare = 0.17 }
 local TAG_H = 15
 
-function Style.Tag(parent)
+-- opts.brightUnknown: the roll note's unknown tag: the "?" bold
+-- in the unknown tone itself, the hatch at 28% of it, a 1 unit rim at 60%, so the "?" is the
+-- brightest thing in the tag. Same size.
+-- The tag's methods, one of each for every tag (a tag makes no functions of its own).
+-- maxW: the room it has (a list column); a longer tag is cut with "..." inside it (tag.cut),
+-- never drawn over its neighbour.
+local function TagSet(self, text, tone, shape, maxW)
+    text = text ~= nil and tostring(text) or ""
+    tone = tone or "plain"
+    local c = Style.ToneColor(tone)
+    -- Set again to what it shows (a redraw, a tile's fit steps): nothing to do. The colour table
+    -- (another under the colour-blind palette) and the look are part of what it shows.
+    local mark = type(shape) ~= "string" and (paintGen * 2 + (shape == false and 1 or 0)) or nil
+    if mark and self.setMark == mark and self.setColor == c and self.value == text and self.tone == tone
+        and self.setMaxW == maxW then return self end
+    self.setMark, self.setColor, self.setMaxW = mark, c, maxW
+    self.value, self.tone = text, tone
+    if shape == nil then shape = TONE_SHAPE[tone] end
+    if tone == "unknown" then
+        shape = false
+        Style.Hatch(self.bg, self.brightUnknown and 0.28 or 0.5)
+        if not self.edges then self.edges = Style.Border(self, c, true) end
+        for _, e in ipairs(self.edges) do
+            e:SetColorTexture(c[1], c[2], c[3], 0.6)
+            e:Show()
+        end
+        text = (text == "" or text == "?") and "?" or ("? " .. text)
+    else
+        if self.edges then for _, e in ipairs(self.edges) do e:Hide() end end
+        if tone == "accent" then Fill(self.bg, COLORS.accent)
+        elseif tone == "plain" then self.bg:SetColorTexture(1, 1, 1, 0.09)
+        else self.bg:SetColorTexture(c[1], c[2], c[3], TAG_FILL[tone] or 0.16) end
+    end
+    local glyph = shape and Style.HasMedia() and shape
+    if glyph then
+        if not self.shape then self.shape = Style.Glyph(self, glyph, 7) self.shape:SetPoint("LEFT", 5, 0) end
+        self.shape:SetGlyph(glyph)
+        self.shape:SetTone(c)
+        self.shape:Show()
+    elseif self.shape then
+        self.shape:Hide()
+    end
+    local tc = tone == "accent" and COLORS.onAccent or c
+    local bold = self.brightUnknown and tone == "unknown"
+    if bold and not self.boldFont then
+        -- The heavier face (Friz) at the meta size: bold without an outline.
+        local _, size = self.text:GetFont()
+        local fo = Style.SizedFont("title", math.floor((size or 11) + 0.5))
+        if fo and self.text.SetFontObject then pcall(self.text.SetFontObject, self.text, fo) end
+        self.boldFont = true
+    end
+    self.text:SetTextColor(tc[1], tc[2], tc[3], 1)
+    self.text:ClearAllPoints()
+    self.text:SetPoint("LEFT", glyph and 16 or 5, 0)
+    self.text:SetText(text)
+    self.shown = text
+    local pad = 10 + (glyph and 11 or 0)
+    if self.cut then
+        self.cut = nil
+        self.text:SetWidth(0)
+    end
+    local w = (self.text:GetStringWidth() or 0) + pad
+    if maxW and w > maxW then
+        self.cut = true
+        if self.text.SetWordWrap then self.text:SetWordWrap(false) end
+        self.text:SetWidth(math.max(1, maxW - pad))
+        w = maxW
+    end
+    self:SetWidth(math.max(TAG_H, math.floor(w + 0.5)))
+    return self
+end
+local function TagGetText(self) return self.shown end
+function Style.Tag(parent, opts)
     local tag = CreateFrame("Frame", nil, parent)
+    tag.brightUnknown = type(opts) == "table" and opts.brightUnknown or nil
     tag:SetHeight(TAG_H)
     tag.bg = Texture(tag, "BACKGROUND")
     tag.bg:SetAllPoints()
     tag.text = Text(tag, "meta")
     tag.text:SetPoint("LEFT", 5, 0)
-    -- maxW: the room it has (a list column); a longer tag is cut with "..."
-    -- inside it (tag.cut), never drawn over its neighbour.
-    function tag:Set(text, tone, shape, maxW)
-        text = text ~= nil and tostring(text) or ""
-        tone = tone or "plain"
-        self.value, self.tone = text, tone
-        local c = Style.ToneColor(tone)
-        if shape == nil then shape = TONE_SHAPE[tone] end
-        if tone == "unknown" then
-            shape = false
-            Style.Hatch(self.bg, 0.5)
-            if not self.edges then self.edges = Style.Border(self, c) end
-            for _, e in ipairs(self.edges) do e:Show() end
-            self:SetBorderColor(c[1], c[2], c[3], 0.6)
-            text = (text == "" or text == "?") and "?" or ("? " .. text)
-        else
-            if self.edges then for _, e in ipairs(self.edges) do e:Hide() end end
-            if tone == "accent" then Fill(self.bg, COLORS.accent)
-            elseif tone == "plain" then self.bg:SetColorTexture(1, 1, 1, 0.09)
-            else self.bg:SetColorTexture(c[1], c[2], c[3], TAG_FILL[tone] or 0.16) end
-        end
-        local glyph = shape and Style.HasMedia() and shape
-        if glyph then
-            if not self.shape then self.shape = Style.Glyph(self, glyph, 7) self.shape:SetPoint("LEFT", 5, 0) end
-            self.shape:SetGlyph(glyph)
-            self.shape:SetTone(c)
-            self.shape:Show()
-        elseif self.shape then
-            self.shape:Hide()
-        end
-        local tc = tone == "accent" and COLORS.onAccent or c
-        self.text:SetTextColor(tc[1], tc[2], tc[3], 1)
-        self.text:ClearAllPoints()
-        self.text:SetPoint("LEFT", glyph and 16 or 5, 0)
-        self.text:SetText(text)
-        self.shown = text
-        local pad = 10 + (glyph and 11 or 0)
-        if self.cut then
-            self.cut = nil
-            self.text:SetWidth(0)
-        end
-        local w = (self.text:GetStringWidth() or 0) + pad
-        if maxW and w > maxW then
-            self.cut = true
-            if self.text.SetWordWrap then self.text:SetWordWrap(false) end
-            self.text:SetWidth(math.max(1, maxW - pad))
-            w = maxW
-        end
-        self:SetWidth(math.max(TAG_H, math.floor(w + 0.5)))
-        return self
-    end
-    function tag:GetText() return self.shown end
+    tag.Set, tag.GetText = TagSet, TagGetText
     return tag
 end
 
@@ -922,8 +978,10 @@ function Style.Tabs(parent, defs, onSelect, width)
     end
     local function Width(b)
         if fixed then return fixed end
-        local w = math.max(40, b.text:GetStringWidth() or 60) + 20
-        if b.tag and b.tag:IsShown() then w = w + (b.tag:GetWidth() or 0) + 6 end
+        local tw = b.text:GetStringWidth() or 60
+        -- With a tag: label, 6, tag, inside the tab's 10 a side (the tag sits right after the label).
+        if b.tag and b.tag:IsShown() then return math.floor(10 + tw + 6 + (b.tag:GetWidth() or 0) + 10 + 0.5) end
+        local w = math.max(40, tw) + 20
         return math.floor(w + 0.5)
     end
     function tabs:Layout()
@@ -938,9 +996,11 @@ function Style.Tabs(parent, defs, onSelect, width)
             b.text:ClearAllPoints()
             if b.tag and b.tag:IsShown() then
                 b.text:SetPoint("LEFT", 10, 0)
+                b.text:SetWidth(math.ceil(b.text:GetStringWidth() or 60))
                 b.tag:ClearAllPoints()
                 b.tag:SetPoint("LEFT", b.text, "RIGHT", 6, 0)
             else
+                b.text:SetWidth(0)
                 b.text:SetAllPoints()
             end
             x = x + w + (ledger and 2 or 4)
@@ -1075,6 +1135,10 @@ function Style.Chips(parent, defs, onToggle)
     function c:Layout()
         local x = 0
         for _, b in ipairs(self.chips) do
+          if b.hidden then
+            b:Hide()
+          else
+            b:Show()
             local w = (b.text:GetStringWidth() or 40) + 14
             if (b.count:GetText() or "") ~= "" then w = w + (b.count:GetStringWidth() or 10) + 5 end
             w = math.floor(w + 0.5)
@@ -1082,8 +1146,14 @@ function Style.Chips(parent, defs, onToggle)
             b:ClearAllPoints()
             b:SetPoint("TOPLEFT", x, 0)
             x = x + w + 4
+          end
         end
         self:SetWidth(math.max(1, x - 4))
+    end
+    -- A chip left out of the row (and its place) or put back.
+    function c:SetChipShown(key, on)
+        for _, b in ipairs(self.chips) do if b.key == key then b.hidden = not on end end
+        self:Layout()
     end
     function c:SetOn(key, on)
         for _, b in ipairs(self.chips) do if b.key == key then b.on = on and true or false Paint(b) end end
@@ -1212,13 +1282,36 @@ function Style.Card(parent, title)
     card.content:SetPoint("TOPLEFT", 4, -(head + 4))
     card.content:SetPoint("BOTTOMRIGHT", -4, 4)
 
+    -- The classic look stacks the sub line under the title (a 44 header). A card whose
+    -- heading must stay one line puts the sub after the title there too, in a 28 header.
+    function card:OneLine()
+        if ledger or self.oneLine then return end
+        local h = 28
+        self.oneLine = h
+        self.title:ClearAllPoints()
+        self.title:SetPoint("LEFT", self, "TOPLEFT", 10, -h / 2)
+        if self.title.SetWordWrap then self.title:SetWordWrap(false) end
+        self.sub:ClearAllPoints()
+        self.sub:SetPoint("LEFT", self.title, "RIGHT", 8, 0)
+        self.sub:SetPoint("RIGHT", self.link or self, self.link and "LEFT" or "TOPRIGHT", self.link and -8 or -10, self.link and 0 or -h / 2)
+        if self.sub.SetWordWrap then self.sub:SetWordWrap(false) end
+        line:ClearAllPoints()
+        line:SetPoint("TOPLEFT", 1, -h)
+        line:SetPoint("TOPRIGHT", -1, -h)
+        self.content:SetPoint("TOPLEFT", 4, -(h + 4))
+        if self.link then
+            self.link:ClearAllPoints()
+            self.link:SetPoint("RIGHT", self, "TOPRIGHT", -8, -h / 2)
+        end
+    end
+
     function card:SetLink(label, onClick)
         if not self.link then
             self.link = CreateFrame("Button", nil, self)
             self.link:SetHeight(18)
             self.link.text = Text(self.link, ledger and "body" or "GameFontNormalSmall", "RIGHT")
             self.link.text:SetAllPoints()
-            self.link:SetPoint("RIGHT", self, "TOPRIGHT", -8, ledger and -head / 2 or -16)
+            self.link:SetPoint("RIGHT", self, "TOPRIGHT", -8, (ledger and -head / 2) or (self.oneLine and -self.oneLine / 2) or -16)
             self.link:SetScript("OnEnter", function(b) b.text:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3]) end)
             self.link:SetScript("OnLeave", function(b) b.text:SetTextColor(COLORS.accentHi[1], COLORS.accentHi[2], COLORS.accentHi[3]) end)
         end
@@ -1227,19 +1320,24 @@ function Style.Card(parent, title)
         self.link:SetWidth(math.floor((self.link.text:GetStringWidth() or 60) + 4.5))
         self.link:SetScript("OnClick", onClick)
         self.link:SetShown(label ~= nil and label ~= "")
-        if ledger then self.sub:SetPoint("RIGHT", self.link, "LEFT", -8, 0) end
+        if ledger or self.oneLine then self.sub:SetPoint("RIGHT", self.link, "LEFT", -8, 0) end
     end
 
+    -- The foot wraps (three lines at most: the classic face is wider) and the content ends above it, never under it.
     function card:SetFoot(text)
         if not self.foot then
             self.foot = Text(self, "meta")
+            if self.foot.SetWordWrap then self.foot:SetWordWrap(true) end
+            if self.foot.SetMaxLines then self.foot:SetMaxLines(3) end
+            self.foot:SetJustifyH("LEFT")
             self.foot:SetPoint("BOTTOMLEFT", 8, 5)
             self.foot:SetPoint("BOTTOMRIGHT", -8, 5)
         end
         self.foot:SetText(text or "")
         local on = text ~= nil and text ~= ""
         self.foot:SetShown(on)
-        self.content:SetPoint("BOTTOMRIGHT", -4, on and 20 or 4)
+        local h = on and math.min(3 * 13, math.max(11, math.ceil(self.foot:GetStringHeight() or 11))) or 0
+        self.content:SetPoint("BOTTOMRIGHT", -4, on and (h + 9) or 4)
     end
     return card
 end
@@ -2165,6 +2263,8 @@ function Style.SearchBox(parent, onChange, hint)
     return box
 end
 
+local LIST_FIRST_MS = 1.0
+local firstFrame, firstStart   -- the frame (GetTime) whose new-row share is being spent, and its start
 function Style.List(parent, opts)
     opts = opts or {}
     local ROW = Style.ROW
@@ -2226,10 +2326,11 @@ function Style.List(parent, opts)
     end
 
     -- New titles for the fixed title row (a column that changes meaning).
-    function list:SetColumns(columns)
+    -- noDraw: the caller draws next (SetItems), so one draw does both.
+    function list:SetColumns(columns, noDraw)
         opts.columns = columns
         self.layoutVer = self.layoutVer + 1
-        self:Draw()
+        if not noDraw then self:Draw() end
     end
 
     function list:SortBy(id, col)
@@ -2282,6 +2383,8 @@ function Style.List(parent, opts)
         r.bg = Texture(r, "BACKGROUND")
         r.bg:SetAllPoints()
         r.text = Text(r, ledger and "body" or "GameFontHighlightSmall")
+        if r.text.SetWordWrap then r.text:SetWordWrap(false) end
+        if r.text.SetMaxLines then r.text:SetMaxLines(1) end
         r.cols = {}
         local hl = r:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints()
@@ -2504,13 +2607,18 @@ function Style.List(parent, opts)
             local fs = r.cols[c]
             -- A tag cell ({ tag, tone } or ns.UNKNOWN): drawn as a tag, never as an empty string.
             local tagged = type(value) == "table"
-            if w and value ~= nil and not tagged and not fs then fs = Text(r, ledger and "body" or "GameFontHighlightSmall", "RIGHT") r.cols[c] = fs end
+            if w and value ~= nil and not tagged and not fs then
+                fs = Text(r, ledger and "body" or "GameFontHighlightSmall", "RIGHT")
+                if fs.SetWordWrap then fs:SetWordWrap(false) end
+                if fs.SetMaxLines then fs:SetMaxLines(1) end
+                r.cols[c] = fs
+            end
             local cs = st.cols[c]
             if not cs then cs = {} st.cols[c] = cs end
             r.colTags = r.colTags or {}
             local tag = r.colTags[c]
             if w and tagged and not tag then tag = Style.Tag(r) r.colTags[c] = tag end
-            if tag then SetShownOnce(cs, "tagShown", tag, w ~= nil and tagged) end
+            if tag then SetShownOnce(cs, "tagShown", tag, (w and tagged) and true or false) end
             if w and tagged then
                 local tt, tone = "?", "unknown"
                 if value ~= ns.UNKNOWN then tt, tone = value.tag, value.tone end
@@ -2522,17 +2630,21 @@ function Style.List(parent, opts)
                     tag:SetPoint("RIGHT", -right, 0)
                 end
             end
-            local on = w ~= nil and value ~= nil and not tagged
+            -- w false: a column left out at this width (nothing drawn there).
+            local on = (w and value ~= nil and not tagged) and true or false
             if fs then SetShownOnce(cs, "shown", fs, on) end
             if on then
-                if cs.right ~= right then
-                    cs.right = right
+                -- A cell is boxed by both its edges (its column's): the text is cut inside the box,
+                -- never drawn over the next column or the name. A title may run a little past a
+                -- narrow column (its own width).
+                local width = titled and 0 or w
+                if cs.right ~= right or cs.width ~= width then
+                    cs.right, cs.width = right, width
                     fs:ClearAllPoints()
                     fs:SetPoint("RIGHT", -right, 0)
+                    if width > 0 then fs:SetPoint("LEFT", r, "RIGHT", -(right + width), 0) end
+                    fs:SetWidth(width)
                 end
-                -- A title may run a little past a narrow column (0 = its own width).
-                local width = titled and 0 or w
-                if cs.width ~= width then cs.width = width fs:SetWidth(width) end
                 local text = (titled and value ~= "") and TitleText(item, c, value) or value
                 if cs.text ~= text then cs.text = text fs:SetText(text) end
             end
@@ -2650,10 +2762,26 @@ function Style.List(parent, opts)
         local h = (self:GetHeight() or 0) - self.top
         if h < ROW and not self.retry and C_Timer and C_Timer.After then
             self.retry = true
-            C_Timer.After(0, function() self.retry = nil if self:IsVisible() and (self:GetHeight() or 0) - self.top >= ROW then self:Draw() end end)
+            ns.After(0, function() self.retry = nil if self:IsVisible() and (self:GetHeight() or 0) - self.top >= ROW then self:Draw() end end)
         end
         local count = h >= ROW and math.floor(h / ROW) or (opts.fallbackRows or 30)
-        while built < count do built = built + 1; self.rows[built] = MakeRow(built) end
+        -- New rows (made, then laid out for the first time) cost the most: past LIST_FIRST_MS of
+        -- them in one draw, the rest wait a frame (see the end of Draw).
+        local clock = debugprofilestop
+        -- The share is per frame, for every list drawn in it (a list drawn twice in one frame,
+        -- new titles then new rows, does not get it twice).
+        local t0 = clock and clock()
+        if t0 then
+            local now = GetTime and GetTime()
+            if now ~= firstFrame then firstFrame, firstStart = now, t0 end
+            t0 = firstStart
+        end
+        local later = false
+        while built < count do
+            if t0 and built > 0 and clock() - t0 > LIST_FIRST_MS then later = true break end
+            built = built + 1
+            self.rows[built] = MakeRow(built)
+        end
         self.visible = count
         self.offset = math.max(0, math.min(self.offset, #self.items - count))
         local bar = PlaceBar(count)
@@ -2683,10 +2811,17 @@ function Style.List(parent, opts)
             if not head.drawn then head.drawn = true head:Show() end
             Layout(head, self.headItem, 0)
         end
+        -- A row laid out for the first time builds its cells: past LIST_FIRST_MS of those in one
+        -- draw, the rest wait a frame (hidden, no item: a click finds nothing), so a long first
+        -- draw never takes one long frame. Rows drawn before are always laid out.
         for i, r in ipairs(self.rows) do
             local item = i <= count and self.items[i + self.offset] or nil
+            if item and not r.laidOut and t0 and clock() - t0 > LIST_FIRST_MS then
+                item, later = nil, true
+            end
             r.item = item
             if item then
+                r.laidOut = true
                 -- A row keeps its slot (index i): re-anchored only when the top
                 -- or the scrollbar's side moved.
                 if r.anchorTop ~= self.top or r.anchorRight ~= right then
@@ -2702,6 +2837,24 @@ function Style.List(parent, opts)
                 r:Hide()
             end
         end
+        if later then
+            -- The next frame (never this one: GetTime moves once per frame).
+            local at = GetTime and GetTime()
+            self.later = self.later or CreateFrame("Frame", nil, self)
+            self.later:SetScript("OnUpdate", function(f)
+                if GetTime and GetTime() == at then return end
+                f:SetScript("OnUpdate", nil)
+                -- Counted in the addon's work of the frame (the background runner leaves a frame
+                -- that is full) and its share (/talod perf frames).
+                local D = ns.Data
+                local spend = D and D.SpendBegin and D.SpendBegin()
+                local work = D and D.WorkBegin and D.WorkBegin()
+                if self:IsVisible() then self:Draw() end
+                if work ~= nil then D.WorkEnd(work) end
+                if spend ~= nil then D.SpendEnd(spend) end
+            end)
+        end
+        self.building = later or nil
     end
 
     -- Search and time range: a section header stays only above rows that
@@ -2712,7 +2865,7 @@ function Style.List(parent, opts)
     -- SEARCH_IN_FRAME rows reads them in a background job first; its last
     -- results stay shown meanwhile, and it filters once they are read.
     local SEARCH_IN_FRAME = 300
-    local searchJob = "list:search:" .. tostring(list):gsub("^table: ", "")
+    local searchJob = "list:search:" .. ns.ObjectId(list)
     local searchRead, searchPending      -- the rows read for searching; being read
     local function SearchReady(items)
         if searchRead == items or #items <= SEARCH_IN_FRAME then return true end
@@ -2729,7 +2882,7 @@ function Style.List(parent, opts)
                 if searchPending ~= items then return end
                 searchPending, searchRead = nil, items
                 local function Land() if list.search ~= "" then list:Redo() end end
-                if C_Timer and C_Timer.After then C_Timer.After(0, Land) end
+                if C_Timer and C_Timer.After then ns.After(0, Land) end
             end, nil, { budget = D.UI_BUDGET })
         end
         return false
@@ -2888,7 +3041,7 @@ function Style.List(parent, opts)
     -- frame. Meanwhile the list shows its last order when that holds the same
     -- rows, else the rows as given; it redraws when the job lands.
     local SORT_IN_FRAME = 300
-    local sortJob = "list:sort:" .. tostring(list):gsub("^table: ", "")
+    local sortJob = "list:sort:" .. ns.ObjectId(list)
     local pending
     local function SameRows(a, b)
         if not a or #a ~= #b then return false end
@@ -2915,7 +3068,7 @@ function Style.List(parent, opts)
                     sortedFrom, sortedVer, sortedOut = p.from, p.ver, out
                     -- Drawn on the next frame, outside the job's thread.
                     local function Land() if list.all == p.from and list.sortVer == p.ver then list:Redo() end end
-                    if C_Timer and C_Timer.After then C_Timer.After(0, Land) end
+                    if C_Timer and C_Timer.After then ns.After(0, Land) end
                 end, nil, { budget = D.UI_BUDGET })
             end
             -- The same table (a column clicked, keys formatted again): its last
@@ -3263,4 +3416,907 @@ function Style.ContextMenu(owner, menu)
     ctx:Show()
     ctx.list:SetItems(rows)
     return ctx
+end
+
+---------------------------------------------------------------------------
+-- Picture parts (the Loot page; build spec sections 3 and 4). Built once
+-- here so no screen hand-rolls them: ArtBand, ArtTile, Portrait, ItemRow,
+-- ItemRowCompact, GainText, the second glyph sheet (star, chest) and a
+-- text role at another size.
+---------------------------------------------------------------------------
+local sizedFonts = {}
+
+-- The font of a role at another size (the banner name at 24, tile names at
+-- 14). Classic look: the role's template, unsized.
+function Style.SizedFont(role, size)
+    local base = Style.FONTS[role]
+    local r = ROLES[role]
+    if not (r and size) or size == r.size then return base end
+    if type(base) ~= "table" or type(CreateFont) ~= "function" then return base end
+    local key = role .. tostring(size)
+    local f = sizedFonts[key]
+    if not f then
+        local ok, made = pcall(CreateFont, ns.FRAME .. "Font_" .. key)
+        if not ok or not made then return base end
+        f = made
+        sizedFonts[key] = f
+    end
+    local file = base.face
+    if not file and base.GetFont then file = (base:GetFont()) end
+    pcall(f.SetFont, f, file, size, "")
+    local c = r.rgb or COLORS[r.color]
+    if c and f.SetTextColor then f:SetTextColor(c[1], c[2], c[3], 1) end
+    if f.SetShadowColor then f:SetShadowColor(0, 0, 0, 0.85) end
+    if f.SetShadowOffset then f:SetShadowOffset(1, -1) end
+    f.role, f.roleSize = role, size
+    return f
+end
+
+-- A font string of a role at a size; fs.role / fs.roleSize say which.
+function Style.TextAt(parent, role, size, justify)
+    local fs = Text(parent, Style.SizedFont(role, size), justify)
+    fs.role, fs.roleSize = role, size or (ROLES[role] and ROLES[role].size)
+    return fs
+end
+
+-- A card without a header: the raise fill and the card edge.
+function Style.Panel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p.bg = Texture(p, "BACKGROUND", lookName == "ledger" and COLORS.raise or COLORS.card)
+    p.bg:SetAllPoints()
+    Style.Border(p, COLORS.cardBorder)
+    return p
+end
+
+-- A gradient of one colour between two alphas. orientation "HORIZONTAL":
+-- min = left, max = right; "VERTICAL": min = bottom, max = top. tex.gradient
+-- keeps what was asked (tests, traces). A client with neither gradient call
+-- gets a flat fill at the mean alpha.
+function Style.Gradient(tex, orientation, minA, maxA, c)
+    c = c or { 0, 0, 0 }
+    tex:SetTexture(WHITE)
+    tex.gradient = { orientation = orientation, min = { c[1], c[2], c[3], minA }, max = { c[1], c[2], c[3], maxA } }
+    local done = false
+    if CreateColor and tex.SetGradient then
+        done = pcall(tex.SetGradient, tex, orientation, CreateColor(c[1], c[2], c[3], minA), CreateColor(c[1], c[2], c[3], maxA))
+    end
+    if not done and tex.SetGradientAlpha then
+        done = pcall(tex.SetGradientAlpha, tex, orientation, c[1], c[2], c[3], minA, c[1], c[2], c[3], maxA)
+    end
+    if not done then
+        tex:SetColorTexture(c[1], c[2], c[3], (minA + maxA) / 2)
+        tex.gradient.flat = true
+    end
+    return tex
+end
+
+-- Crops a picture so it covers w x h, keeping its aspect. crop = { left,
+-- right, top, bottom of the picture inside the file, the aspect of that
+-- part, where the kept height sits (0 top .. 1 bottom) }.
+function Style.Cover(tex, crop, w, h)
+    local l, r, t, b, aspect, keepY = crop[1], crop[2], crop[3], crop[4], crop[5], crop[6]
+    w, h = math.max(1, w or 1), math.max(1, h or 1)
+    local target = w / h
+    if aspect > target then
+        local cut = (r - l) * (1 - target / aspect) / 2
+        l, r = l + cut, r - cut
+    else
+        local keep = (b - t) * aspect / target
+        t = t + ((b - t) - keep) * (keepY or 0.5)
+        b = t + keep
+    end
+    tex:SetTexCoord(l, r, t, b)
+    tex.cover = { l, r, t, b }
+end
+
+-- Tags in a row from an anchor: dir "right" (left to right) or "left".
+-- A spec with optional = true is left out when the tags do not all fit the owner's width.
+local function PlaceTags(owner, pool, specs, point, x, y, dir, gap)
+    pool.n = 0
+    specs = specs or {}
+    local skip = false
+    local any = false
+    for _, spec in ipairs(specs) do if spec.optional then any = true break end end
+    local room = any and owner.GetWidth and owner:GetWidth() or 0
+    -- Optional tags are left out one at a time, the first first, until the rest fit.
+    local drop = 0
+    if room and room > 0 then
+        local w = -gap
+        for i, spec in ipairs(specs) do
+            local tag = pool[i]
+            if not tag then tag = Style.Tag(owner) pool[i] = tag end
+            tag:Set(spec[1] or spec.text, spec[2] or spec.tone, spec.shape == nil and false or spec.shape)
+            w = w + (tag:GetWidth() or 0) + gap
+        end
+        for i, spec in ipairs(specs) do
+            if w <= room then break end
+            if spec.optional then
+                drop = drop + 1
+                w = w - (pool[i]:GetWidth() or 0) - gap
+            end
+        end
+        skip = drop > 0
+    end
+    -- Measured and none left out: each tag already holds its spec (set above), not set again.
+    local set = not (room and room > 0 and drop == 0)
+    local prev, n, opt = nil, 0, 0
+    for _, spec in ipairs(specs) do
+        if spec.optional then opt = opt + 1 end
+        if not (skip and spec.optional and opt <= drop) then
+            n = n + 1
+            local tag = pool[n]
+            if not tag then tag = Style.Tag(owner) pool[n] = tag end
+            if set then tag:Set(spec[1] or spec.text, spec[2] or spec.tone, spec.shape == nil and false or spec.shape) end
+            tag:ClearAllPoints()
+            if not prev then tag:SetPoint(point, x, y)
+            elseif dir == "left" then tag:SetPoint("RIGHT", prev, "LEFT", -gap, 0)
+            else tag:SetPoint("LEFT", prev, "RIGHT", gap, 0) end
+            tag:Show()
+            prev = tag
+            pool.n = n
+        end
+    end
+    for i = n + 1, #pool do pool[i]:Hide() end
+    return prev
+end
+
+local function SetArtOn(owner, spec, w, h)
+    local tex = owner.art
+    owner.artSpec = spec
+    local shown = false
+    if type(spec) == "function" then
+        shown = spec(tex, w, h) and true or false
+    elseif spec ~= nil and spec ~= false then
+        local ok, loaded = pcall(tex.SetTexture, tex, spec)
+        shown = ok and loaded == true
+        if shown then Style.Cover(tex, owner.crop or { 0, 1, 0, 1, 4 / 3, 0.62 }, w, h) end
+    end
+    tex:SetShown(shown)
+    owner.hasArt = shown
+    return shown
+end
+
+---------------------------------------------------------------------------
+-- Art band: a picture with the gradient shades and text on its lower left.
+--   band:Set({ art, kicker, name, nameSize, meta, line2, tags = { { text, tone } },
+--   buttons = { button, ... } })   (buttons made by the caller, parent = band)
+--   art: a function(texture, w, h) -> true when it drew, or a file / file id, or nil.
+-- opts.strip: the 34 high one-line strip (name, meta, buttons; Shade 1 only).
+---------------------------------------------------------------------------
+Style.BAND_SHADE = { width = 0.68, height = 0.48, left = 0.86, bottom = 0.62 }
+
+function Style.ArtBand(parent, opts)
+    opts = opts or {}
+    local S = Style.BAND_SHADE
+    local b = CreateFrame("Frame", nil, parent)
+    b.strip = opts.strip and true or false
+    b.base = Texture(b, "BACKGROUND", COLORS.band)
+    b.base:SetAllPoints()
+    Style.Border(b, COLORS.lineStrong)
+    b.art = b:CreateTexture(nil, "BORDER")
+    b.art:SetPoint("TOPLEFT", 1, -1)
+    b.art:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.art:Hide()
+    b.shade1 = b:CreateTexture(nil, "ARTWORK")
+    Style.Gradient(b.shade1, "HORIZONTAL", S.left, 0)
+    b.shade1:SetPoint("TOPLEFT", 1, -1)
+    b.shade1:SetPoint("BOTTOMLEFT", 1, 1)
+    b.shade2 = b:CreateTexture(nil, "ARTWORK")
+    Style.Gradient(b.shade2, "VERTICAL", S.bottom, 0)
+    b.shade2:SetPoint("BOTTOMLEFT", 1, 1)
+    b.shade2:SetPoint("BOTTOMRIGHT", -1, 1)
+    b.kicker = Text(b, "label")
+    b.kicker:SetTextColor(COLORS.brass[1], COLORS.brass[2], COLORS.brass[3])
+    b.name = Style.TextAt(b, b.strip and "cardTitle" or "display", b.strip and 15 or 30)
+    if b.strip then b.name:SetTextColor(1, 1, 1) end
+    b.meta = Text(b, b.strip and "meta" or "body")
+    b.line2 = Text(b, "body")
+    b.tagRow = CreateFrame("Frame", nil, b)
+    b.tagRow:SetHeight(15)
+    b.tagPool, b.shownButtons = {}, {}
+    for _, t in ipairs({ b.kicker, b.name, b.meta, b.line2 }) do t:SetDrawLayer("OVERLAY") end
+
+    function b:Layout()
+        local w, h = self:GetWidth() or 0, self:GetHeight() or 0
+        self.shade1:SetWidth(math.max(1, math.floor((w - 2) * S.width + 0.5)))
+        self.shade2:SetHeight(math.max(1, math.floor((h - 2) * S.height + 0.5)))
+        if self.artSpec ~= nil then SetArtOn(self, self.artSpec, w - 2, h - 2) end
+        self.shade2:SetShown(self.hasArt and not self.strip)
+    end
+    b:SetScript("OnSizeChanged", function(self) self:Layout() end)
+
+    function b:SetArt(spec, crop)
+        self.crop = crop
+        SetArtOn(self, spec, (self:GetWidth() or 2) - 2, (self:GetHeight() or 2) - 2)
+        self.shade2:SetShown(self.hasArt and not self.strip)
+        return self.hasArt
+    end
+
+    function b:Set(spec)
+        spec = spec or {}
+        self.spec = spec
+        self:SetArt(spec.art, spec.crop)
+        local hasTags = spec.tags and #spec.tags > 0
+        if self.strip then
+            self.name:ClearAllPoints()
+            self.name:SetPoint("LEFT", 10, 0)
+            self.name:SetText(spec.name or "")
+            self.meta:ClearAllPoints()
+            self.meta:SetPoint("LEFT", self.name, "RIGHT", 8, 0)
+            self.meta:SetText(spec.meta or "")
+            self.kicker:Hide()
+            self.line2:Hide()
+            self.tagRow:Hide()
+        else
+            if spec.nameSize then self.name:SetFontObject(Style.SizedFont("display", spec.nameSize)) self.name.roleSize = spec.nameSize end
+            -- Stacked upward from the bottom left: tags, line 2, meta, name, kicker.
+            local prev
+            local function Stack(region, on)
+                region:ClearAllPoints()
+                region:SetShown(on)
+                if not on then return end
+                if prev then region:SetPoint("BOTTOMLEFT", prev, "TOPLEFT", 0, 3)
+                else region:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 14, 10) end
+                if region ~= self.tagRow then region:SetPoint("RIGHT", self, "RIGHT", -14, 0) end
+                prev = region
+            end
+            self.tagRow:SetWidth(200)
+            Stack(self.tagRow, hasTags)
+            PlaceTags(self.tagRow, self.tagPool, hasTags and spec.tags or {}, "LEFT", 0, 0, "right", 4)
+            self.line2:SetText(spec.line2 or "")
+            Stack(self.line2, spec.line2 ~= nil and spec.line2 ~= "")
+            self.meta:SetText(spec.meta or "")
+            Stack(self.meta, spec.meta ~= nil and spec.meta ~= "")
+            self.name:SetText(spec.name or "")
+            Stack(self.name, true)
+            self.kicker:SetText(spec.kicker and string.upper(spec.kicker) or "")
+            Stack(self.kicker, spec.kicker ~= nil and spec.kicker ~= "")
+        end
+        for _, btn in ipairs(self.shownButtons) do btn:Hide() end
+        self.shownButtons = {}
+        local anchor
+        for _, btn in ipairs(spec.buttons or {}) do
+            btn:ClearAllPoints()
+            if not anchor then
+                if self.strip then btn:SetPoint("RIGHT", self, "RIGHT", -8, 0)
+                else btn:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -14, 10) end
+            else
+                btn:SetPoint("RIGHT", anchor, "LEFT", -6, 0)
+            end
+            btn:Show()
+            anchor = btn
+            self.shownButtons[#self.shownButtons + 1] = btn
+        end
+        self:Layout()
+    end
+    b:Layout()
+    return b
+end
+
+---------------------------------------------------------------------------
+-- Art tile: a Button with a picture, top and bottom gradients, the name at
+-- the top left, a level at the bottom left and tags at the bottom right.
+--   tile:Set({ art, name, sub, level, tags = { { text, tone } }, selected })
+-- tile.onEnter(self) / tile.onLeave(self): the caller's tooltip.
+---------------------------------------------------------------------------
+-- Do a tile's level text (its width plus the gap: levelW) and the tags placed fit its width w?
+local function TileTagsFit(self, w, levelW)
+    if w <= 0 then return true end
+    local used, pool = 0, self.tagPool
+    for i = 1, pool.n or 0 do used = used + (pool[i]:GetWidth() or 0) + 4 end
+    return levelW + used <= w - 16
+end
+function Style.ArtTile(parent)
+    local t = CreateFrame("Button", nil, parent)
+    t:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    t.base = Texture(t, "BACKGROUND", COLORS.band)
+    t.base:SetAllPoints()
+    Style.Border(t, COLORS.lineStrong)
+    t.art = t:CreateTexture(nil, "BORDER")
+    t.art:SetPoint("TOPLEFT", 1, -1)
+    t.art:SetPoint("BOTTOMRIGHT", -1, 1)
+    t.art:Hide()
+    t.topShade = t:CreateTexture(nil, "ARTWORK")
+    Style.Gradient(t.topShade, "VERTICAL", 0, 0.6)
+    t.topShade:SetPoint("TOPLEFT", 1, -1)
+    t.topShade:SetPoint("TOPRIGHT", -1, -1)
+    t.footShade = t:CreateTexture(nil, "ARTWORK")
+    Style.Gradient(t.footShade, "VERTICAL", 0.7, 0)
+    t.footShade:SetPoint("BOTTOMLEFT", 1, 1)
+    t.footShade:SetPoint("BOTTOMRIGHT", -1, 1)
+    t.bar = Texture(t, "OVERLAY", COLORS.accent)
+    t.bar:SetPoint("TOPLEFT", 1, -1)
+    t.bar:SetPoint("BOTTOMLEFT", 1, 1)
+    t.bar:SetWidth(3)
+    t.bar:Hide()
+    t.name = Style.TextAt(t, "cardTitle", 14)
+    t.name:SetDrawLayer("OVERLAY")
+    t.name:SetTextColor(1, 1, 1)
+    t.name:SetPoint("TOPLEFT", 8, -6)
+    t.name:SetPoint("RIGHT", -8, 0)
+    t.sub = Text(t, "body")
+    t.sub:SetDrawLayer("OVERLAY")
+    t.sub:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3])
+    t.sub:SetPoint("TOPLEFT", t.name, "BOTTOMLEFT", 0, -2)
+    t.sub:SetPoint("RIGHT", -8, 0)
+    t.level = Text(t, "body")
+    t.level:SetDrawLayer("OVERLAY")
+    t.level:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3])
+    t.level:SetPoint("BOTTOMLEFT", 8, 6)
+    t.tagPool = {}
+
+    function t:Paint()
+        local c = (self.hover or self.selected) and COLORS.accent or COLORS.lineStrong
+        self:SetBorderColor(c[1], c[2], c[3], c[4] or 1)
+        self.bar:SetShown(self.selected and true or false)
+    end
+    function t:Layout()
+        local w, h = self:GetWidth() or 0, self:GetHeight() or 0
+        self.topShade:SetHeight(math.max(1, math.floor((h - 2) * 0.45 + 0.5)))
+        self.footShade:SetHeight(math.max(1, math.floor((h - 2) * 0.6 + 0.5)))
+        if self.artSpec ~= nil then SetArtOn(self, self.artSpec, w - 2, h - 2) end
+    end
+    t:SetScript("OnSizeChanged", function(self) self:Layout() end)
+    t:SetScript("OnEnter", function(self)
+        self.hover = true
+        self:Paint()
+        if self.onEnter then self.onEnter(self) end
+    end)
+    t:SetScript("OnLeave", function(self)
+        self.hover = false
+        self:Paint()
+        if self.onLeave then self.onLeave(self) else ns.Tooltip.Hide() end
+    end)
+    function t:Set(spec)
+        spec = spec or {}
+        self.spec = spec
+        self.crop = spec.crop
+        SetArtOn(self, spec.art, (self:GetWidth() or 2) - 2, (self:GetHeight() or 2) - 2)
+        self.name:SetText(spec.name or "")
+        self.sub:SetText(spec.sub or "")
+        self.sub:SetShown(spec.sub ~= nil and spec.sub ~= "")
+        self.level:SetText(spec.level or "")
+        self.level:SetShown(spec.level ~= nil and spec.level ~= "")
+        -- The level text is never cut: when it and the tags do not fit, the quests tag goes first,
+        -- then the optional tags one at a time (partly unknown, then ?), the firm upgrades tag last
+        -- (a tile's other tags say what the place is: kept).
+        local tags = spec.tags
+        local last = PlaceTags(self, self.tagPool, tags, "BOTTOMRIGHT", -8, 6, "left", 4)
+        if last and spec.level and spec.level ~= "" then
+            local w = self:GetWidth() or 0
+            -- The level text is measured once, the tags again only after a step placed fewer.
+            local levelW = w > 0 and (self.level:GetStringWidth() or 0) + 6 or 0
+            local fits = TileTagsFit(self, w, levelW)
+            -- Steps: 1 every quests tag, 2 and 3 one optional tag each, 4 every firm upgrades tag.
+            -- The tags kept go into the tile's two lists (the one not read from), reused: a redraw
+            -- makes no tables.
+            for step = 1, 4 do
+                if fits then break end
+                local kept = self.fitA
+                if not kept then kept = {} self.fitA, self.fitB = kept, {} end
+                if tags == kept then kept = self.fitB end
+                for i = #kept, 1, -1 do kept[i] = nil end
+                local one, n = false, 0
+                for _, t in ipairs(tags) do
+                    local tone = t[2] or t.tone
+                    local out = (step == 1 and tone == "compare") or (step == 4 and tone == "good")
+                        or ((step == 2 or step == 3) and t.optional and not one)
+                    if out and (step == 2 or step == 3) then one = true end
+                    if not out then n = n + 1 kept[n] = t end
+                end
+                if n < #tags then
+                    tags = kept
+                    last = PlaceTags(self, self.tagPool, tags, "BOTTOMRIGHT", -8, 6, "left", 4)
+                    fits = step == 4 or TileTagsFit(self, w, levelW)
+                end
+            end
+        end
+        -- The level line ends before the tags (they anchor right), on one line.
+        self.level:ClearAllPoints()
+        self.level:SetPoint("BOTTOMLEFT", 8, 6)
+        if last then self.level:SetPoint("RIGHT", last, "LEFT", -6, 0) else self.level:SetPoint("RIGHT", -8, 0) end
+        if self.level.SetWordWrap then self.level:SetWordWrap(false) end
+        self.selected = spec.selected and true or false
+        self:Paint()
+        self:Layout()
+    end
+    t:Paint()
+    return t
+end
+
+---------------------------------------------------------------------------
+-- Portrait: a face (the game's portrait of a creature's display id or of the
+-- player) inside a 1 unit lineStrong ring with a 1 unit black inner edge; a
+-- level tag over the bottom-left corner. round = true (bosses, rare mobs):
+-- under a circular mask; the player and everything else square, and a
+-- client without texture masks gets the square form.
+--   p:SetPlayer(level), p:SetDisplay(displayId, level), p:SetNone(level), p:SetBlank()
+---------------------------------------------------------------------------
+Style.PORTRAIT_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local portraitRound
+
+function Style.PortraitRound()
+    if portraitRound ~= nil then return portraitRound end
+    portraitRound = false
+    local ok, there = pcall(function()
+        local t = UIParent:CreateTexture(nil, "BACKGROUND")
+        if not t.SetMask then return false end
+        if type(GetFileIDFromPath) == "function" then
+            local id = GetFileIDFromPath(Style.PORTRAIT_MASK)
+            return type(id) == "number" and id > 0
+        end
+        return true
+    end)
+    portraitRound = ok and there == true
+    return portraitRound
+end
+
+function Style.Portrait(parent, size, round)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetSize(size, size)
+    p.size = size
+    -- Round only for bosses and rares (round = true) and only with a mask; the player and the rest stay square.
+    p.round = round and Style.PortraitRound() or false
+    -- The ring (outer edge), the black inner edge, the fill, the face: each one unit inside the last.
+    p.ring = Texture(p, "BACKGROUND", COLORS.lineStrong)
+    p.ring:SetAllPoints()
+    p.edge = Texture(p, "BACKGROUND", { 0, 0, 0, 1 })
+    p.edge:SetDrawLayer("BACKGROUND", 1)
+    p.edge:SetPoint("TOPLEFT", 1, -1)
+    p.edge:SetPoint("BOTTOMRIGHT", -1, 1)
+    p.fill = Texture(p, "BACKGROUND", COLORS.well)
+    p.fill:SetDrawLayer("BACKGROUND", 2)
+    p.fill:SetPoint("TOPLEFT", 2, -2)
+    p.fill:SetPoint("BOTTOMRIGHT", -2, 2)
+    p.face = p:CreateTexture(nil, "ARTWORK")
+    p.face:SetPoint("TOPLEFT", 2, -2)
+    p.face:SetPoint("BOTTOMRIGHT", -2, 2)
+    p.face:Hide()
+    -- Round or square: every layer under the circular mask, or none.
+    function p:Shape(round)
+        round = round and self.round or false
+        if self.shape == round then return end
+        self.shape = round
+        for _, t in ipairs({ self.ring, self.edge, self.fill, self.face }) do
+            if round then pcall(t.SetMask, t, Style.PORTRAIT_MASK) elseif t.mask then pcall(t.SetMask, t, "") end
+            t.mask = round and Style.PORTRAIT_MASK or nil
+        end
+        -- Round: the level tag sits on the circle's bottom-left, overlapping it by 3, with its edge.
+        self.badge:ClearAllPoints()
+        self.badge:SetPoint("BOTTOMLEFT", round and -3 or 0, round and -3 or 0)
+        for _, edge in ipairs(self.badge.edges) do edge:SetShown(round) end
+    end
+    p.badge = CreateFrame("Frame", nil, p)
+    p.badge:SetHeight(13)
+    p.badge:SetPoint("BOTTOMLEFT", 0, 0)
+    p.badge.bg = Texture(p.badge, "BACKGROUND", { 0, 0, 0, 1 })
+    p.badge.bg:SetAllPoints()
+    p.badge.text = Text(p.badge, "label", "CENTER")
+    p.badge.text:SetPoint("CENTER", 0, 0)
+    p.badge.text:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3])
+    p.badge:SetFrameLevel((p:GetFrameLevel() or 1) + 3)
+    p.badge.edges = Style.Border(p.badge, COLORS.lineStrong)
+    p:Shape(false)
+
+    local function Level(self, level)
+        local lv = type(level) == "number" and tostring(level) or nil
+        self.badge.text:SetText(lv or Style.TagText("?", "unknown"))
+        self.badge:SetWidth(math.max(16, math.floor((self.badge.text:GetStringWidth() or 10) + 6)))
+        self.badge:Show()
+        self.level = level
+    end
+    local function Face(self, call)
+        local drawn = call and pcall(call, self.face) or false
+        self.face:SetShown(drawn)
+        self.drawn = drawn and true or false
+        Fill(self.fill, drawn and COLORS.well or COLORS.raise)
+        return drawn
+    end
+    function p:SetPlayer(level)
+        self.kind, self.display = "player", nil
+        self:Shape(false)
+        Face(self, SetPortraitTexture and function(t) SetPortraitTexture(t, "player") end)
+        Level(self, level)
+    end
+    function p:SetDisplay(displayId, level)
+        if type(displayId) ~= "number" or displayId <= 0 then return self:SetNone(level) end
+        self.kind, self.display = "display", displayId
+        self:Shape(true)
+        -- No face drawn: the square form with its level tag, never an empty ring (spec 3.3).
+        if not Face(self, SetPortraitTextureFromCreatureDisplayID and function(t) SetPortraitTextureFromCreatureDisplayID(t, displayId) end) then
+            self:Shape(false)
+        end
+        Level(self, level)
+    end
+    -- A glyph or icon in the square in place of a face (a quest).
+    function p:SetIcon(path, level)
+        self.kind, self.display = "icon", nil
+        self:Shape(false)
+        local ok = pcall(self.face.SetTexture, self.face, path)
+        self.face:SetTexCoord(0, 1, 0, 1)
+        self.face:SetShown(ok)
+        self.drawn = ok and true or false
+        Fill(self.fill, COLORS.raise)
+        Level(self, level)
+    end
+    function p:SetNone(level)
+        self.kind, self.display, self.drawn = "none", nil, false
+        self:Shape(false)
+        self.face:Hide()
+        Fill(self.fill, COLORS.raise)
+        Level(self, level)
+    end
+    -- No level tag at all (a heading with no creature).
+    function p:SetBlank()
+        self:SetNone(nil)
+        self.badge:Hide()
+    end
+    return p
+end
+
+---------------------------------------------------------------------------
+-- Gains: one place decides how a gain reads (rows, slots, pairs, tooltips).
+--   gain = { kind = known | estimate | same | later | no | unknown, value, err, at }
+-- Returns { text (coloured), err (" ± 0.4", meta t3), tag = { text, tone } }.
+---------------------------------------------------------------------------
+-- gain.mark (Loot.GainMark: " +?", " -?" or " +-?" in their signs): the new or the worn item
+-- has an effect the gain does not count: the counted part in t1 (never good / bad,
+-- never the t2 of "same"), the mark in the unknown tone, no error. gain.nothingCounted (the
+-- item's value is the effect): the unknown tag instead of a figure.
+function Style.GainText(gain)
+    local kind = type(gain) == "table" and gain.kind or "unknown"
+    local v = type(gain) == "table" and gain.value
+    local APPROX = Style.Approx()
+    local function Pct(x) return string.format("%+.1f%%", x) end
+    if type(gain) == "table" and gain.mark and (kind == "known" or kind == "estimate" or kind == "same" or kind == "later") then
+        if gain.nothingCounted or type(v) ~= "number" then return { tag = { "?", "unknown" }, partial = true } end
+        local fig = math.abs(v) < 0.05 and (APPROX .. " same") or (kind == "estimate" and (APPROX .. " " .. Pct(v)) or Pct(v))
+        return { text = Style.ToneHex("t1") .. fig .. "|r" .. Style.ToneHex("unknown") .. gain.mark .. "|r", tone = "t1",
+            partial = true, tag = kind == "later" and { "at " .. tostring(gain.at or "?"), "plain" } or nil }
+    end
+    -- Inside the noise, or a figure that rounds to 0.0: "≈ same" everywhere (with "at 42" when later).
+    if (kind == "known" or kind == "estimate" or kind == "later") and type(v) == "number" and math.abs(v) < 0.05 then
+        return { text = Style.ToneHex("t2") .. APPROX .. " same|r", tone = "t2",
+            tag = kind == "later" and { "at " .. tostring(gain.at or "?"), "plain" } or nil }
+    end
+    if kind == "known" and type(v) == "number" then
+        local tone = v > 0 and "good" or "t2"
+        return { text = Style.ToneHex(tone) .. Pct(v) .. "|r", tone = tone,
+            err = type(gain.err) == "number" and string.format(" \194\177 %.1f", gain.err) or nil }
+    elseif kind == "estimate" and type(v) == "number" then
+        return { text = Style.ToneHex("t1") .. APPROX .. " " .. Pct(v) .. "|r", tone = "t1" }
+    elseif kind == "same" then
+        return { text = Style.ToneHex("t2") .. APPROX .. " same|r", tone = "t2" }
+    elseif kind == "later" and type(v) == "number" then
+        return { text = Style.ToneHex("t1") .. Pct(v) .. "|r", tone = "t1", tag = { "at " .. tostring(gain.at or "?"), "plain" } }
+    elseif kind == "no" then
+        return { tag = { "not for you", "plain" } }
+    end
+    return { tag = { "?", "unknown" } }
+end
+
+---------------------------------------------------------------------------
+-- Item row (44 high) and compact drop (38 high).
+--   row:Set({ id, name, quality = { r, g, b }, icon, iconState = worn | toget | unknown,
+--     sub, subNarrow, tags = { { text, tone } }, chance = number | "quest" | "crafted" | text | nil (unknown),
+--     gain = (Style.GainText's gain), wished, loading, selected, noStar })
+-- The row is the main button (left: open, right: menu); the star is its own
+-- button and not part of the main button's hit area.
+---------------------------------------------------------------------------
+Style.ITEM_ROW_H, Style.ITEM_ROW_COMPACT_H = 44, 38
+
+local function ChanceSpec(chance)
+    if chance == "quest" then return nil, { "Quest", "compare" } end
+    if chance == "crafted" then return nil, { "crafted", "accent" } end
+    if chance == false then return nil, nil end
+    if type(chance) == "string" then return chance, nil end
+    if type(chance) ~= "number" then return nil, { "?", "unknown" } end
+    local t = chance == math.floor(chance) and string.format("%d%%", chance)
+        or (chance < 0.1 and "<0.1%" or string.format("%.1f%%", chance))
+    return t, nil
+end
+Style.ChanceSpec = ChanceSpec
+
+local function IconBox(r, size, x)
+    r.iconEdge = Texture(r, "ARTWORK", COLORS.lineStrong)
+    r.iconEdge:SetSize(size, size)
+    r.iconEdge:SetPoint("LEFT", x, 0)
+    r.iconFill = Texture(r, "ARTWORK", COLORS.raise)
+    r.iconFill:SetDrawLayer("ARTWORK", 1)
+    r.iconFill:SetPoint("TOPLEFT", r.iconEdge, "TOPLEFT", 1, -1)
+    r.iconFill:SetPoint("BOTTOMRIGHT", r.iconEdge, "BOTTOMRIGHT", -1, 1)
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetDrawLayer("ARTWORK", 2)
+    r.icon:SetPoint("TOPLEFT", r.iconEdge, "TOPLEFT", 1, -1)
+    r.icon:SetPoint("BOTTOMRIGHT", r.iconEdge, "BOTTOMRIGHT", -1, 1)
+    r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.worn = Texture(r, "OVERLAY", COLORS.good)
+    r.worn:SetSize(11, 11)
+    r.worn:SetPoint("BOTTOMRIGHT", r.iconEdge, "BOTTOMRIGHT", 3, -3)
+    r.worn:Hide()
+end
+
+-- The icon of an item: its quality edge and state (spec 3.5).
+local function PaintIcon(r, spec)
+    local q = spec.quality
+    if spec.loading then
+        Fill(r.iconEdge, COLORS.lineStrong)
+        r.icon:Hide()
+        r.worn:Hide()
+        Fill(r.iconFill, COLORS.raise)
+        return
+    end
+    if spec.iconState == "unknown" then
+        local c = ns.GetColor("unknown")
+        r.iconEdge:SetColorTexture(c[1], c[2], c[3], 1)
+        Style.Hatch(r.iconFill, 0.5)
+        r.icon:Hide()
+        r.worn:Hide()
+        return
+    end
+    if type(q) == "table" then r.iconEdge:SetColorTexture(q[1], q[2], q[3], 1) else Fill(r.iconEdge, COLORS.lineStrong) end
+    Fill(r.iconFill, COLORS.raise)
+    if spec.icon then r.icon:SetTexture(spec.icon) end
+    r.icon:SetShown(spec.icon ~= nil)
+    local toget = spec.iconState == "toget"
+    if r.icon.SetDesaturated then r.icon:SetDesaturated(toget) end
+    r.icon:SetAlpha(toget and 0.35 or 1)
+    r.icon.desaturated = toget
+    r.worn:SetShown(spec.iconState == "worn")
+end
+Style.PaintItemIcon = PaintIcon
+
+local function GainPart(r, gain, tagOf)
+    local g = Style.GainText(gain)
+    r.gainText:SetText(g.text or "")
+    r.gainText:SetShown(g.text ~= nil)
+    r.gainErr:SetText(g.err or "")
+    r.gainErr:SetShown(g.err ~= nil)
+    if g.tag then tagOf:Set(g.tag[1], g.tag[2], false) tagOf:Show() else tagOf:Hide() end
+    r.gainKind = type(gain) == "table" and gain.kind or "unknown"
+    return g
+end
+
+function Style.ItemRow(parent)
+    local r = CreateFrame("Button", nil, parent)
+    r:SetHeight(Style.ITEM_ROW_H)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.sel = Texture(r, "BACKGROUND", COLORS.selected)
+    r.sel:SetAllPoints()
+    r.sel:Hide()
+    r.selBar = Texture(r, "BORDER", COLORS.accent)
+    r.selBar:SetPoint("TOPLEFT")
+    r.selBar:SetPoint("BOTTOMLEFT")
+    r.selBar:SetWidth(2)
+    r.selBar:Hide()
+    r.hl = Texture(r, "HIGHLIGHT", COLORS.hover)
+    r.hl:SetAllPoints()
+    r.rule = Style.HLine(r, COLORS.line)
+    r.rule:SetPoint("BOTTOMLEFT")
+    r.rule:SetPoint("BOTTOMRIGHT")
+    IconBox(r, 34, 8)
+    r.name = Text(r, "itemName")
+    r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 8 + 34 + 10, -7)
+    r.sub = Text(r, "meta")
+    r.sub:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
+    r.star = CreateFrame("Button", nil, r)
+    r.star:SetSize(22, 22)
+    r.star:SetPoint("RIGHT", -8, 0)
+    r.star.glyph = Style.Glyph(r.star, "staroff", 15, "t4")
+    r.star.glyph:SetPoint("CENTER")
+    if r.SetHitRectInsets then r:SetHitRectInsets(0, 8 + 22 + 8, 0, 0) end
+    r.gainErr = Text(r, "meta", "RIGHT")
+    r.gainText = Text(r, "gain", "RIGHT")
+    r.gainTag = Style.Tag(r)
+    r.chanceText = Text(r, "body", "RIGHT")
+    r.chanceTag = Style.Tag(r)
+    r.tagPool = {}
+
+    function r:SetStar(on)
+        self.wished = on and true or false
+        self.star.glyph:SetGlyph(on and "star" or "staroff")
+        self.star.glyph:SetTone(on and "accent" or "t4")
+    end
+
+    function r:Set(spec)
+        spec = spec or {}
+        self.spec = spec
+        local loading = spec.loading
+        PaintIcon(self, spec)
+        local q = spec.quality
+        if loading then
+            self.name:SetText("Loading\226\128\166")
+            self.name:SetTextColor(COLORS.t3[1], COLORS.t3[2], COLORS.t3[3])
+        else
+            self.name:SetText(spec.name or "")
+            if type(q) == "table" then self.name:SetTextColor(q[1], q[2], q[3]) else self.name:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3]) end
+        end
+        local narrow = (self:GetWidth() or 400) < 360
+        self.sub:SetText(loading and "" or ((narrow and spec.subNarrow) or spec.sub or ""))
+        -- The right block, right to left: gain, chance, tags.
+        local anchor, gap = self.star, 8
+        local noStar = spec.noStar
+        self.star:SetShown(not noStar)
+        if noStar then anchor = nil end
+        local function Place(region)
+            region:ClearAllPoints()
+            if anchor then region:SetPoint("RIGHT", anchor, "LEFT", -gap, 0) else region:SetPoint("RIGHT", self, "RIGHT", -8, 0) end
+            anchor, gap = region, 8
+        end
+        if loading then
+            self.gainText:Hide() self.gainErr:Hide() self.gainTag:Hide() self.chanceText:Hide() self.chanceTag:Hide()
+            PlaceTags(self, self.tagPool, {}, "RIGHT", 0, 0, "left", 4)
+        else
+            local g = GainPart(self, spec.gain, self.gainTag)
+            if g.tag and spec.gain and spec.gain.kind == "later" then
+                Place(self.gainTag) gap = 4 Place(self.gainText)
+            else
+                if g.err then Place(self.gainErr) gap = 0 end
+                if g.text then Place(self.gainText) end
+                if g.tag then Place(self.gainTag) end
+            end
+            local ctext, ctag = ChanceSpec(spec.chance)
+            self.chanceText:SetText(ctext or "")
+            self.chanceText:SetShown(ctext ~= nil)
+            if ctext then
+                self.chanceText:SetWidth(math.max(34, math.ceil(self.chanceText:GetStringWidth() or 34)))
+                Place(self.chanceText)
+            end
+            if ctag then self.chanceTag:Set(ctag[1], ctag[2], false) self.chanceTag:Show() Place(self.chanceTag) else self.chanceTag:Hide() end
+            local last = PlaceTags(self, self.tagPool, spec.tags or {}, "RIGHT", 0, 0, "left", 4)
+            if self.tagPool[1] and self.tagPool[1]:IsShown() then
+                self.tagPool[1]:ClearAllPoints()
+                if anchor then self.tagPool[1]:SetPoint("RIGHT", anchor, "LEFT", -8, 0) else self.tagPool[1]:SetPoint("RIGHT", -8, 0) end
+                anchor, gap = last, 8
+            end
+        end
+        self.name:SetPoint("RIGHT", anchor or self, anchor and "LEFT" or "RIGHT", -8, 0)
+        self.sub:SetPoint("RIGHT", anchor or self, anchor and "LEFT" or "RIGHT", -8, 0)
+        self:SetStar(spec.wished)
+        self.selected = spec.selected and true or false
+        self.sel:SetShown(self.selected)
+        self.selBar:SetShown(self.selected)
+    end
+    return r
+end
+
+function Style.ItemRowCompact(parent)
+    local r = CreateFrame("Button", nil, parent)
+    r:SetHeight(Style.ITEM_ROW_COMPACT_H)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.compact = true
+    r.bg = Texture(r, "BACKGROUND", COLORS.tile)
+    r.bg:SetAllPoints()
+    r.hl = Texture(r, "HIGHLIGHT", COLORS.hover)
+    r.hl:SetAllPoints()
+    IconBox(r, 26, 6)
+    r.name = Style.TextAt(r, "itemName", 12)
+    r.name:SetPoint("TOPLEFT", r, "TOPLEFT", 6 + 26 + 8, -5)
+    r.name:SetPoint("RIGHT", -6, 0)
+    r.sub = Text(r, "meta")
+    r.sub:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 6 + 26 + 8, 5)
+    r.gainErr = Text(r, "meta", "RIGHT")
+    r.gainErr:Hide()
+    r.gainText = Text(r, "body", "RIGHT")
+    r.gainTag = Style.Tag(r)
+    r.chanceText = Text(r, "body", "RIGHT")
+    r.chanceTag = Style.Tag(r)
+
+    function r:Set(spec)
+        spec = spec or {}
+        self.spec = spec
+        PaintIcon(self, spec)
+        local q = spec.quality
+        if spec.loading then
+            self.name:SetText("Loading\226\128\166")
+            self.name:SetTextColor(COLORS.t3[1], COLORS.t3[2], COLORS.t3[3])
+        else
+            self.name:SetText(spec.name or "")
+            if type(q) == "table" then self.name:SetTextColor(q[1], q[2], q[3]) else self.name:SetTextColor(COLORS.t1[1], COLORS.t1[2], COLORS.t1[3]) end
+        end
+        self.sub:SetText(spec.loading and "" or (spec.sub or ""))
+        local anchor
+        local function Place(region, gap)
+            region:ClearAllPoints()
+            if anchor then region:SetPoint("RIGHT", anchor, "LEFT", -(gap or 6), 0) else region:SetPoint("BOTTOMRIGHT", self, "BOTTOMRIGHT", -6, 5) end
+            anchor = region
+        end
+        if spec.loading then
+            self.gainText:Hide() self.gainTag:Hide() self.chanceText:Hide() self.chanceTag:Hide()
+        else
+            local g = GainPart(self, spec.gain, self.gainTag)
+            self.gainErr:Hide()
+            if g.tag and spec.gain and spec.gain.kind == "later" then Place(self.gainTag) Place(self.gainText, 4)
+            else
+                if g.text then Place(self.gainText) end
+                if g.tag then Place(self.gainTag) end
+            end
+            local ctext, ctag = ChanceSpec(spec.chance)
+            self.chanceText:SetText(ctext or "")
+            self.chanceText:SetShown(ctext ~= nil)
+            if ctext then
+                -- A column at least 34 wide that grows with its text: a chance is never cut.
+                self.chanceText:SetWidth(math.max(34, math.ceil(self.chanceText:GetStringWidth() or 34)))
+                Place(self.chanceText)
+            end
+            if ctag then self.chanceTag:Set(ctag[1], ctag[2], false) self.chanceTag:Show() Place(self.chanceTag) else self.chanceTag:Hide() end
+        end
+        self.sub:SetPoint("RIGHT", anchor or self, anchor and "LEFT" or "RIGHT", -6, 0)
+    end
+    return r
+end
+
+---------------------------------------------------------------------------
+-- The second glyph sheet (Glyphs2.tga, 4 x 1 cells of 32): star (filled),
+-- staroff (outline), chest. A file added since the game started is missing
+-- until a restart: the star falls back to "*" / "+", the chest to diamond.
+---------------------------------------------------------------------------
+Style.MEDIA2 = ns.MEDIA .. "Glyphs2.tga"
+Style.GLYPHS2 = { star = 0, staroff = 1, chest = 2 }
+local GLYPH2_TEXT = { star = "*", staroff = "+" }
+local glyphs2OK
+
+function Style.HasGlyphs2()
+    if glyphs2OK ~= nil then return glyphs2OK end
+    glyphs2OK = false
+    local ok, result = pcall(function()
+        local f = CreateFrame("Frame", nil, UIParent)
+        f:Hide()
+        local t = f:CreateTexture(nil, "BACKGROUND")
+        local set, loaded = pcall(t.SetTexture, t, Style.MEDIA2)
+        return set and loaded == true
+    end)
+    glyphs2OK = ok and result == true
+    return glyphs2OK
+end
+
+function Style.Glyph2(parent, name, size, tone, layer)
+    size = size or 14
+    local g = parent:CreateTexture(nil, layer or "ARTWORK")
+    g:SetSize(size, size)
+    if Style.HasGlyphs2() then
+        function g:SetGlyph(n)
+            self.glyph = n
+            local i = Style.GLYPHS2[n] or 0
+            self:SetTexture(Style.MEDIA2)
+            self:SetTexCoord(i / 4, (i + 1) / 4, 0, 1)
+        end
+        function g:SetTone(t)
+            self.tone = t
+            local c = Style.ToneColor(t or "t2")
+            self:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+        end
+    else
+        g.fallbackText = Text(parent, "body", "CENTER")
+        g.fallbackText:SetPoint("CENTER", g, "CENTER")
+        g.fallback = true
+        local show, hide = g.Show, g.Hide
+        function g:Show() show(self) self.fallbackText:Show() end
+        function g:Hide() hide(self) self.fallbackText:Hide() end
+        function g:SetShown(on) if on then self:Show() else self:Hide() end end
+        function g:SetGlyph(n)
+            self.glyph = n
+            local txt = GLYPH2_TEXT[n]
+            if not txt and Style.HasMedia() then
+                -- The chest: the main sheet's diamond.
+                local i = GLYPH_CELL.diamond
+                self:SetTexture(Style.MEDIA.glyphs)
+                self:SetTexCoord((i % 8) / 8, (i % 8 + 1) / 8, math.floor(i / 8) / 4, (math.floor(i / 8) + 1) / 4)
+                self:SetAlpha(1)
+                self.fallbackText:SetText("")
+            else
+                self:SetAlpha(0)
+                self.fallbackText:SetText(txt or GLYPH_TEXT.diamond)
+            end
+        end
+        function g:SetTone(t)
+            self.tone = t
+            local c = Style.ToneColor(t or "t2")
+            self:SetVertexColor(c[1], c[2], c[3], c[4] or 1)
+            self.fallbackText:SetTextColor(c[1], c[2], c[3], 1)
+        end
+    end
+    g:SetGlyph(name)
+    g:SetTone(tone)
+    return g
 end

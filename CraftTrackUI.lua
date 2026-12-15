@@ -61,6 +61,12 @@ local function NodeRows(node, depth, out)
         tooltip = function(o)
             local lines = { Name(node.id), string.format("Need %d: %d in bags, %d in the mailbox from the Auction House, %d in other letters.",
                 node.need, node.have, node.mailA, node.mailO) }
+            -- Mailbox counts are as of the last time the mailbox was read.
+            if node.mailA + node.mailO > 0 then
+                local t = ns.CraftTrack.Current()
+                local at = t and t.mailT
+                lines[#lines + 1] = HEX.muted .. "Mailbox as of " .. (at and ns.Prices.Age(at) or "your last visit") .. " (and buys since).|r"
+            end
             if node.crafts then
                 lines[#lines + 1] = "Cheapest: make it (" .. Money(math.floor(node.unit + 0.5)) .. " each in materials)."
             elseif node.buy then
@@ -214,6 +220,15 @@ local function Build()
     end, "One click starts one craft: the next step whose materials are in your bags, with its count (like the Create "
         .. "button). Open the profession's window first. The next click starts the next step.", { title = "Craft next", height = 26, kind = "send" })
     frame.craft:SetPoint("BOTTOMLEFT", 14, 14)
+    -- Once the recipe is made: Sell it opens AH › Sell with the product
+    -- picked (it opens a page and sends nothing).
+    frame.sellIt = Style.Button(frame, "Sell it >", 90, function()
+        local plan = CurrentPlan()
+        if not (plan and plan.r and plan.r.creates and ns.MarketUI and ns.MarketUI.OpenSell) then return end
+        ns.MarketUI.OpenSell(plan.r.creates, { id = plan.r.creates, n = plan.count * (plan.r.makes or 1), r = plan.r })
+    end, "Auction House, Sell, with what you made picked: where its price comes from.", { title = "Sell it", height = 26 })
+    frame.sellIt:SetPoint("BOTTOMRIGHT", -14, 14)
+    frame.sellIt:Hide()
     frame.note = Style.Text(frame, "GameFontDisableSmall")
     frame.note:SetPoint("LEFT", frame.craft, "RIGHT", 10, 0)
     frame.note:SetPoint("RIGHT", -14, 0)
@@ -258,6 +273,8 @@ function UI.Refresh()
     frame.list:SetItems(Rows(plan))
     local step = plan.next
     frame.craft:SetLabel(step and ("Craft next: " .. Name(step.r.creates) .. " x" .. step.crafts) or (HEX.muted .. "Craft next|r"))
+    local made = not preview and plan.left <= 0 and r.creates ~= nil
+    frame.sellIt:SetShown(made)
     frame.note:SetText(preview and "Not tracked yet." or (step and "" or (plan.left > 0 and "Get the materials first." or "")))
 end
 

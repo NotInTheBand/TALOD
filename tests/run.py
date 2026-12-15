@@ -706,7 +706,11 @@ def key_check():
                 problems += release_sign.scan(path.relative_to(ROOT).as_posix(), path.read_bytes(), found)
         return problems
     if ROOT == TESTS.parent:
-        return release_sign.guard_tree()
+        # The tree, the hooks, and every local commit the public remote lacks (a --no-verify commit or push).
+        problems = release_sign.guard_tree()
+        if hasattr(release_sign, "guard_history"):
+            problems += release_sign.guard_history()
+        return problems
     found, problems = release_sign.needles(), []
     for path in ROOT.rglob("*"):
         if path.is_file():
@@ -719,7 +723,7 @@ def key_check():
 def keyguard_check():
     sys.path.insert(0, str(TESTS))
     import keyguard_check
-    return keyguard_check.problems() + keyguard_check.archive_checks()
+    return keyguard_check.problems() + keyguard_check.archive_checks() + keyguard_check.hook_checks()
 
 
 # The release tool reads the public key the way the addon does: Release.lua's

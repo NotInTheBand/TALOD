@@ -1,7 +1,55 @@
 {
-  "version": "0.41.0",
-  "date": "2026-12-13",
+  "version": "0.46.0",
+  "date": "2026-12-14",
   "history": [
+    {
+      "version": "0.46.0",
+      "date": "2026-12-14",
+      "from": "0.45.0",
+      "note": "Guild bank gifts for the End of day export"
+    },
+    {
+      "version": "0.45.0",
+      "date": "2026-12-13",
+      "from": "0.44.0",
+      "note": "Loot release B: damage simulator, gains, Best in Slot, map pins"
+    },
+    {
+      "version": "0.44.0",
+      "date": "2026-12-13",
+      "from": "0.43.2",
+      "note": "Settings tour; End of day is its own page"
+    },
+    {
+      "version": "0.43.2",
+      "date": "2026-12-13",
+      "from": "0.43.1",
+      "note": "Gold page: the reworked-totals notice comes down"
+    },
+    {
+      "version": "0.43.1",
+      "date": "2026-12-13",
+      "from": "0.43.0",
+      "note": "Worth making? names the vendor part of a batch; drill-down counts and hover money read as text"
+    },
+    {
+      "version": "0.43.0",
+      "date": "2026-12-13",
+      "from": "0.42.1",
+      "note": "Gold sources open the items behind them"
+    },
+    {
+      "version": "0.42.1",
+      "date": "2026-12-13",
+      "from": "0.42.0",
+      "note": "Gold kind basis, partial bids, deposits, price ages"
+    },
+    {
+      "version": "0.42.0",
+      "date": "2026-12-13",
+      "from": "0.41.0",
+      "note": "Worth making?, Craft N, Sell it, Why this price?"
+    },
     {
       "version": "0.41.0",
       "date": "2026-12-13",

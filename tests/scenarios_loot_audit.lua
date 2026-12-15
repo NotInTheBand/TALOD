@@ -83,16 +83,18 @@ scenarios.loot_audit_faction_shown = function()
     check(items[16859] and not items[16837], "Journal: Lawbringer Boots shown, Earthfury Boots not")
     -- The row says whose loot it is.
     local r = find(v.scroll:Used("drop"), function(row) return row.itemId == 16859 end)
-    if r then check(plain(r.name:GetText()):find("Alliance", 1, true), "tagged Alliance") end
+    if r then check(r.tagPool[1] and r.tagPool[1]:GetText() == "Alliance", "tagged Alliance (a plain tag)") end
     -- The item detail: the other faction's source is said, not listed.
     local rows = UI.SourceRows(16837)
     check(find(rows, function(x) return plain(x.text):find("other faction", 1, true) end), "other faction's item: said")
     -- Both factions (page option) shows them.
-    click(v.sides)
+    L.PageOption("sides", true)   -- the title bar's faction dropdown: Both factions
+    UI.Refresh()
     check(L.BothSidesWhy() == "picked", "Both factions picked")
     items = shownItems(v.scroll)
     check(items[16859] and items[16837], "Both factions: both boots")
-    click(v.sides)
+    L.PageOption("sides", false)
+    UI.Refresh()
     -- A Horde paladin (WoW Forever has them): the Alliance's Paladin tier shows, unasked.
     asPlayer("Horde", "PALADIN")
     check(L.BothSidesWhy() == "class" and L.SideShown("A"), "Horde paladin: Alliance loot shown")
@@ -108,7 +110,11 @@ scenarios.loot_audit_faction_shown = function()
     asPlayer("Horde", "WARRIOR")
     local cands = UI.Candidates(60, "raid", "all")
     check(not find(cands, function(c) return c.item == 16859 end), "For you (Horde warrior): no Alliance-only boots")
-    check(find(cands, function(c) return c.item == 16837 end), "For you (Horde warrior): Horde boots")
+    -- Earthfury Boots are Horde loot but shaman-only: in the data, never for a warrior.
+    check(find(cands, function(c) return c.item == 16837 end), "For you data (Horde warrior): Horde boots are a candidate")
+    check(L.Usable(16837) == false, "For you (Horde warrior): shaman-only Earthfury Boots are not for you")
+    asPlayer("Horde", "SHAMAN")
+    check(L.Usable(16837) ~= false, "For you (Horde shaman): Earthfury Boots")
 end
 
 ---------------------------------------------------------------------------
@@ -124,20 +130,31 @@ scenarios.loot_audit_foryou_usable = function()
     local unusable = 0
     for _, c in ipairs(cands) do if L.Usable(c.item) == false then unusable = unusable + 1 end end
     check(unusable > 0, "the level-20 candidates hold gear a mage cannot use (" .. unusable .. ")")
+    -- No gain known yet: with the simulator, Next upgrades shows the empty line (never
+    -- unknowns picked by chance); without it (Release A), the estimate list.
     UI.ShowPage("foryou", "Overview")
     local v = UI.Views().overview
+    for _ = 1, 400 do MOCK.Tick(0.05) end
+    UI.Refresh()
+    MOCK.Tick(0.05)
+    check(#v.scroll:Entries("drop") == 0 and v.empty:IsShown(), "Release B, nothing known: the empty line")
+    local sim = ns.Sim
+    ns.Sim = nil
+    UI.Refresh()
+    MOCK.Tick(0.05)
     local n = 0
     for _, e in ipairs(v.scroll:Entries("drop")) do
         n = n + 1
         check(L.Usable(e.data.item) ~= false, "Next upgrades: usable or unknown (" .. e.data.item .. ")")
     end
-    check(n == 3, "three next upgrades")
+    ns.Sim = sim
+    check(n == 3, "three next upgrades (the estimate list, Release A)")
     -- All upgrades follows "Usable by me", like the Journal and Open world.
     UI.ShowPage("foryou", "All upgrades")
     local up = UI.Views().upgrades
     local all = #up.list.items
-    click(up.usable)
-    check(UI.UsableOnly(), "Usable by me on (All upgrades)")
+    click(UI.Frame().usableBtn)
+    check(UI.UsableOnly(), "Only what I can use on (title bar, All upgrades)")
     local left = #up.list.items
     check(left < all, "unusable rows hidden: " .. left .. " of " .. all)
     check(plain(up.note:GetText()):find("you cannot use hidden", 1, true), "the note says how many")
@@ -146,11 +163,14 @@ scenarios.loot_audit_foryou_usable = function()
     known[201] = true                 -- One-Handed Swords
     UI.Refresh()
     check(#up.list.items > before, "a trained skill shows more at once")
-    click(up.usable)
+    click(UI.Frame().usableBtn)
     -- A client that does not answer: nothing hidden (unknown stays).
     IsPlayerSpell = function() return false end
+    ns.Sim = nil
     UI.ShowPage("foryou", "Overview")
-    check(#UI.Views().overview.scroll:Entries("drop") == 3, "unknown proficiencies: still three")
+    MOCK.Tick(0.05)
+    check(#UI.Views().overview.scroll:Entries("drop") == 3, "unknown proficiencies: still three (the estimate list)")
+    ns.Sim = sim
 end
 
 ---------------------------------------------------------------------------
@@ -314,13 +334,11 @@ scenarios.loot_audit_seen_archive = function()
     local original = TALODDB.lootSeen.items[5193]
     local kept = {}
     local n = L.DropOldSeen(now - 365 * 86400, true, function(key, value) kept[key] = value end)
-    check(n == 2, "two creatures go (old and unreadable): " .. n)
+    check(n == 1, "the old creature goes; the unreadable record stays (unknown is kept): " .. n)
     check(kept["item:5193"] == original, "the item record is archived whole before it is rewritten")
     check(kept["kill:639"], "the kill record archived")
     local total, by = L.Seen(5193)
     check(total == 1 and by[645] == 1 and not by[639], "the item keeps the other creature's count")
-    -- A record the archive cannot pack goes to the quarantine, never lost.
-    check(kept["kill:646"] == nil, "an unpackable record is not handed to the archive")
-    local q = find(ns.Store.Quarantined(), function(e) return e.key == "lootSeen" and tostring(e.path) == "kill:646" end)
-    check(q, "it is in the quarantine")
+    -- An unreadable record is unknown, not old: it stays where it is.
+    check(kept["kill:646"] == nil and type(TALODDB.lootSeen.kills[646]) == "table", "the unreadable record stays")
 end

@@ -140,7 +140,7 @@ scenarios.loot_page_art_fallback = function()
     local cards = UI.Views().journal.scroll:Used("card")
     check(#cards > 0, "cards drawn")
     for _, c in ipairs(cards) do
-        check(c.hasArt == false and not c.art:IsShown() and c.plain:IsShown(), "plain surface for " .. c.inst.name)
+        check(c.hasArt == false and not c.art:IsShown() and c.base:IsShown(), "plain surface for " .. c.inst.name)
     end
     UI.ShowPage("journal", nil, { instance = 36 })
     check(not UI.Views().instance.head.art:IsShown(), "instance header: plain surface")
@@ -167,11 +167,14 @@ scenarios.loot_page_instance = function()
     local L = ns.Loot
     UI.ShowInstance(36)
     local v = UI.Views().instance
+    -- Headings are drawn near the view only, like the drops: one entry per boss (+ the soldiers).
+    local entries = v.scroll:Entries("boss")
+    check(#entries >= #L.Bosses(36), "a heading per boss (+ trash): " .. #entries)
+    v.scroll:Reveal(find(entries, function(e) return e.data.boss and e.data.boss.name == "Edwin VanCleef" end))
     local heads = v.scroll:Used("boss")
-    check(#heads >= #L.Bosses(36), "a heading per boss (+ trash): " .. #heads)
     local vc = find(heads, function(h) return plain(h.name:GetText()):find("Edwin VanCleef", 1, true) end)
     check(vc, "VanCleef heading")
-    check(plain(vc.sub:GetText()):find("Level 21", 1, true), "boss level on the heading")
+    check(vc.portrait.level == 21, "boss level on the heading's portrait tag")
     -- Drop rows are drawn near the view only: scroll to the cape's row.
     local entry = find(v.scroll:Entries("drop"), function(e) return e.data.item == 5193 end)
     check(entry, "Cape of the Brotherhood listed")
@@ -186,8 +189,8 @@ scenarios.loot_page_instance = function()
     local listed = #v.scroll:Entries("drop")
     check(listed == want, "every drop row listed (" .. listed .. " of " .. want .. ")")
     check(#rows < want, "only the rows near the view are drawn (" .. #rows .. ")")
-    check(find(heads, function(h) return plain(h.name:GetText()) == "Trash" end), "trash heading")
-    check(#v.scroll:Used("quest") == #L.Quests(36), "quests section")
+    check(find(v.scroll:Entries("boss"), function(e) return e.data.boss == nil end), "trash heading")
+    check(#v.questScroll:Used("quest") == #L.Quests(36), "quests column")
     -- Mark entrance: one click = one waypoint.
     local marks = {}
     local was = L.Waypoint
@@ -226,16 +229,16 @@ scenarios.loot_page_world = function()
     local cards = v.scroll:Used("rare")
     local tusk = find(cards, function(c) return c.creature and c.creature.id == 5824 end)
     check(tusk, "Captain Flat Tusk's card")
-    check(tusk.tag:GetText() == "RARE", "RARE tag")
+    check(tusk.tag:GetText() == "Rare", "Rare tag")
     check(plain(tusk.sub:GetText()):find("camp", 1, true), "level and camps")
-    check(tusk.portrait.drawn or plain(tusk.portrait.big:GetText()) ~= "", "portrait or level disc")
-    check(tusk.portrait.big:GetText() ~= "" or not SetPortraitTextureFromCreatureDisplayID, "level disc without the portrait API")
+    check(tusk.portrait.drawn or plain(tusk.portrait.badge.text:GetText()) ~= "", "portrait or level tag")
+    check(tusk.portrait.badge:IsShown(), "the level tag over the portrait")
     -- Show on map cycles camps: one waypoint per click.
     local marks = {}
     local was = L.Waypoint
     L.Waypoint = function(map, x, y, label) marks[#marks + 1] = { map, x, y, label } return true end
-    click(tusk.map)
     local camps = #tusk.creature.camps
+    click(tusk.map)
     check(#marks == 1, "one waypoint per click")
     tusk = find(v.scroll:Used("rare"), function(c) return c.creature and c.creature.id == 5824 end)
     click(tusk.map)
@@ -245,7 +248,7 @@ scenarios.loot_page_world = function()
     check(#marks == 2, "never from a timer")
     L.Waypoint = was
     -- The zone list, your-level filter.
-    check(#v.zones.items > 0, "zone list")
+    check(#v.zones:Used("zone") > 0, "zone list")
     check(UI.state.zone == 1411, "zone kept")
     -- Upgrades only is there, off, and says why.
     check(v.up and v.upLabel:GetText():find("Upgrades only", 1, true), "Upgrades only switch shown")
@@ -288,12 +291,15 @@ scenarios.loot_page_wishlist = function()
         "the quest reward has its group")
     check(find(w.groups, function(g) return g.kind == "none" end), "no known source: its own group, never dropped")
     check(w.groups[1] == dm, "instances first")
-    check(#v.where.items >= 1 and v.where.items[1].kind == "instance", "Where to go lists the place")
-    check(v.items:IsShown() and #v.items.items >= 6, "items listed under their headers")
-    -- Where to go opens the place.
-    v.where.items[1].kind = "instance"
-    UI.ShowInstance(v.where.items[1].id)
-    check(UI.state.view == "instance" and UI.state.instance == 36, "Where to go opens the instance")
+    local tiles = v.where:Used("where")
+    check(#tiles >= 1 and tiles[1].inst and tiles[1].inst.id == 36, "Where to go lists the place")
+    check(#v.scroll:Entries("drop") == 3, "items listed under their places")
+    -- A Where to go tile scrolls to its group and stays on the tab; the strip's name opens the place.
+    click(tiles[1])
+    check(UI.state.view == "wishlist" and UI.state.wishGroup == tiles[1].groupKey, "Where to go selects in place")
+    local strip = v.scroll:Used("strip")[1]
+    click(strip.link)
+    check(UI.state.view == "instance" and UI.state.instance == 36, "the group strip opens the instance")
     UI.ShowPage("wishlist")
     -- Clear asks first.
     check(v.clear:IsEnabled(), "Clear on")
@@ -315,9 +321,10 @@ scenarios.loot_page_item_detail = function()
     local p = UI.Frame().pane
     check(p:IsShown(), "pane beside the tab")
     check(UI.state.view == "instance", "the tab stays under it")
-    local vc = find(p.sources.items, function(r) return plain(r.text):find("Edwin VanCleef", 1, true) end)
-    check(vc and plain(vc.cols[1]):find("30%", 1, true), "where it comes from, with its chance")
-    check(plain(p.facts:GetText()):find("Gain for you: ?", 1, true), "gain ?")
+    local vcRow = find(p.sources:Used("source"), function(b) return plain(b.row.name):find("Edwin VanCleef", 1, true) end)
+    local vc = vcRow and vcRow.row
+    check(vc and plain(vcRow.chance:GetText()):find("30%", 1, true), "where it comes from, with its chance")
+    check(plain(p.facts:GetText()):find("Gain: ?", 1, true), "gain ?")
     -- A source opens its place.
     vc.open()
     check(UI.state.view == "instance" and UI.state.instance == 36, "a source opens the instance")
@@ -328,10 +335,13 @@ scenarios.loot_page_item_detail = function()
     check(not ns.Loot.Wish(5193), "removed from the pane")
     -- An item nobody knows: ?, no error.
     UI.ShowItem(999999)
-    check(plain(p.name:GetText()):find("?", 1, true), "unknown item: ?")
-    check(plain(p.sources.items[1].text):find("No known source", 1, true), "no source: said, not hidden")
-    click(p.back)
-    check(not p:IsShown(), "Back closes it")
+    check(plain(p.name:GetText()):find("Loading", 1, true), "an item still asked for: Loading")
+    for _ = 1, 5 do MOCK.Tick(1) MOCK.Tick(11) end
+    UI.Refresh()
+    check(not plain(p.name:GetText()):find("Loading", 1, true), "answered: no longer Loading (" .. plain(p.name:GetText()) .. ")")
+    check(plain(p.sources:Used("note")[1].text:GetText()):find("No known source", 1, true), "no source: said, not hidden")
+    click(p.close)
+    check(not p:IsShown(), "the close button closes it")
 end
 
 -- Plan §13 test 9 (UI part): every gain on the page is "?".
@@ -345,20 +355,16 @@ scenarios.loot_page_gains_unknown = function()
     UI.ShowPage("foryou", "All upgrades")
     local items = UI.Views().upgrades.list.items
     check(#items > 0, "upgrades for level 20 listed")
-    local unknownChance = 0
-    for _, it in ipairs(items) do
-        ns.Style.ReadyRow(it)
-        if it.itemId then
-            check(it.cols[1] == ns.UNKNOWN, "upgrade gain ?")
-            if plain(it.cols[2]) == "?" then unknownChance = unknownChance + 1 end
-        end
-    end
+    local drawn = drops(UI.Views().upgrades)
+    check(#drawn > 0, "upgrade rows drawn")
+    for _, r in ipairs(drawn) do check(r.gain:GetText() == "?" and r.gain.tone == "unknown", "upgrade gain ?") end
     check(plain(UI.Views().upgrades.note:GetText()):find("unknown chance (listed)", 1, true), "unknown chances counted")
     UI.ShowPage("foryou", "Overview")
     for _, r in ipairs(drops(UI.Views().overview)) do check(r.gain:GetText() == "?", "next upgrades gain ?") end
-    check(plain(UI.Views().overview.scroll:Used("note")[1].text:GetText()):find("simulator", 1, true), "says gains come with the simulator")
+    check(#UI.Views().overview.scroll:Used("status") == 0, "no run-status line inside the list")
+    check(not UI.Frame().run:IsShown(), "no run strip while nothing runs")
     UI.ShowItem(5193)
-    check(plain(UI.Frame().pane.facts:GetText()):find("Gain for you: ?", 1, true), "item detail gain ?")
+    check(plain(UI.Frame().pane.facts:GetText()):find("Gain: ?", 1, true), "item detail gain ?")
 end
 
 scenarios.loot_page_tryon_combat = function()
@@ -431,7 +437,7 @@ scenarios.loot_page_secret_units = function()
     local card = UI.Views().overview.card
     check(not plain(card.xpText:GetText()):find("%d"), "no number for hidden level or experience: " .. plain(card.xpText:GetText()))
     check(plain(card.name:GetText()) == "?", "hidden name: ?")
-    check(plain(card.portrait.big:GetText()) == "?" or plain(card.portrait.badge.text:GetText()) == "?", "level disc ?")
+    check(plain(card.portrait.badge.text:GetText()) == "?", "level tag ?")
     check(card.meter.unknown, "experience bar unknown")
     check(UI.InstanceHere() == nil, "a hidden instance is no instance")
     UI.ShowPage("journal")
@@ -495,4 +501,52 @@ scenarios.loot_page_auto_open = function()
     ns.DB().lootAutoOpen = false
     UI.ShowPage("journal")
     check(UI.state.view == "journal", "off: the cards")
+end
+
+-- The item pane's buttons stay inside its right edge at the shared window
+-- size (the pane is then its full 300 wide, Nav.MIN_SIZE included; the mock
+-- has no layout: each button's left and right edges come from its anchors).
+scenarios.loot_page_pane_buttons_inside = function()
+    local ns, UI = boot(16001)
+    UI.ShowItem(5193)
+    -- The body at the shared window size (Nav.Size, inside the window's 12 unit
+    -- margins), then the pane placed again for it.
+    local f = UI.Frame()
+    f.body:SetWidth(ns.Nav.Size() - 24)
+    UI.CloseItem()
+    UI.ShowItem(5193)
+    local p = f.pane
+    local function edges(b, w)
+        local pt = b._points[1] or {}
+        local point, rel, relPoint, x = pt[1] or "CENTER", nil, nil, 0
+        if type(pt[2]) == "number" then x = pt[2]
+        elseif type(pt[2]) == "table" then rel, relPoint, x = pt[2], pt[3], pt[4] or 0 end
+        local width = b:GetWidth() or 0
+        if rel ~= nil and rel ~= p and rel ~= b:GetParent() then
+            local l, r = edges(rel, w)
+            relPoint = relPoint or point
+            local at = relPoint:find("RIGHT") and r or relPoint:find("LEFT") and l or (l + r) / 2
+            if point:find("LEFT") then return at + x, at + x + width end
+            return at + x - width, at + x
+        end
+        if point:find("RIGHT") then return w + x - width, w + x end
+        return x, x + width
+    end
+    local paneW = p:GetWidth()
+    check(paneW and paneW >= 220, "the pane has its width: " .. tostring(paneW))
+    for _, w in ipairs({ paneW }) do
+        local placed = {}
+        for _, key in ipairs({ "wish", "tryon", "sim", "ah", "mark" }) do
+            local b = p[key]
+            check(b ~= nil, "the pane has its " .. key .. " button")
+            local l, r = edges(b, w)
+            check(l >= 0 and r <= w - 4, string.format("%s inside a %d wide pane: %d to %d", key, w, l, r))
+            placed[key] = { l, r }
+        end
+        -- Try on and Simulate share a row, Search AH and Mark on map the bottom row: no overlap.
+        check(placed.tryon[2] <= placed.sim[1], string.format("Try on ends (%d) before Simulate starts (%d) at %d", placed.tryon[2],
+            placed.sim[1], w))
+        check(placed.ah[2] <= placed.mark[1], string.format("Search AH ends (%d) before Mark on map starts (%d) at %d", placed.ah[2],
+            placed.mark[1], w))
+    end
 end

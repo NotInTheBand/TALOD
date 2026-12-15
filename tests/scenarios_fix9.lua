@@ -250,7 +250,12 @@ scenarios.fix9_buttons_follow_drag = function()
     check(b:IsShown() and b._points[1][4] == r:GetLeft() + (r.nameCell and r.nameCell[1] or 0) and b._points[1][5] == r:GetTop(),
         "over its row right after the drag")
     check(b._points[1][4] ~= x0 or b._points[1][5] ~= y0, "it moved with the panel")
-    check(TALODDB.panelPoint[4] == 250 and TALODDB.panelPoint[5] == -140, "the place is saved")
+    -- The game leaves a moved frame anchored by its bottom left to the screen (the mock plays
+    -- that): the place saved is the one the panel has after the drag.
+    local pt, _, rel, px, py = TALODPanel:GetPoint(1)
+    local saved = TALODDB.panelPoint
+    check(saved[1] == pt and saved[3] == (rel or pt) and saved[4] == math.floor(px + 0.5) and saved[5] == math.floor(py + 0.5),
+        "the place is saved")
 end
 
 -- FIX9-1 and FIX9-2 for the fishing HUD: its Weapon row button (and the

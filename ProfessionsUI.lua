@@ -842,15 +842,174 @@ local function OpenPrices(id)
     elseif ns.MarketUI then ns.MarketUI.Show("prices") end
 end
 
+local function Round(x) return x and math.floor(x + 0.5) or nil end
+
+---------------------------------------------------------------------------
+-- In my bags: "Worth making?" (Market.WorthMaking). The list's profit
+-- column becomes "Vs selling" (per craft: make it and sell it, against
+-- selling the materials as they are, both after the cut), with a "Sure?"
+-- tag; the detail becomes a receipt of the two sums, each line with where
+-- its price came from. Track it and Prices open pages; Search is one
+-- search per press; Craft N is one game command (the window's Create with
+-- a count), out of combat, with the profession window open.
+---------------------------------------------------------------------------
+local BAGS_COLUMNS = { "Sure?", "Vs selling", "Make" }
+
+-- "usual over 14 days · 18 looks, last Sun 6 Dec": the basis words, then
+-- the looks behind a usual price and the day of the newest one.
+local function DayShape(t)
+    return date("%a ", t) .. tonumber(date("%d", t)) .. date(" %b", t)
+end
+local function SourceLine(id, info)
+    if not info then return "?" end
+    if info.kind == "vendor" then return info.sell and "what a vendor pays you (the game)" or "vendor, built-in list" end
+    local words = ns.Market.BasisText(info)
+    if info.kind == "usual" and info.looks then
+        words = words .. "  ·  " .. info.looks .. (info.looks == 1 and " look" or " looks")
+            .. (info.t and (", last " .. DayShape(info.t)) or "")
+    end
+    return words
+end
+Page.SourceLine = SourceLine
+
+local function TermTip(key)
+    local t = ns.Market.TERMS[key]
+    return t and function(o) ns.Tooltip.Text(o, { t[1], t[2] }) end or nil
+end
+
+local function WorthRowCols(pr)
+    local w = pr.worth
+    local sure = w and { tag = w.sure, tone = w.sureTone } or ns.UNKNOWN
+    if w and w.sureTone == "unknown" then sure = { tag = w.sure, tone = "unknown" } end
+    return { sure, w and w.diff and ProfitText(w.diff, w.mark) or Unknown(), HEX.good .. (pr.canMake or 0) .. "|r" }
+end
+
+-- The receipt for one recipe (In my bags).
+local function ReceiptRows(pr)
+    local r, Market = pr.r, ns.Market
+    local w = pr.worth or Market.WorthMaking(r, pr.canMake or 0)
+    local out = {}
+    local cutPct = math.floor(Market.CUT * 100 + 0.5)
+    local cutWords = "The " .. cutPct .. "% Auction House cut"
+
+    out[#out + 1] = { header = true, text = "Sell the materials", cols = { "" } }
+    for _, m in ipairs(w.mats) do
+        local each = m.each and (MarkLead(m.mark, true) .. Price(Round(m.each))) or Unknown()
+        out[#out + 1] = { label = m.n .. " x", text = Market.ItemText(m.id) .. HEX.muted .. "  at |r" .. each,
+            cols = { m.each and Price(Round(m.each * m.n)) or Unknown() }, id = ns.Prices.Entry(m.id) and m.id or nil,
+            tooltip = (m.info and m.info.kind == "usual") and TermTip("usual") or nil }
+        out[#out + 1] = { label = "", text = HEX.muted .. (m.each and SourceLine(m.id, m.info) or ("? (" .. (m.why or "no price") .. ")")) .. "|r" }
+    end
+    if w.matCut and w.matCut > 0 then
+        out[#out + 1] = { label = "", text = HEX.muted .. cutWords .. "|r", cols = { HEX.muted .. "-" .. Price(w.matCut) .. "|r" }, tooltip = TermTip("cut") }
+    end
+    out[#out + 1] = { label = "", text = "You'd get", cols = { w.matGet and (MarkShort(w.matMark) .. HEX.white .. Price(w.matGet) .. "|r") or Unknown() },
+        tooltip = TermTip("cut") }
+
+    local s = w.sale
+    local units = s.units or 1
+    out[#out + 1] = { header = true, text = "Or make and sell " .. units .. " " .. Market.ItemText(r.creates), cols = { "" } }
+    if s.get then
+        out[#out + 1] = { label = units .. " x", text = Market.ItemText(r.creates) .. HEX.muted .. "  at |r" .. MarkLead(s.mark, true) .. Price(Round(s.each)),
+            cols = { Price(Round(s.each * units)) }, id = ns.Prices.Entry(r.creates) and r.creates or nil,
+            tooltip = (s.info and s.info.rule and s.info.rule.kind == "usual") and TermTip("usual") or nil }
+        local src = s.how == "vendor" and "what a vendor pays you: more than the Auction House brings"
+            or SourceLine(r.creates, s.info and s.info.rule)
+        out[#out + 1] = { label = "", text = HEX.muted .. src .. "|r" }
+        if (s.cut or 0) > 0 then
+            out[#out + 1] = { label = "", text = HEX.muted .. cutWords .. "|r", cols = { HEX.muted .. "-" .. Price(s.cut) .. "|r" }, tooltip = TermTip("cut") }
+        end
+        if s.rate then
+            out[#out + 1] = { label = "", text = HEX.muted .. "with your " .. (Market.RatePct(s.rate) or 0) .. "% sell chance and the deposit|r",
+                tooltip = TermTip("sellChance") }
+        end
+        out[#out + 1] = { label = "", text = "You'd get", cols = { MarkShort(s.mark) .. HEX.white .. Price(s.get) .. "|r" }, tooltip = TermTip("cut") }
+    else
+        out[#out + 1] = { label = units .. " x", text = Market.ItemText(r.creates), cols = { Unknown() } }
+        out[#out + 1] = { label = "", text = HEX.muted .. "? (" .. (s.why or "never seen on the Auction House") .. ")|r" }
+    end
+
+    out[#out + 1] = { header = true, text = "Making pays more by", cols = { "" } }
+    if w.diff then
+        out[#out + 1] = { label = "", text = HEX.muted .. Price(s.get) .. " - " .. Price(w.matGet) .. "|r",
+            cols = { ProfitText(w.diff, w.mark) },
+            tooltip = w.mark ~= "exact" and function(o)
+                local lines = { WhyHead(w.mark) }
+                for _, m in ipairs(w.mats) do
+                    if m.mark == "about" then lines[#lines + 1] = Market.ItemText(m.id) .. ": about (" .. SourceLine(m.id, m.info) .. ")" end
+                end
+                if s.mark == "about" or s.mark == "atMost" then
+                    lines[#lines + 1] = Market.ItemText(r.creates) .. " sells " .. Market.MarkWord(s.mark) .. "(" .. SourceLine(r.creates, s.info and s.info.rule) .. ")"
+                end
+                ns.Tooltip.Text(o, lines)
+            end or nil }
+        if not s.rate then out[#out + 1] = { label = "", text = HEX.muted .. "if it sells (deposit not counted)|r" } end
+        if w.diff < 0 then
+            out[#out + 1] = { label = "", text = HEX.muted .. "Selling the materials pays more. Make it only for skill (Plan tab).|r", go = "plan" }
+        end
+        if (pr.canMake or 0) > 1 or w.batch then
+            local n = (pr.canMake or 0) * (r.makes or 1)
+            out[#out + 1] = { label = "", text = "x " .. (pr.canMake or 0) .. " from your bags" .. HEX.muted .. "  (" .. n .. " made)|r",
+                cols = { w.batch and ProfitText(w.batch, w.batchMark) or Unknown() },
+                tooltip = function(o) ns.Tooltip.Text(o, { "From your bags", w.batch
+                    and "As many as the market listed at your last look count at the Auction House price, the rest at the vendor price."
+                    or "How many would sell is unknown: the Auction House supply was not counted." }) end }
+            -- Name what makes the batch differ from crafts x one craft (Design E36-1).
+            local sp = w.batchSplit
+            if w.batch and sp and sp.atVendor > 0 then
+                -- Three short rows, so no look cuts them (Design E36-1, round 2).
+                out[#out + 1] = { label = "", text = HEX.muted .. "Only " .. sp.atAH .. " listed at your last look:|r" }
+                out[#out + 1] = { label = "", text = HEX.muted .. sp.atAH .. " at |r" .. MarkLead(w.batchMark, true) .. Price(Round(sp.each))
+                    .. HEX.muted .. " each, after the cut|r" }
+                out[#out + 1] = { label = "", text = HEX.muted .. sp.atVendor .. " at a vendor's |r" .. Price(sp.vendor) .. HEX.muted .. " each|r" }
+            end
+        end
+    else
+        local miss = w.missing
+        out[#out + 1] = { label = "", text = "?", cols = { Unknown() } }
+        if miss then
+            out[#out + 1] = { label = "", text = Market.ItemText(miss.id) .. "'s price is missing, so this can't be worked out." }
+            out[#out + 1] = { label = "", text = HEX.muted .. "? (" .. (miss.why or "no price") .. "). Search it once with the Auction House open, then this fills in.|r" }
+        end
+    end
+
+    -- Will it sell? Your auction log, and the deposit a repost pays again.
+    out[#out + 1] = { header = true, text = "Will it sell?" }
+    local sales = s.info and s.info.sales
+    local rateText = Market.SellRateText(sales)
+    out[#out + 1] = { label = "", text = rateText and ("You " .. rateText .. HEX.muted .. "  (your auction log)|r")
+        or (HEX.muted .. "Too few of your auctions of it ended to know (your auction log).|r"), tooltip = TermTip("sellChance") }
+    local dep = ns.AuctionDesk and ns.AuctionDesk.Deposit and ns.AuctionDesk.Deposit(r.creates, 1)
+    if dep then
+        out[#out + 1] = { label = "", text = HEX.muted .. "Each repost pays the deposit again: about |r" .. Price(dep) .. HEX.muted .. " each.|r",
+            tooltip = TermTip("deposit") }
+    end
+    -- Price moving? A fall is not good news for a seller (the threshold tone).
+    local st = r.creates and Market.Stats(r.creates)
+    if st and st.trend then
+        local v = st.trend >= 0 and math.floor(st.trend * 100 + 0.5) or -math.floor(-st.trend * 100 + 0.5)
+        out[#out + 1] = { header = true, text = "Price moving?" }
+        local words
+        if v < 0 then words = ns.ColorCode("threshold") .. "down " .. -v .. "% against earlier days: falling, good for buyers, not for you|r"
+        elseif v > 0 then words = HEX.good .. "up " .. v .. "% against earlier days|r"
+        else words = HEX.muted .. "steady against earlier days|r" end
+        out[#out + 1] = { label = "", text = words, tooltip = TermTip("usual") }
+    end
+    return out
+end
+Page.ReceiptRows, Page.WorthRowCols = ReceiptRows, WorthRowCols
+
 local function ProfitRow(pr)
     local r, Market = pr.r, ns.Market
     local sel = profit.sel == r
     local tags = {}
     if not pr.known then tags[#tags + 1] = "not learned" end
     if pr.cooldown then tags[#tags + 1] = "once a day" end
-    local make = (pr.canMake or 0) > 0 and (HEX.good .. "  · make " .. pr.canMake .. "|r") or ""
+    local make = ((pr.canMake or 0) > 0 and not (profit.bags and pr.worthDone)) and (HEX.good .. "  · make " .. pr.canMake .. "|r") or ""
     local cols
-    if profit.cols == "market" then
+    if profit.bags and pr.worthDone then
+        cols = WorthRowCols(pr)
+    elseif profit.cols == "market" then
         local s = pr.priced and Market.Stats(r.creates)
         cols = { pr.value and (MarkShort(pr.saleMark) .. Price(pr.value)) or Unknown(), s and s.n and (HEX.muted .. s.n .. "|r") or Unknown(),
             pr.seen and AgeText(pr.seen, pr.seenSrc) or Unknown() }
@@ -1059,13 +1218,73 @@ local function BuildProfit(parent)
     local detailHolder = CreateFrame("Frame", nil, v.right.content)
     detailHolder:SetPoint("TOPLEFT", 0, -118)
     detailHolder:SetPoint("BOTTOMRIGHT")
+    v.detailHolder = detailHolder
     v.detail = Style.List(detailHolder, { labelWidth = 74, colWidths = { 70 }, onClick = function(item)
+        if item.go == "plan" then
+            if ns.Nav and ns.Nav.Go then ns.Nav.Go("prof", "plan") end
+            return
+        end
         if not item.id then return end
         ShowOnAH(item.id)
         if ns.Prices.Entry(item.id) then OpenPrices(item.id) end
     end })
 
+    -- Worth making?'s buttons (In my bags): Track it and Prices open pages;
+    -- Craft and Search each send one thing per press.
+    v.bar = CreateFrame("Frame", nil, v.right.content)
+    v.bar:SetPoint("BOTTOMLEFT", 2, 2)
+    v.bar:SetPoint("BOTTOMRIGHT", -2, 2)
+    v.bar:SetHeight(24)
+    v.bar:Hide()
+    v.trackBtn = Style.Button(v.bar, "Track it", 70, function()
+        local sel = v.selected
+        if sel and Track(sel.r) and (sel.canMake or 0) > 1 and ns.CraftTrackUI.SetCount then ns.CraftTrackUI.SetCount(sel.canMake) end
+    end, "The craft tracker with this recipe and what your bags make.", { title = "Track it" })
+    v.trackBtn:SetPoint("LEFT", 0, 0)
+    v.craftBtn = Style.Button(v.bar, "Craft", 90, function()
+        local sel = v.selected
+        if not sel then return end
+        local _, msg = Prof.Craft(sel.r, math.max(1, sel.canMake or 1))
+        if msg then ns.Print(msg) end
+    end, function()
+        local sel = v.selected
+        return string.format("One press starts one craft of %d (the game's Create with a count). Open your %s window first.",
+            sel and sel.canMake or 1, sel and sel.r.prof or "profession")
+    end, { title = "Craft", kind = "send" })
+    v.craftBtn:SetPoint("LEFT", v.trackBtn, "RIGHT", 6, 0)
+    v.searchBtn = Style.Button(v.bar, "Search", 80, function()
+        if v.searchId then ShowOnAH(v.searchId) end
+    end, function()
+        return "One search for " .. (v.searchId and ns.Market.ItemText(v.searchId) or "it") .. " on the open Auction House."
+    end, { title = "Search", kind = "send" })
+    v.searchBtn:SetPoint("LEFT", v.craftBtn, "RIGHT", 6, 0)
+    v.pricesBtn = Style.Button(v.bar, "Prices", 64, function()
+        local sel = v.selected
+        if sel and sel.r.creates then OpenPrices(sel.r.creates) end
+    end, "Its prices on the Auction House page.", { title = "Prices" })
+    v.pricesBtn:SetPoint("LEFT", v.searchBtn, "RIGHT", 6, 0)
+
+    function v:ShowBar(sel)
+        local on = sel ~= nil
+        self.bar:SetShown(on)
+        self.detailHolder:SetPoint("BOTTOMRIGHT", 0, on and 30 or 0)
+        if not on then return end
+        local n = math.max(1, sel.canMake or 1)
+        self.craftBtn:SetLabel("Craft " .. n)
+        local why = (not sel.known) and "You have not learned this recipe (or its window was not opened yet)." or nil
+        self.craftBtn:SetEnabled(why == nil, why)
+        local miss = sel.worth and sel.worth.missing
+        self.searchId = miss and miss.id or sel.r.creates
+        local open = ns.AHHelper and ns.AHHelper.IsOpen and ns.AHHelper.IsOpen()
+        self.searchBtn:SetEnabled(open and true or false, not open and "Open the Auction House first: one search per press." or nil)
+        self.pricesBtn:SetEnabled(sel.r.creates and ns.Prices.Entry(sel.r.creates) and true or false, "Not seen on the Auction House yet.")
+    end
+
     function v:Footer()
+        if profit.bags then
+            return "In my bags: making it and selling it, against selling the materials as they are, both after the cut, per craft. "
+                .. "? = a price is missing: no guess is made.", profit.sel and "Track" or nil
+        end
         return "Materials: vendor, listings read in the last day, else the usual price (~ about, <= at most, >= at least). Products: the lower of usual "
             .. "and the listings, after the cut and your sell rate. Double-click: the craft tracker.", profit.sel and "Track" or nil
     end
@@ -1095,16 +1314,32 @@ local function BuildProfit(parent)
                     local keep = (not profit.profitable or wins) and (not profit.bags or (pr.canMake or 0) > 0)
                     if keep then table.insert(pr.priced and priced or unpriced, pr) end
                 end
-                table.sort(priced, ByProfit)
+                if profit.bags then
+                    -- Worth making?: every row by its result against selling the
+                    -- materials; an unknown result goes with the unpriced rows.
+                    local rest = {}
+                    for _, list in ipairs({ priced, unpriced }) do
+                        for _, pr in ipairs(list) do
+                            pr.worth, pr.worthDone = Market.WorthMaking(pr.r, pr.canMake or 0), true
+                            rest[#rest + 1] = pr
+                        end
+                    end
+                    priced, unpriced = {}, {}
+                    for _, pr in ipairs(rest) do table.insert(pr.worth.diff and priced or unpriced, pr) end
+                    table.sort(priced, function(a, b) return a.worth.diff > b.worth.diff end)
+                else
+                    table.sort(priced, ByProfit)
+                end
                 table.sort(unpriced, ByName)
-                local cols = PROFIT_COLUMNS[profit.cols] or PROFIT_COLUMNS.profit
+                local cols = profit.bags and BAGS_COLUMNS or PROFIT_COLUMNS[profit.cols] or PROFIT_COLUMNS.profit
                 raw({ header = true, text = "Recipe", sortId = "profit", cols = cols })
                 for _, pr in ipairs(priced) do add(pr, { pr = pr }) end
                 if #priced == 0 then
-                    raw({ text = HEX.muted .. "No product of these recipes seen on the Auction House yet. Search for what you can make there.|r" })
+                    raw({ text = HEX.muted .. (profit.bags and "Nothing your bags can make has both sides priced yet. Search the products and materials there."
+                        or "No product of these recipes seen on the Auction House yet. Search for what you can make there.") .. "|r" })
                 end
                 if #unpriced > 0 then
-                    raw({ header = true, text = "Not seen on the Auction House" .. HEX.muted .. "  (search them there)|r", sortId = "profit",
+                    raw({ header = true, text = (profit.bags and "A price is missing" or "Not seen on the Auction House") .. HEX.muted .. "  (search them there)|r", sortId = "profit",
                         cols = { cols[1], "", "" } })
                     for _, pr in ipairs(unpriced) do add(pr, { pr = pr }) end
                 end
@@ -1116,6 +1351,15 @@ local function BuildProfit(parent)
         self.chips:SetCount("bags", data.makeable)
         local sel
         for _, pr in ipairs(data.all) do if pr.r == profit.sel then sel = pr end end
+        if profit.bags and sel and (sel.canMake or 0) <= 0 then sel = nil end
+        if not sel and profit.bags then
+            -- In my bags: the best result against selling the materials.
+            for _, pr in ipairs(data.all) do
+                if (pr.canMake or 0) > 0 and pr.worth then
+                    if not sel or (pr.worth.diff or -math.huge) > (sel.worth.diff or -math.huge) then sel = pr end
+                end
+            end
+        end
         if not sel then
             -- Nothing chosen yet: the best earner, else the first recipe.
             for _, pr in ipairs(data.all) do
@@ -1127,7 +1371,17 @@ local function BuildProfit(parent)
         self.selected = sel
         self.card.sub:SetText(string.format("%d recipes  ·  %d make money  ·  %d not seen on the AH", #data.all, data.winners,
             #data.all - data.seen))
-        if sel then
+        if sel and profit.bags and (sel.canMake or 0) > 0 then
+            local r = sel.r
+            sel.worth = sel.worth or Market.WorthMaking(r, sel.canMake)
+            local w = sel.worth
+            self.right.title:SetText("Worth making?  " .. Market.ItemText(r.creates))
+            self.right.sub:SetText(w.diff and (ProfitText(w.diff, w.mark, true) .. " a craft") or Unknown())
+            self.detail:SetItems(ReceiptRows(sel))
+            self.chart:SetItem(ns.Prices.Entry(r.creates) and r.creates or nil)
+            self:ShowBar(sel)
+        elseif sel then
+            self:ShowBar(nil)
             local r = sel.r
             self.right.title:SetText(Market.ItemText(r.creates) .. ((r.makes or 1) ~= 1 and (" x" .. r.makes) or ""))
             self.right.sub:SetText(sel.priced and ("profit " .. ProfitText(sel.profit, sel.mark, true) .. " per craft  ·  margin " .. MarginText(sel))
@@ -1135,6 +1389,7 @@ local function BuildProfit(parent)
             self.detail:SetItems(ProfitDetailRows(sel))
             self.chart:SetItem(sel.priced and r.creates or nil)
         else
+            self:ShowBar(nil)
             self.right.title:SetText("")
             self.right.sub:SetText("")
             self.detail:SetItems({ { text = HEX.muted .. "No recipes: learn a profession, or open its window once.|r" } })
@@ -1148,3 +1403,13 @@ Page.AddView({ key = "profit", label = "Profit", build = BuildProfit })
 
 -- The recipe selected on Profit (the tracker switch opens on it).
 function Page.ProfitSelected() return profit.sel end
+
+-- Profit with In my bags on (AH › Today's "Crafts that pay", the craft
+-- tracker's Back): the chip is the tab's own state, not a setting.
+function Page.OpenProfitBags(r)
+    profit.bags = true
+    if r then profit.sel = r end
+    if ns.Nav and ns.Nav.Go and ns.Nav.Go("prof", "profit") then return true end
+    if Page.ShowPage then return Page.ShowPage("profit") end
+    return false
+end

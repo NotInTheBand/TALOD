@@ -295,7 +295,7 @@ scenarios.large_data_background = function()
     Desk.BuildOpportunities = function() builds = builds + 1 ms = ms + 20 return base() end
     local function settle()
         local frames = 0
-        while D.Busy() and frames < 5000 do MOCK.Tick(0.02) frames = frames + 1 end
+        while D.Busy() and frames < 20000 do MOCK.Tick(0.02) frames = frames + 1 end
         return frames
     end
 

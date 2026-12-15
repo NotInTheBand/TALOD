@@ -802,6 +802,9 @@ scenarios.version_note_burst = function()
         ns = boot("0.24.0", run > 1 and { db = TALODDB } or nil)
         local V = ns.Version
         wait(26)
+        -- The other modules' background work after login done first: the slices measured below
+        -- are the version check's (it keeps about 1 ms of a frame), not the login warm-up's.
+        for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.05) end
         -- The messages are built first and handed to the version check directly: the
         -- time measured is its own (the mock's event dispatch is not the addon's).
         local texts, names = {}, {}
@@ -848,6 +851,10 @@ scenarios.version_check_stepped = function()
     local ns = boot("0.24.0")
     local V = ns.Version
     wait(26)
+    -- The login warm-up done first (on this clock it takes many frames): the
+    -- check is then the only job, as the rest of the test assumes.
+    for _ = 1, 20000 do if not ns.Data.Busy() then break end MOCK.Tick(0.25) end
+    check(not ns.Data.Busy(), "the warm-up is done")
     local frames0 = V.stats.checkFrames
     msg(noteMsg(NOTES["0.25.0"]), "Updater")
     for _ = 1, 2 do MOCK.Tick(0.25) end
@@ -868,6 +875,10 @@ scenarios.version_check_stalled = function()
     local ns = boot("0.24.0")
     local V = ns.Version
     wait(26)
+    -- The login warm-up done first (on this clock it takes many frames): the
+    -- check is then the only job, as the rest of the test assumes.
+    for _ = 1, 20000 do if not ns.Data.Busy() then break end MOCK.Tick(0.25) end
+    check(not ns.Data.Busy(), "the warm-up is done")
     msg(noteMsg(NOTES["0.25.0"]), "Updater")
     for _ = 1, 4 do MOCK.Tick(0.25) end
     check(V.Newer() == nil, "paused")

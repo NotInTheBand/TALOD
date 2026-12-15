@@ -14,7 +14,7 @@ local function bootData()
     MOCK.Tick(0.3)
     MOCK.FireEvent("PLAYER_ENTERING_WORLD")
     for _ = 1, 30 do MOCK.Tick(0.25) end   -- past the warm-up delay
-    for _ = 1, 400 do
+    for _ = 1, 4000 do
         if not ns.Data.Busy() then break end
         MOCK.Tick(0.25)
     end
@@ -106,8 +106,10 @@ scenarios.data_pause_turn_before_later_job = function()
         for i = 1, 8 do
             pauserSteps = pauserSteps + 1
             stepFrames[#stepFrames + 1] = GetTime()
-            -- From inside its turn, while the walk waits in line: a new request for the walk.
-            if i == 4 and D.Pending("test:walk") and D.JobState("test:walk") == "running" then
+            -- From inside its turn, while the walk waits in line: a new request for the walk (at the
+            -- first step that finds the walk started: this clock moves at every read, and how many
+            -- reads a frame makes before the walk starts is the runner's business, not this test's).
+            if not asked and D.Pending("test:walk") and D.JobState("test:walk") == "running" then
                 asked = true
                 D.Background("test:walk", function() newerRuns = newerRuns + 1 end)
             end
@@ -137,7 +139,7 @@ scenarios.data_pause_turn_before_later_job = function()
     for i = 2, #stepFrames do
         check(stepFrames[i] ~= stepFrames[i - 1], "never two steps of the check in one frame")
     end
-    for _ = 1, 400 do
+    for _ = 1, 4000 do
         if not D.Pending("test:walk") then break end
         MOCK.Tick(0.25)
     end

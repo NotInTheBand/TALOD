@@ -30,7 +30,9 @@ Sources:
     chances are Classic's, labeled as such on the page.
   - The WoW Forever client's DB2 tables on wago.tools
     (https://wago.tools/db2/<table>/csv?product=wowf): Map (instance names,
-    sizes, loading screens), LoadingScreens (art file ids), DungeonEncounter
+    loading screens), MapDifficulty (group size: MaxPlayers of the Normal
+    difficulty), LFGDungeons -> ContentTuning (the Forever dungeons' start
+    level), LoadingScreens (art file ids), DungeonEncounter
     (Forever-only bosses), UiMap / UiMapAssignment (zone map rectangles),
     AreaTable (area -> zone), ItemSparse (Forever item names, quality,
     required level: Forever wins where it has the item).
@@ -82,7 +84,9 @@ Format (ns.LOOT_DATA, packed strings, decoded on demand by Loot.lua):
   generated   date; source = one line naming the sources
   inst[id]    "kind|name|lvlMin|lvlMax|enterLvl|size|zone|ex,ey|map|flags|short,short|art,art|loadingFileId|lfg"
               kind d / r; zone = UiMap id of the entrance zone; ex,ey = entrance in that zone's map
-              coordinates in thousandths (0-1000), empty when unknown; flags: f = Forever-only;
+              coordinates in thousandths (0-1000), empty when unknown; flags: f = Forever-only,
+              m = lvlMax from public announcements only (medium confidence; the client stores one level);
+              size empty = unknown (the page shows "?");
               art = EJ / journal picture names tried in order (Loot.Art adds the path prefixes).
               Ids: the instance map id (GetInstanceInfo's 8th return); wings of one map
               (Scarlet Monastery, Dire Maul, Blackrock Spire, Stratholme) are map * 10 + wing.
@@ -103,12 +107,18 @@ Format (ns.LOOT_DATA, packed strings, decoded on demand by Loot.lua):
               significant digits; "item:chance:A" / ":H" = that faction's loot, with that
               faction's chance; an item whose chance differs per side has one entry per side);
               camps "x,y;x,y" in the where-zone (thousandths).
-  quest[b]    b = floor(qid / 256): "\\nqid\\tname\\tlevel\\tminLevel\\tgiver\\tturnin\\twhere\\tchoice\\treward\\tside\\tclasses"
+  quest[b]    b = floor(qid / 256): "\\nqid\\tname\\tlevel\\tminLevel\\tgiver\\tturnin\\twhere\\tchoice\\treward\\tside\\tclasses\\tchain"
               giver / turnin "c<cid>@<ui>:x,y" / "o<object>@<ui>:x,y" / "i<item>" (coords may be empty);
-              choice / reward "item,item"; side A / H / empty; classes = class mask (0 = all).
-  item[b]     b = floor(id / 256): "\\nid\\tname\\tq\\treq\\tinv\\tclass.sub\\tstats\\tdmg\\tspeed\\tset\\tsrc"
+              choice / reward "item,item"; side A / H / empty; classes = class mask (0 = all);
+              chain = the earlier steps, first step first: "qid~name~level~giver;..." (quest_template
+              PrevQuestId > 0, else the quest whose NextQuestInChain names this one; at most 12 steps).
+  item[b]     b = floor(id / 256): "\\nid\\tname\\tq\\treq\\tinv\\tclass.sub\\tstats\\tdmg\\tspeed\\tset\\tsrc[\\tclasses]"
               stats "code value ..." (str agi sta int spi hp mana arm res<school>, e<spell> equip,
               u<spell> use, p<spell> chance on hit); dmg "min-max" (+ "/min-max:school" extra);
+              classes: the classes that may use it (class mask, bit = 1 << (class id - 1), only the
+              nine Classic classes), left out when every class may (D.itemClasses = true says the field
+              is filled: an item row without it is open to all; Forever ItemSparse.AllowableClass, else
+              CMaNGOS item_template.AllowableClass; 0 = none of the nine);
               speed ms; src "c<cid>,q<qid>,s<place>,v<cid>,..." where it comes from (drops, quests,
               shared drops of a place, vendors).
   world       ",item:lo-hi[:A|H],...," random world-drop gear (no item row of its own unless another
@@ -162,7 +172,9 @@ WIKI = "https://warcraft.wiki.gg/wiki/"
 # ---------------------------------------------------------------------------
 # Classic instances. id: map id, or map * 10 + wing for wings of one map.
 # lvl: the recommended level band (warcraft.wiki.gg instance page, "Level range"
-# in its infobox); size: players; zone: UiMap id of the zone of the entrance
+# in its infobox); size: players, only a fallback: the Forever client's MapDifficulty wins (MapSizes);
+# size_shared: a hand size that wins over the client, only for wings of one map whose MapDifficulty
+# row cannot tell them apart; zone: UiMap id of the zone of the entrance
 # (only when the generator's own guess from the ghost entrance is wrong or
 # ambiguous); short: command words; bosses: in the order a group meets them
 # (the wiki page's boss list), creature names as in creature_template;
@@ -223,8 +235,8 @@ INSTANCES = [
     dict(id=349, lfg=25, kind="d", name="Maraudon", lvl=(46, 55), short=["mara", "maraudon"], areas=[2100], art=["Maraudon"],
          bosses=["Noxxion", "Razorlash", "Lord Vyletongue", "Celebras the Cursed", "Landslide", "Tinkerer Gizlock",
                  "Rotgrip", "Princess Theradras"], src=WIKI + "Maraudon"),
-    # Size: the Forever Map table says 20 (Classic 1.12 capped it at 10) [VERIFY] in game: /talod probe prints
-    # the client's group-finder answer (GetLFGDungeonInfo 27, max players), which Loot.Instance prefers.
+    # Size: Forever MapDifficulty (map 109, Normal) says 5; its Map row's 20 is the old raid-group cap.
+    # /talod probe prints the group finder's answer (GetLFGDungeonInfo 27, max players).
     dict(id=109, lfg=27, kind="d", name="The Temple of Atal'Hakkar", lvl=(50, 56), short=["st", "temple", "sunken"], areas=[1477],
          art=["SunkenTemple"], zone=1435,
          bosses=["Atal'alarion", "Dreamscythe", "Weaver", "Jammal'an the Prophet", "Ogom the Wretched", "Morphaz",
@@ -239,12 +251,15 @@ INSTANCES = [
                  "Doom'rel", "Magmus", "Princess Moira Bronzebeard", "Emperor Dagran Thaurissan"],
          src=WIKI + "Blackrock_Depths"),
     dict(id=2291, lfg=31, map=229, kind="d", name="Lower Blackrock Spire", lvl=(55, 60), short=["lbrs"], areas=[1583],
-         art=["BlackrockSpire", "LowerBlackrockSpire"], zone=1428, size=10,
+         # One map (229) and one MapDifficulty row (10) for both spires: the client cannot tell them apart.
+         # Lower Spire is a 5-player dungeon (WIKI Lower_Blackrock_Spire) [VERIFY] in game.
+         art=["BlackrockSpire", "LowerBlackrockSpire"], zone=1428, size_shared=5,
          bosses=["Highlord Omokk", "Shadow Hunter Vosh'gajin", "War Master Voone", "Mother Smolderweb", "Urok Doomhowl",
                  "Quartermaster Zigris", "Halycon", "Gizrul the Slavener", "Overlord Wyrmthalak"],
          src=WIKI + "Lower_Blackrock_Spire"),
     dict(id=2292, lfg=43, map=229, kind="d", name="Upper Blackrock Spire", lvl=(55, 60), short=["ubrs"], areas=[1583],
-         art=["UpperBlackrockSpire", "BlackrockSpire"], zone=1428, size=10,
+         # Upper Spire is a 10-player dungeon (WIKI Upper_Blackrock_Spire); same shared map as Lower Spire.
+         art=["UpperBlackrockSpire", "BlackrockSpire"], zone=1428, size_shared=10,
          bosses=["Pyroguard Emberseer", "Solakar Flamewreath", "Goraluk Anvilcrack", "Warchief Rend Blackhand", "Gyth",
                  "The Beast", "General Drakkisath"], src=WIKI + "Upper_Blackrock_Spire"),
     dict(id=4291, lfg=33, map=429, kind="d", name="Dire Maul: East", lvl=(55, 60), short=["dme", "dmeast"], areas=[2557],
@@ -311,14 +326,43 @@ INSTANCES = [
 # areatrigger (4055, wago AreaTrigger) is where the raid stands outside.
 
 # Forever-only dungeons: names, sizes, bosses and order come from the Forever
-# client's Map / DungeonEncounter tables; no public database has their
+# client's Map / MapDifficulty / DungeonEncounter tables; no public database has their
 # creatures or loot, so chances stay unknown ("?") until drops you saw fill
-# them. Levels and entrances are unknown ([VERIFY] in game).
+# them. Entrances are unknown ([VERIFY] in game).
+# lfg: the client's LFGDungeons row (Loot.Instance asks GetLFGDungeonInfo for it at run time).
+# lvl: the start level is the client's (LFGDungeons -> ContentTuning MinLevel, which equals MaxLevel on
+# Forever: one number per dungeon); build() takes it from the tables and this hand value is only the
+# fallback. The top of the band is not in the client: it comes from Blizzard's dungeon announcement
+# (FOREVER_NEWS) or the beta notes, medium confidence (flag m) until the client answers.
+# [VERIFY] in game: /run for i=3267,3275 do print(i, GetLFGDungeonInfo(i)) end
+FOREVER_NEWS = "https://news.blizzard.com/en-us/article/24301455"
 FOREVER = [
-    dict(id=3065, short=["hot", "thanes", "hallofthanes"], src="wago.tools Forever Map 3065, DungeonEncounter (map 3065)"),
-    dict(id=2999, short=["rol", "lordaeron"], src="wago.tools Forever Map 2999, DungeonEncounter (map 2999)"),
-    dict(id=2998, short=["exc", "excavation"], src="wago.tools Forever Map 2998, DungeonEncounter (map 2998)"),
-    dict(id=2959, short=["dal", "dalaran"], src="wago.tools Forever Map 2959, DungeonEncounter (map 2959)"),
+    dict(id=3065, lfg=3273, lvl=(13, 18), short=["hot", "thanes", "hallofthanes"],
+         src="wago.tools Forever Map 3065, DungeonEncounter (map 3065), LFGDungeons 3273 -> ContentTuning 7000; "
+             "max: " + FOREVER_NEWS),
+    # ContentTuning 5256 also fills TargetLevelMin/Max with 27 / 27, a level no public source gives [VERIFY].
+    dict(id=2999, lfg=3272, lvl=(15, 20), short=["rol", "lordaeron"],
+         src="wago.tools Forever Map 2999, DungeonEncounter (map 2999), LFGDungeons 3272 -> ContentTuning 5256; "
+             "max: " + FOREVER_NEWS),
+    # Max 31 per the 2026-10-01 beta notes (the announcement still says 24-29, some guides 26-33) [VERIFY].
+    dict(id=2998, lfg=3274, lvl=(26, 31), short=["exc", "excavation"],
+         src="wago.tools Forever Map 2998, DungeonEncounter (map 2998), LFGDungeons 3274 -> ContentTuning 6874; "
+             "max: https://www.warcrafttavern.com/forever/news/level-30-content-is-now-available-in-the-wow-forever-beta/"),
+    dict(id=2959, lfg=3271, lvl=(28, 33), short=["dal", "dalaran"],
+         src="wago.tools Forever Map 2959, DungeonEncounter (map 2959), LFGDungeons 3271 -> ContentTuning 4512; "
+             "max: " + FOREVER_NEWS),
+    dict(id=2970, lfg=3270, lvl=(35, 40), short=["drowned", "drownedcity"],
+         src="wago.tools Forever Map 2970, LFGDungeons 3270 -> ContentTuning 4522; max: " + FOREVER_NEWS),
+    # A later range change was reported (Icy Veins, not fetched) [VERIFY].
+    dict(id=3039, lfg=3275, lvl=(40, 45), short=["krol", "kroldok"],
+         src="wago.tools Forever Map 3039, LFGDungeons 3275 -> ContentTuning 6326; max: " + FOREVER_NEWS),
+    dict(id=2994, lfg=3269, lvl=(48, 53), short=["alcaz", "alcazprison"],
+         src="wago.tools Forever Map 2994, LFGDungeons 3269 -> ContentTuning 6061; max: " + FOREVER_NEWS),
+    dict(id=2974, lfg=3268, lvl=(55, 60), short=["blackmaw", "bmh"],
+         src="wago.tools Forever Map 2974, LFGDungeons 3268 -> ContentTuning 4550; max: " + FOREVER_NEWS),
+    # The client says 60; the announcement says 58-60. The client wins for the start level [VERIFY].
+    dict(id=3001, lfg=3267, lvl=(60, 60), short=["shaper", "shapers", "terrace"],
+         src="wago.tools Forever Map 3001, LFGDungeons 3267 -> ContentTuning 7033; max: " + FOREVER_NEWS),
 ]
 
 # Umbrella words: one word for the wings of one place. Loot.ShortName answers the first wing and the
@@ -650,17 +694,77 @@ def camps(points):
     return [(int(round(c[0] / c[2])), int(round(c[1] / c[2]))) for c in clusters[:MAX_CAMPS]]
 
 
+# The nine Classic classes' bits (ChrClasses 1-5, 7-9, 11) in an AllowableClass mask.
+CLASS_ALL = 1503
+
+
+def class_mask(raw):
+    """AllowableClass -> the Classic classes' mask, or None when every one of them may use the item
+    (-1 / 0 = all; Forever writes 32767 and other wide masks; a negative mask is a two's-complement bit set)."""
+    r = num(raw)
+    if r in (0, -1):
+        return None
+    m = r & CLASS_ALL
+    return None if m == CLASS_ALL else m
+
+
+def column(row, *names):
+    """The first of `names` the CSV has (wago renames columns between builds)."""
+    for n in names:
+        if n in row:
+            return row[n]
+    return None
+
+
+# The difficulty whose MaxPlayers is an instance's group size: Normal (1) for dungeons; raids 40-player (9)
+# or 20-player (148). Forever sets Normal to 5 on every 5-player dungeon (Classic Era keeps 10 there).
+SIZE_DIFFICULTIES = {"d": (1,), "r": (9, 148)}
+SIZES = (5, 10, 20, 25, 40)
+
+
+def MapSizes(rows):
+    """MapDifficulty rows -> size(map, kind): MaxPlayers of the kind's difficulty, None when unknown."""
+    by = {}
+    for r in rows:
+        m, diff, n = num(column(r, "MapID")), num(column(r, "DifficultyID")), num(column(r, "MaxPlayers"))
+        if n in SIZES:
+            by[(m, diff)] = n
+
+    def size(m, kind):
+        for diff in SIZE_DIFFICULTIES[kind]:
+            if (m, diff) in by:
+                return by[(m, diff)]
+        return None
+    return size
+
+
+def StartLevels(lfg_rows, ct_rows):
+    """LFGDungeons -> ContentTuning: level(lfg id) = the client's start level of that dungeon, or None."""
+    ct = {}
+    for r in ct_rows:
+        lv = num(column(r, "MinLevel", "MinLevelSquish"))
+        if 1 <= lv <= 60:
+            ct[num(r["ID"])] = lv
+    lfg = {num(r["ID"]): num(column(r, "ContentTuningID")) for r in lfg_rows}
+
+    def level(i):
+        return ct.get(lfg.get(i))
+    return level
+
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
 def build(refresh):
     dump, t = load_tables(refresh)
     loot = Loot(t)
-    W = {n: wago(n, refresh) for n in ("Map", "LoadingScreens", "DungeonEncounter", "UiMap", "UiMapAssignment",
-                                       "AreaTable", "ItemSparse")}
+    W = {n: wago(n, refresh) for n in ("Map", "MapDifficulty", "LFGDungeons", "ContentTuning", "LoadingScreens",
+                                       "DungeonEncounter", "UiMap", "UiMapAssignment", "AreaTable", "ItemSparse")}
     uimaps = {num(r["ID"]): r for r in W["UiMap"]}
     zones = Zones(W["UiMapAssignment"], uimaps)
     fmap = {num(r["ID"]): r for r in W["Map"]}
+    map_size = MapSizes(W["MapDifficulty"])
+    start_level = StartLevels(W["LFGDungeons"], W["ContentTuning"])
     screens = {num(r["ID"]): r for r in W["LoadingScreens"]}
     fitems = {num(r["ID"]): r for r in W["ItemSparse"]}
 
@@ -791,7 +895,9 @@ def build(refresh):
         # Rare creatures of the instance that the list does not name join the bosses.
         boss_out[iid] = bosses
         tm = templ.get(m, {})
-        size = d.get("size") or num(fmap.get(m, {}).get("MaxPlayers")) or num(tm.get("maxPlayers"))
+        # Group size: a shared-map hand value, else the client's MapDifficulty, else the hand value; never
+        # Map.MaxPlayers or CMaNGOS maxPlayers (the old raid-group cap: 10 for every 5-player dungeon).
+        size = d.get("size_shared") or map_size(m, d["kind"]) or d.get("size")
         # Entrance: hand coordinates, else the ghost entrance (where a dead player's spirit goes:
         # at the door), converted through the zone rectangles.
         ex = ey = None
@@ -868,9 +974,11 @@ def build(refresh):
         ls = screens.get(num(row["LoadingScreenID"]))
         ls_file = ls and (num(ls["NarrowScreenFileDataID"]) or num(ls["MainImageFileDataID"])) or 0
         name = row["MapName_lang"]
-        inst_out[m] = dict(kind="d", name=name, lvl=(None, None), enter=None, size=num(row["MaxPlayers"]) or 5,
-                           zone=None, ex=None, ey=None, map=m, flags="f", short=d["short"],
-                           art=[re.sub(r"[^A-Za-z]", "", name)], ls=ls_file, src=d["src"])
+        lo, hi = d["lvl"]
+        lo = start_level(d["lfg"]) or lo
+        inst_out[m] = dict(kind="d", name=name, lvl=(lo, max(lo, hi)), enter=None, size=map_size(m, "d"),
+                           zone=None, ex=None, ey=None, map=m, flags="fm", short=d["short"],
+                           art=[re.sub(r"[^A-Za-z]", "", name)], ls=ls_file, src=d["src"], lfg=d["lfg"])
         es = sorted(enc[m], key=lambda r: (num(r["OrderIndex"]), num(r["ID"])))
         boss_out[m] = ["e%s=%s" % (r["ID"], r["Name_lang"]) for r in es]
         trash_out[m] = []
@@ -969,6 +1077,30 @@ def build(refresh):
                     return "%s@%d:%d,%d" % ((ref,) + loc)
         return ref
 
+    # Quest chains: the step before each quest (PrevQuestId > 0 = must be done first; a quest
+    # another names as NextQuestInChain otherwise).
+    qrow = {num(q["entry"]): q for q in t["quest_template"]}
+    prev_step = {}
+    for q in t["quest_template"]:
+        nxt = num(q["NextQuestInChain"])
+        if nxt > 0 and nxt not in prev_step:
+            prev_step[nxt] = num(q["entry"])
+    for q in t["quest_template"]:
+        pq = num(q["PrevQuestId"])
+        if pq > 0:
+            prev_step[num(q["entry"])] = pq
+
+    def chain_of(qid):
+        steps, seen, cur = [], {qid}, prev_step.get(qid)
+        while cur and cur in qrow and cur not in seen and len(steps) < 12:
+            seen.add(cur)
+            g = givers.get(cur, [])
+            gp = place(g[0]) if g else ""
+            name = esc(qrow[cur]["Title"]).replace("~", "-").replace(";", ",")
+            steps.append("%d~%s~%d~%s" % (cur, name, num(qrow[cur]["QuestLevel"]), gp))
+            cur = prev_step.get(cur)
+        return ";".join(reversed(steps))
+
     quest_out = {}
     iquest = collections.defaultdict(list)
     zquest = collections.defaultdict(list)
@@ -1020,7 +1152,7 @@ def build(refresh):
         side = "A" if races and not races & HORDE else "H" if races and not races & ALLIANCE else ""
         quest_out[qid] = dict(name=q["Title"], level=num(q["QuestLevel"]), min=num(q["MinLevel"]), giver=giver,
                               turnin=turnin, where=where, zone=zone, choice=choice, reward=reward, side=side,
-                              classes=num(q["RequiredClasses"]))
+                              classes=num(q["RequiredClasses"]), chain=chain_of(qid))
         for w in where:
             iquest[w].append(qid)
         if zone:
@@ -1132,6 +1264,9 @@ def build(refresh):
         src = ",".join(sorted(srcs, key=lambda s: (s[0], int(s[1:]))))
         item_out[iid] = [name, q, req, num(it["InventoryType"]), "%d.%d" % (num(it["class"]), num(it["subclass"])),
                          " ".join(stats), dmg, speed or "", num(it["itemset"]) or "", src]
+        mask = class_mask(f["AllowableClass"] if f and f["AllowableClass"] != "" else it["AllowableClass"])
+        if mask is not None:
+            item_out[iid].append(mask)
 
     # --- Zones ---------------------------------------------------------------
     zone_out = {}
@@ -1192,6 +1327,7 @@ def write(b):
         "D.v = %d" % DATA_VERSION,
         "D.generated = %s" % lua_str(today),
         "D.source = %s" % lua_str("CMaNGOS Classic DB " + b["dump"] + "; WoW Forever client DB2 (wago.tools wowf)"),
+        "D.itemClasses = true",
     ]
 
     def small(name, rows):
@@ -1242,7 +1378,7 @@ def write(b):
     for qid, q in b["quests"].items():
         where = ",".join("i%d" % w for w in q["where"]) or ("z%d" % q["zone"] if q["zone"] else "")
         qs[qid] = "\t".join([esc(q["name"]), str(q["level"]), str(q["min"]), q["giver"], q["turnin"], where,
-                             ",".join(map(str, q["choice"])), ",".join(map(str, q["reward"])), q["side"], str(q["classes"])])
+                             ",".join(map(str, q["choice"])), ",".join(map(str, q["reward"])), q["side"], str(q["classes"]), q["chain"]])
     buckets("quest", qs)
     buckets("item", {iid: "\t".join(esc(field(x)) for x in row) for iid, row in b["items"].items()})
     OUT.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")

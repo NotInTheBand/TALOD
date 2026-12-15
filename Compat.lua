@@ -413,9 +413,9 @@ end
 
 function ns.SetCVarValue(name, value)
     if C_CVar and C_CVar.SetCVar then
-        return pcall(C_CVar.SetCVar, name, tostring(value))
+        return (ns.ProtectedCall or pcall)(C_CVar.SetCVar, name, tostring(value))
     elseif SetCVar then
-        return pcall(SetCVar, name, tostring(value))
+        return (ns.ProtectedCall or pcall)(SetCVar, name, tostring(value))
     end
     return false
 end
@@ -426,6 +426,87 @@ function ns.RequestItem(itemID)
     if C_Item and C_Item.RequestLoadItemDataByID then
         pcall(C_Item.RequestLoadItemDataByID, itemID)
     end
+end
+
+-- Item identity. The game hands out the same item's link with an empty name
+-- ("|h[]|h") while its item cache is cold (seen by the hundred in saved data,
+-- during a full Auction House scan and after login), so a whole link is never
+-- an item's identity: its item string is (id, enchant, gems, suffix, ...).
+-- Item string fields (after "item:"), the same on Era and Forever:
+--   1 id, 2 enchant, 3-6 gems, 7 suffix (random property), 8 unique id,
+--   9 link level, 10 specialization, then upgrade / context / bonus fields.
+-- Fields 9 and 10 describe the character reading the link, not the item: the
+-- game rewrites them at a level-up (late, after the event) and on a
+-- specialization change, so they are not part of the identity.
+-- ns.ItemString(link): the link's item string as the game wrote it (the text
+-- itself when it holds none).
+function ns.ItemString(link)
+    if type(link) ~= "string" then return nil end
+    return link:match("|H(item:[^|]*)|h") or link
+end
+local KEY_HEAD = "^(item:" .. ("[^:]*:"):rep(8) .. ")([^:]*)(.*)$"
+-- ns.ItemKey(link): the item string with the link level and specialization
+-- blanked (the text itself when it holds no item string). Keys saved by older
+-- versions carry those fields: compare through ItemKey on both sides.
+function ns.ItemKey(link)
+    local s = ns.ItemString(link)
+    if not s then return nil end
+    local head, level, rest = s:match(KEY_HEAD)
+    if not head then return s end
+    local spec, tail = rest:match("^:([^:]*)(.*)$")
+    if level == "" and (spec == nil or spec == "") then return s end
+    return head .. (spec and (":" .. tail) or "")
+end
+-- Whether two links (or nils) are the same item.
+function ns.SameItem(a, b)
+    if a == b then return true end
+    if a == nil or b == nil then return false end
+    a, b = ns.ItemString(a), ns.ItemString(b)
+    return a == b or ns.ItemKey(a) == ns.ItemKey(b)
+end
+-- A link that carries the item's name.
+function ns.LinkNamed(link)
+    return type(link) == "string" and link:find("|h%[[^%]]+%]|h") ~= nil
+end
+-- The one of two links of an item to show: a named one when there is one.
+function ns.NamedLink(a, b)
+    if b == nil or ns.LinkNamed(a) then return a end
+    if a == nil or ns.LinkNamed(b) then return b end
+    return a
+end
+-- Whether a link's item may be named apart from its item id ("... of the Eagle"): its
+-- name is then not the name of its item id. Era: a random suffix in field 7. Forever:
+-- the suffix is a bonus id (fields 14 on; field 13 counts them, field 7 stays empty).
+local BONUS_COUNT = "^item:" .. ("[^:]*:"):rep(12) .. "(%-?%d+)"
+function ns.LinkSuffixed(link)
+    local s = ns.ItemString(link)
+    if not s then return false end
+    local v = tonumber(s:match("^item:%-?%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)") or "")
+    if v ~= nil and v ~= 0 then return true end
+    local n = tonumber(s:match(BONUS_COUNT) or "")
+    return n ~= nil and n > 0
+end
+-- The item's name from its link; an empty one is asked of the game by the
+-- link (the name with its suffix), then by the item id, never by id for an
+-- item with a random suffix (that gives the base name, "Bandit Cinch" for
+-- "Bandit Cinch of the Eagle"). nil when the game does not know it yet.
+function ns.LinkItemName(link)
+    if type(link) ~= "string" then return nil end
+    local name = link:match("|h%[(.-)%]|h")
+    if name and name ~= "" then return name end
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if type(fn) ~= "function" then return nil end
+    if ns.ItemString(link):sub(1, 5) == "item:" then
+        local n = S.Value(S.Call(fn, link))
+        if type(n) == "string" and n ~= "" then return n end
+    end
+    if ns.LinkSuffixed(link) then return nil end
+    local id = tonumber(link:match("item:(%d+)"))
+    if id then
+        local n = S.Value(S.Call(fn, id))
+        if type(n) == "string" and n ~= "" then return n end
+    end
+    return nil
 end
 
 -- "solo", "party" or "raid", and the group size.
@@ -464,6 +545,29 @@ end
 -- a stack) and shown in a copyable window by /talod errors, because chat cannot
 -- be copied. Each distinct error is announced once per session.
 local announced = {}
+-- A small number for a table, the same for its life (weak: gone with the table): for names that
+-- must tell objects apart (a memo or a job per list). Its address (tostring) differs from run to
+-- run, and as a table key it moved how the names' table grew, and so what a step allocates.
+local objectIds, nextObjectId = setmetatable({}, { __mode = "k" }), 0
+function ns.ObjectId(t)
+    local id = objectIds[t]
+    if not id then
+        nextObjectId = nextObjectId + 1
+        id = nextObjectId
+        objectIds[t] = id
+    end
+    return id
+end
+
+-- A timer (C_Timer.After) whose callback counts in the addon's share of its frame while
+-- /talod perf frames watches (Data.Spending); not watching, the callback as it is (no wrapper,
+-- no garbage).
+function ns.After(seconds, fn)
+    local D = ns.Data
+    if D and D.WatchFrames and D.WatchFrames() and D.Spending then fn = D.Spending(fn) end
+    return C_Timer.After(seconds, fn)
+end
+
 -- One handler for every call: SafeCall runs for each event, handler and
 -- module tick, and a closure (plus an argument table) per call was a steady
 -- stream of garbage the collector then stalls frames for.

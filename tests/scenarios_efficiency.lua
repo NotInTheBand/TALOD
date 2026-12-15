@@ -340,7 +340,7 @@ scenarios.eff_shared_helpers = function()
     check(type(ns.Style.PaintToggle) == "function", "the toggle paint in Style")
 end
 
--- Auditor (efficiency-1 leftover): looks out of time order (the clock set
+-- Looks out of time order (the clock set
 -- back) behind a recent first look are still counted and trimmed, and a look
 -- recorded after the clock went back is filed in time order.
 scenarios.eff_price_history_out_of_order = function()
@@ -369,7 +369,7 @@ scenarios.eff_price_history_out_of_order = function()
     check(#h == 3 and ordered, "history in time order: " .. #h .. " " .. tostring(ordered))
 end
 
--- Auditor (efficiency-4 leftover): the Prices list is kept for 5 minutes,
+-- The Prices list is kept for 5 minutes,
 -- but a row drawn more than a minute after it was formatted shows a fresh
 -- age (and late item names, tags) without the list being rebuilt.
 scenarios.eff_prices_row_age_fresh = function()
@@ -391,7 +391,7 @@ scenarios.eff_prices_row_age_fresh = function()
     check(row.cols[1] ~= first and tostring(row.cols[1]):find("3 min", 1, true), "fresh age: " .. tostring(first) .. " -> " .. tostring(row.cols[1]))
 end
 
--- Review 0.34.1 F4: a history that goes back in time and then has a look
+-- A history that goes back in time and then has a look
 -- whose time cannot be read is left as it is (no error), and the ordering
 -- job still finishes: the other out-of-order history is put in order.
 scenarios.eff_price_history_unreadable_time = function()

@@ -48,12 +48,12 @@ Options.SECTIONS = {
     { key = "enemies", label = "Enemies", groups = { "Overview", "Nameplates", "Journal", "Census" }, page = "enemies" },
     { key = "alerts", label = "Alerts and safety", groups = { "When to alert", "How to alert", "Stealth", "PvP flag and zones" }, page = "enemies" },
     { key = "fishing", label = "Fishing", groups = { "Logging and HUD", "Warnings", "Safety", "Goals", "Gear and lures" }, page = "fishing" },
-    { key = "groups", label = "Groups", groups = { "What to keep" }, page = "groups" },
+    { key = "groups", label = "Groups", groups = { "What to keep", "Announce to your group" }, page = "groups" },
     { key = "gear", label = "Gear", groups = { "Recording" }, page = "gear" },
     { key = "professions", label = "Professions", groups = { "Recording" }, page = "prof" },
     -- optional: Loot.lua adds its groups; until a game restart loads it (new
     -- files), the section is left out of the page.
-    { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Recording", "Page" }, page = "loot", optional = true },
+    { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Simulator", "Map", "Recording", "Page" }, page = "loot", optional = true },
     { key = "gold", label = "Gold", groups = { "Recording" }, page = "gold" },
     { key = "ah", label = "Auction House", groups = { "Prices", "Item tooltips", "Loot in chat", "Sell junk", "At the Auction House" }, page = "ah" },
     { key = "guild", label = "Guild", groups = { "Recruiting", "Chat", "Roster" }, page = "recruit" },
@@ -224,6 +224,8 @@ Options.SETTINGS = {
     { id = "guild.set.guildNoticeKinds", key = "guildNoticeKinds", label = "The notice counts", home = "settings/guild", type = "preference", notify = true },
     { id = "guild.set.guildAutoNo", key = "guildAutoNo", label = "Mark clear no's as declined", home = "settings/guild", type = "preference", notify = true },
     { id = "guild.set.guildChatRecord", key = "guildChatRecord", label = "Keep guild chat for the export", home = "settings/guild", type = "preference" },
+    { id = "guild.set.guildBankRecord", key = "guildBankRecord", label = "Keep guild bank gifts for the End of day export", home = "settings/guild", type = "preference" },
+    { id = "guild.set.guildBankAlt", key = "guildBankAlt", label = "This character is the guild's bank", home = "settings/guild", type = "preference" },
     { id = "guild.set.guildRecruitMinLevel", key = "guildRecruitMinLevel", label = "Lowest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildRecruitMaxLevel", key = "guildRecruitMaxLevel", label = "Highest level", home = "recruit/find", type = "tool option" },
     { id = "guild.set.guildReinviteDays", key = "guildReinviteDays", label = "Offer again after (days)", home = "settings/guild", type = "preference", fine = true },
@@ -300,10 +302,19 @@ local function Split(key)
     return a or key, b
 end
 
+-- Tables whose missing entries have a default: a Loot tab with no entry is
+-- shown (Loot.TabShown), so lootTabs.bis needs none saved.
+local ENTRY_DEFAULTS = { lootTabs = true }
+
 local function Value(key)
     local a, b = Split(key)
     local v = db()[a]
-    if b then return type(v) == "table" and v[b] or nil end
+    if b then
+        if type(v) ~= "table" then return nil end
+        local x = v[b]
+        if x == nil then x = ENTRY_DEFAULTS[a] end
+        return x
+    end
     return v
 end
 
@@ -316,7 +327,11 @@ local function Default(key)
     local a, b = Split(key)
     local d = ns.defaults[a]
     if d == nil and not b then d = SETTINGS_DEFAULTS[a] end
-    if b then return type(d) == "table" and d[b] or nil end
+    if b then
+        if type(d) ~= "table" then return nil end
+        if d[b] == nil then return ENTRY_DEFAULTS[a] end
+        return d[b]
+    end
     return d
 end
 
@@ -551,10 +566,15 @@ end
 
 -- Flat slider: a thin track filled up to the value, a small accent thumb.
 -- opts as for Checkbox (where, kind, fine, set, get, onChange).
+-- opts.indent: the label one level in (under the setting it belongs to);
+-- opts.enabled = fn() -> on, with opts.why: while off the slider is in the
+-- disabled tone, does not move, and its tooltip says why ("Not now: ...");
+-- opts.why may be a fn() -> text, read when the tooltip opens.
+local INDENT = 24
 local function Slider(parent, y, key, label, minValue, maxValue, step, format, tooltip, opts)
     opts = opts or {}
     local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-    fs:SetPoint("TOPLEFT", 22, y - 2)
+    fs:SetPoint("TOPLEFT", 22 + (opts.indent and INDENT or 0), y - 2)
     fs:SetText(label)
 
     local s = CreateFrame("Slider", nil, parent)
@@ -595,10 +615,20 @@ local function Slider(parent, y, key, label, minValue, maxValue, step, format, t
         return db()[key]
     end
     local refreshing = false
+    local function Enabled() return not opts.enabled or (opts.enabled() and true or false) end
+    s.enabled = true
     s:SetScript("OnValueChanged", function(self, value)
         value = math.floor(value / step + 0.5) * step
         Show(value)
         if refreshing then return end
+        if not self.enabled then
+            -- Disabled: it does not move (a drag or a script setting it).
+            refreshing = true
+            self:SetValue(Get() or minValue)
+            Show(Get() or minValue)
+            refreshing = false
+            return
+        end
         if Get() ~= value then
             if opts.set then opts.set(value) else db()[key] = value end
             if opts.onChange then opts.onChange(value) end
@@ -606,28 +636,48 @@ local function Slider(parent, y, key, label, minValue, maxValue, step, format, t
         end
     end)
     s:SetScript("OnMouseWheel", function(self, delta)
+        if not self.enabled then return end
         self:SetValue(math.max(minValue, math.min(maxValue, self:GetValue() + delta * step)))
     end)
     s:SetScript("OnEnter", function(self)
         local note = opts.note and opts.note()
-        if tooltip or note or (byKey[key] and byKey[key].quick) then
+        local why = not self.enabled and opts.why
+        if type(why) == "function" then why = why() end
+        if tooltip or note or why or (byKey[key] and byKey[key].quick) then
             local lines = TooltipLines(label, tooltip, key)
             if type(note) == "string" and note ~= "" then lines[#lines + 1] = note end
+            if why then lines[#lines + 1] = HEX.bad .. "Not now: " .. why .. "|r" end
             ns.Tooltip.Text(self, lines)
         end
     end)
     s:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
+    local labelColor, valueColor
+    local function Paint(on)
+        local c, v = on and labelColor or COLORS.t4, on and valueColor or COLORS.t4
+        fs:SetTextColor(c[1], c[2], c[3])
+        valueText:SetTextColor(v[1], v[2], v[3])
+        Style.Fill(fill, on and COLORS.bar or COLORS.line)
+        Style.Fill(thumb, on and COLORS.accent or COLORS.t4)
+        s:EnableMouse(on)
+    end
     s.Refresh = function(self)
         refreshing = true
         local value = Get() or minValue
         self:SetValue(value)
         Show(value)
         refreshing = false
+        local on = Enabled()
+        if on ~= self.enabled then
+            self.enabled = on
+            Paint(on)
+        end
     end
     s.label = fs
     Track(s, opts)
     s.row = Decorate(parent, y, key, fs, 12, opts, tooltip, 20)
     if s.row then s.row.control = s end
+    labelColor, valueColor = { fs:GetTextColor() }, { valueText:GetTextColor() }
+    s:Refresh()
     return y - 32, s
 end
 
@@ -711,8 +761,48 @@ local function LiveText(parent, y, height, compute)
     return y - height, fs
 end
 
+-- One row of toggle chips under its label, one setting per chip (on / off):
+-- defs = { { key (full, e.g. "lootTabs.journal"), label, get = fn() -> on,
+-- set = fn(on) -> false to refuse, onChange } }. Each key keeps its own row
+-- (search, Go, the changed mark) and its one binding.
+local function ChipRow(parent, y, label, tooltip, defs, opts)
+    opts = opts or {}
+    local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    fs:SetPoint("TOPLEFT", 22, y - 2)
+    fs:SetText(label)
+    local chipDefs, byChip = {}, {}
+    for i, d in ipairs(defs) do
+        chipDefs[i] = { key = d.key, label = d.label }
+        byChip[d.key] = d
+    end
+    local chips
+    local function Sync()
+        for _, d in ipairs(defs) do chips:SetOn(d.key, d.get() and true or false) end
+    end
+    chips = Style.Chips(parent, chipDefs, function(key, on)
+        local d = byChip[key]
+        if d.set(on) == false then Sync() return end
+        if d.onChange then d.onChange(on) end
+        Apply()
+    end)
+    chips:SetPoint("TOPLEFT", 22, y - 22)
+    for _, b in ipairs(chips.chips) do
+        local d = byChip[b.key]
+        b:SetScript("OnEnter", function(self) ns.Tooltip.Text(self, TooltipLines(label .. ": " .. d.label, tooltip, d.key)) end)
+        b:SetScript("OnLeave", function() ns.Tooltip.Hide() end)
+    end
+    Track({ Refresh = Sync }, opts)
+    Sync()
+    for _, d in ipairs(defs) do
+        local row = Decorate(parent, y, d.key, fs, 18, { where = opts.where, kind = opts.kind, set = d.set, onChange = d.onChange,
+            noReset = true }, tooltip, 24)
+        if row then row.control = chips end
+    end
+    return y - 50, chips
+end
+
 Options.Widgets = {
-    Header = Header, Checkbox = Checkbox, Slider = Slider, Button = Button, Cycle = Cycle, Fine = Fine,
+    Header = Header, Checkbox = Checkbox, ChipRow = ChipRow, Slider = Slider, Button = Button, Cycle = Cycle, Fine = Fine,
     Paragraph = Paragraph, LiveText = LiveText, AddTooltip = AddTooltip, CONTENT_WIDTH = CONTENT_WIDTH,
     CONTROL_X = CONTROL_X,
 }
@@ -941,11 +1031,19 @@ Options.AddSection("general", {
     groups = {
         { label = ns.NAME, build = function(p, y)
             y = Checkbox(p, y, "enabled", "Enable " .. ns.NAME, "Turns the panel, alerts, badges and safety warnings on or off.")
-            return (Checkbox(p, y, "pageHints", "Show first-visit hints on pages", "The short note at the top of a page's tab the "
+            y = Checkbox(p, y, "pageHints", "Show first-visit hints on pages", "The short note at the top of a page's tab the "
                 .. "first time you open it (Got it hides one). Off hides them all; switching it on again brings back the ones you "
                 .. "dismissed.", nil, nil, { onChange = function(on)
                     if on and ns.LootUI and ns.LootUI.ResetHints then ns.LootUI.ResetHints() end
-                end }))
+                end })
+            -- The tour that opened after the first login, again.
+            local tour = Style.Button(p, "Take the tour", 110, function()
+                if ns.Intro then ns.Intro.Open() end
+            end, { "Settings tour", "The switches most players look at first, the private ones first, in five short steps. "
+                .. "Also " .. ns.Cmd.Text("intro") .. "." }, { small = true })
+            tour:SetPoint("TOPLEFT", 20, y - 3)
+            p.introTour = tour
+            return y - 30
         end },
         { label = "Colors", build = function(p, y)
             y = Checkbox(p, y, "colorblind", "Colorblind-friendly colors", "Blue / orange / magenta instead of green / yellow / red.")
@@ -978,8 +1076,8 @@ end
 Options.AddSection("enemies", {
     status = function()
         local rowsN, players = ns.Journal.Stats()
-        local text = string.format("%d sightings of %d players", rowsN, players)
-        if ns.Census and ns.Census.Stats then text = text .. string.format("  ·  %d census points", (ns.Census.Stats())) end
+        local text = ns.Plural(rowsN, "sighting") .. " of " .. ns.Plural(players, "player")
+        if ns.Census and ns.Census.Stats then text = text .. "  ·  " .. ns.Plural((ns.Census.Stats()), "census point") end
         return text
     end,
     groups = {
@@ -1161,7 +1259,7 @@ local function DeleteStores()
     local keep = "Lists and notes are kept; a player with neither and no sightings left is forgotten."
     list[#list + 1] = { label = "Sightings", size = function()
         local n, players = ns.Journal.Stats()
-        return string.format("%d sightings of %d players", n, players)
+        return ns.Plural(n, "sighting") .. " of " .. ns.Plural(players, "player")
     end, buttons = {
         { "30+ days", Ask("DELETE", "older than 30 days", 30), "Sightings older than 30 days. " .. keep },
         { "7+ days", Ask("DELETE", "older than 7 days", 7), "Sightings older than 7 days. " .. keep },
@@ -1170,7 +1268,7 @@ local function DeleteStores()
     if ns.Census then
         list[#list + 1] = { label = "Census", size = function()
             local points, cells, maps = ns.Census.Stats()
-            return string.format("%d recent points, %d summary cells on %d maps", points, cells, maps)
+            return ns.Plural(points, "recent point") .. ", " .. ns.Plural(cells, "summary cell") .. " on " .. ns.Plural(maps, "map")
         end, buttons = {
             { "Recent", Ask("CENSUS_DELETE", "recent census points (the summary is kept)", "points"), "Recent points only; the summary is kept." },
             { "All", Ask("CENSUS_DELETE", "all census data", "all"), "Points and the summary." },
@@ -1179,7 +1277,7 @@ local function DeleteStores()
     if ns.Gear then
         list[#list + 1] = { label = "Gear", size = function()
             local snaps, ledger = ns.Gear.Stats()
-            return string.format("this character: %d snapshots, %d ledger entries", snaps, ledger)
+            return "this character: " .. ns.Plural(snaps, "snapshot") .. ", " .. ns.Plural(ledger, "ledger entry", "ledger entries")
         end, buttons = {
             { "This character", function() StaticPopup_Show(ns.POPUP .. "GEAR_DELETE", CharKey() or "?", nil, CharKey()) end,
                 "All gear data of this character.", 110 },
@@ -1198,7 +1296,7 @@ local function DeleteStores()
         list[#list + 1] = { label = "Economy", size = function()
             local c = ns.Economy.Char()
             local n = ns.Economy.Count and ns.Economy.Count(c) or (c and c.log and #c.log or 0)
-            return string.format("this character: %d transactions", n)
+            return "this character: " .. ns.Plural(n, "transaction")
         end, buttons = {
             { "This character", function() StaticPopup_Show(ns.POPUP .. "ECONOMY_DELETE", CharKey() or "?", nil, CharKey()) end,
                 "The economy log of this character.", 110 },
@@ -1215,7 +1313,7 @@ local function DeleteStores()
         list[#list + 1] = { label = "All fishing data", size = function()
             local _, spots, sessions = 0, 0, 0
             if ns.Fishing.Counts then _, spots, sessions = ns.Fishing.Counts() end
-            return string.format("%d spots, %d sessions", spots or 0, sessions or 0)
+            return ns.Plural(spots or 0, "spot") .. ", " .. ns.Plural(sessions or 0, "session")
         end, buttons = {
             { "Delete", Ask("FISHING_DELETE", "fishing data (all spots, heat maps, sessions and logs)", "all"),
                 "Spots, heat maps, sessions and logs." },
@@ -1223,7 +1321,7 @@ local function DeleteStores()
     end
     list[#list + 1] = { label = "Set-aside entries", size = function()
         local n, kept = ns.Store.SetAsideCounts()
-        return string.format("%d entries", n) .. (kept > 0 and string.format(" (+%d kept copies)", kept) or "")
+        return ns.Plural(n, "entry", "entries") .. (kept > 0 and (" (+" .. ns.Plural(kept, "kept copy", "kept copies") .. ")") or "")
     end, buttons = {
         { "Delete", function()
             local n = ns.Store.SetAsideCounts()
@@ -1282,7 +1380,7 @@ local function PaceText()
     if not (O and O.Burst) then return "" end
     local hold = O.Hold and O.Hold() or 0
     local waiting = O.Pending and O.Pending() or 0
-    return string.format("At most %d whispers queued (%s)%s%s.", O.Burst(),
+    return string.format("At most %s queued (%s)%s%s.", ns.Plural(O.Burst(), "whisper"),
         O.Learned and O.Learned() and "learned from the game's limit" or "default",
         hold > 0 and string.format(", paused %d s more", math.ceil(hold)) or "",
         waiting > 0 and string.format(", %d waiting to go out", waiting) or "")
@@ -1321,7 +1419,7 @@ local function ActionRow(p, y, label, compute, buttons)
 end
 
 Options.AddSection("advanced", {
-    status = function() return ErrorCount() .. " errors this version  ·  v" .. tostring(ns.VERSION) end,
+    status = function() return ns.Plural(ErrorCount(), "error") .. " this version  ·  v" .. tostring(ns.VERSION) end,
     groups = {
         { label = "Reports", build = function(p, y)
             y = Paragraph(p, y, "The probe reports what this client lets addons read about enemy players (names, levels, "
@@ -1329,7 +1427,7 @@ Options.AddSection("advanced", {
                 .. "player, once out of combat and once in combat, and keep the result for the developer.", "GameFontHighlightSmall")
             y = ActionRow(p, y, "API probe", nil, {
                 { "Run", function() if ns.Probe then ns.Probe.Run() end end, "Target an enemy player first if you can." } })
-            y = ActionRow(p, y, "Error log", function() return ErrorCount() .. " errors" end, {
+            y = ActionRow(p, y, "Error log", function() return ns.Plural(ErrorCount(), "error") end, {
                 { "Show", function() ns.ShowErrors() end, ns.NAME .. "'s own errors, in a window you can copy from." },
                 { "Clear", function()
                     db().errorLog = {}
@@ -1701,11 +1799,12 @@ end
 
 local function CountLine(n)
     if filter == "notify" then
-        return n .. " settings show text, play a sound or print a chat line"
+        return n == 1 and "1 setting shows text, plays a sound or prints a chat line"
+            or (n .. " settings show text, play a sound or print a chat line")
     elseif filter == "changed" then
         return n .. " differ from the default"
     end
-    return n .. " settings match"
+    return ns.Plural(n, "setting") .. (n == 1 and " matches" or " match")
 end
 
 local function UpdateView()
@@ -2020,3 +2119,333 @@ function Options.OpenTab(tab, sub)
     if type(tab) == "number" then Options.SelectTab(tab) return end
     Options.OpenSection(OLD_TABS[tab] or tab)
 end
+
+---------------------------------------------------------------------------
+-- The settings tour: a short window that opens once after the first login
+-- (and once after the update that brought it), walking through the switches
+-- most players want to look at first, the private ones first. Skip or the
+-- close button ends it for good; Settings › General › Take the tour (or the
+-- intro command) opens it again. Every switch here writes the same saved key
+-- its Settings row does (a quick switch, bound at "intro"); nothing changes
+-- unless the player flips it.
+---------------------------------------------------------------------------
+local Intro = {}
+Options.Intro = Intro
+ns.Intro = Intro
+
+local INTRO_W, INTRO_H = 640, 540
+local INTRO_ROW = 46
+
+-- Officers and the guild master: the game's own permissions (as the export).
+local function IntroOfficer()
+    return ns.Guild and ns.Guild.Mine() ~= nil and ns.GuildActivity ~= nil and ns.GuildActivity.IAmOfficer() and true or false
+end
+
+-- Each step: a title, a line under it, a glyph, and the switches (key,
+-- label, what it means; officer = only officers can turn it on).
+Intro.STEPS = {
+    { key = "welcome", title = "Welcome", glyph = "home" },
+    { key = "privacy", title = "Privacy first", glyph = "lock",
+        lead = "What is kept about other players, and what others can see. Everything kept stays on this computer. Two switches send something: the version check and group announcements.",
+        rows = {
+            { key = "guildChatRecord", label = "Keep guild chat for the export",
+                text = "Kept here until your guild's website takes it in. Off by default.",
+                officer = true },
+            { key = "versionCheck", label = "Tell me when a newer version exists",
+                text = "Joins a hidden channel; players of your faction can see you in its member list." },
+            { key = "censusEnabled", label = "Log every player I pass (Census)",
+                text = "Every player you pass, for the heat maps on Enemies › Census." },
+            { key = "groupsChat", label = "Keep my groups' chat",
+                text = "Party and raid chat, saved with each group on the Groups page." },
+            { key = "groupsAnnounce", label = "Announce to group chat",
+                text = "Says out of mana, drinking or eating in party chat. Your group sees these lines." },
+        } },
+    { key = "screen", title = "On your screen", glyph = "bell",
+        lead = "What may appear while you play. Turn off what you don't want; each one is also in Settings.",
+        rows = {
+            { key = "panelShown", label = "Show the Overview", text = "Enemy players near you, sorted by threat." },
+            { key = "alertsEnabled", label = "Alerts for enemy players", text = "A line in the middle of the screen when one comes into view." },
+            { key = "alertSound", label = "Sound for loud alerts", text = "Kill-on-sight players and enemies targeting you." },
+            { key = "flagIndicator", label = "Always show my PvP flag", text = "A small marker that says whether you are flagged." },
+            { key = "minimapButton", label = "Minimap button", text = "One click opens the panel where you left it." },
+            { key = "tooltipPrices", label = "Prices on item tooltips", text = "Your Auction House price under each item." },
+        } },
+    { key = "records", title = "What it records", glyph = "scale",
+        lead = "Your own play, kept for the pages. Turn off what you will never look at; it saves memory.",
+        rows = {
+            { key = "journalEnabled", label = "Record enemy players I see", text = "The journal on Enemies: who, where and when." },
+            { key = "gearEnabled", label = "Track my gear and stats", text = "Every change you wear and what it did, on Gear." },
+            { key = "economyEnabled", label = "Track my money and trades", text = "Where your gold comes from and goes, on Gold." },
+            { key = "auctionPrices", label = "Log the prices I see at the Auction House", text = "Every price you saw, for deals and selling." },
+            { key = "groupsLog", label = "Keep a record of my parties and raids", text = "Who was there, where and for how long, on Groups." },
+            { key = "fishingEnabled", label = "Log my fishing", text = "Every cast, for spots, gold per hour and goals." },
+        } },
+    { key = "done", title = "All set", glyph = "check" },
+}
+
+local intro, introStep = nil, 1
+-- A switch on a step: its saved key flips exactly as its Settings row would.
+local function IntroValue(key) return db()[key] and true or false end
+
+local function IntroRow(parent, y, row)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetPoint("TOPLEFT", 0, y)
+    f:SetPoint("RIGHT", 0, 0)
+    f:SetHeight(INTRO_ROW - 4)
+    f.bg = Style.Texture(f, "BACKGROUND", COLORS.card)
+    f.bg:SetAllPoints()
+    f.label = Style.Text(f, "cardTitle")
+    f.label:SetPoint("TOPLEFT", 12, -6)
+    f.label:SetText(row.label)
+    f.text = Style.Text(f, "meta")
+    f.text:SetPoint("TOPLEFT", f.label, "BOTTOMLEFT", 0, -3)
+    f.text:SetPoint("RIGHT", -56, 0)
+    f.text:SetJustifyH("LEFT")
+    if f.text.SetWordWrap then f.text:SetWordWrap(false) end
+    f.text:SetText(row.text or "")
+    f.switch = Style.Switch(f, function(on)
+        if row.officer and not IntroOfficer() then f.switch:SetOn(false) return end
+        db()[row.key] = on
+        Apply()
+        if Options.Refresh then Options.Refresh() end
+    end, function()
+        if row.officer and not IntroOfficer() then return { row.label, "Officers and the guild master only." } end
+        return { row.label, row.text }
+    end)
+    f.switch:SetPoint("RIGHT", -14, 0)
+    f.row = row
+    function f:Refresh()
+        local off = row.officer and not IntroOfficer()
+        self.switch:SetOn(IntroValue(row.key))
+        self.switch:SetAlpha(off and 0.4 or 1)
+        self.label:SetAlpha(off and 0.6 or 1)
+        if off then
+            self.text:SetText(HEX.muted .. "Officers and the guild master only.|r")
+        else
+            self.text:SetText(row.text or "")
+        end
+    end
+    Options.Bind(row.key, "quick", "intro")
+    return f
+end
+
+local function IntroDots(f)
+    f.dots = {}
+    local n = #Intro.STEPS
+    for i = 1, n do
+        local d = Style.Texture(f, "ARTWORK", COLORS.lineStrong)
+        d:SetSize(i == 1 and 18 or 8, 4)
+        f.dots[i] = d
+    end
+end
+
+local function IntroLayoutDots(f)
+    local x = 0
+    local total = 0
+    for i = 1, #f.dots do total = total + (i == introStep and 18 or 8) + (i > 1 and 5 or 0) end
+    for i, d in ipairs(f.dots) do
+        local w = i == introStep and 18 or 8
+        d:ClearAllPoints()
+        d:SetSize(w, 4)
+        d:SetPoint("BOTTOMLEFT", f, "BOTTOM", -math.floor(total / 2) + x, 22)
+        Style.Fill(d, i <= introStep and COLORS.accent or COLORS.lineStrong)
+        x = x + w + 5
+    end
+end
+
+local function BuildIntro()
+    if intro then return intro end
+    local f = Style.Window(ns.FRAME .. "Intro", "Settings tour", INTRO_W, INTRO_H, { hidden = true, section = ns.NAME })
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    local top = Style.M.titleBar or 34
+    f.header = Style.BrandHeader(f)
+    f.header:SetPoint("TOPLEFT", 1, -top)
+    f.header:SetPoint("TOPRIGHT", -1, -top)
+    f.stepGlyph = Style.Glyph(f, "home", 16, "accent")
+    f.stepGlyph:SetPoint("TOPLEFT", 22, -(top + Style.BRAND_HEADER_HEIGHT + 20))
+    f.stepTitle = Style.Text(f, "title")
+    f.stepTitle:SetPoint("LEFT", f.stepGlyph, "RIGHT", 8, 0)
+    f.stepCount = Style.Text(f, "meta")
+    f.stepCount:SetPoint("TOPRIGHT", -22, -(top + Style.BRAND_HEADER_HEIGHT + 22))
+    f.lead = Style.Text(f, "body")
+    f.lead:SetPoint("TOPLEFT", 22, -(top + Style.BRAND_HEADER_HEIGHT + 46))
+    f.lead:SetPoint("RIGHT", -22, 0)
+    f.lead:SetJustifyH("LEFT")
+    f.lead:SetJustifyV("TOP")
+    if f.lead.SetWordWrap then f.lead:SetWordWrap(true) end
+    if f.lead.SetSpacing then f.lead:SetSpacing(3) end
+    f.body = CreateFrame("Frame", nil, f)
+    f.body:SetPoint("TOPLEFT", 22, -(top + Style.BRAND_HEADER_HEIGHT + 82))
+    f.body:SetPoint("BOTTOMRIGHT", -22, 70)
+    f.pages = {}
+    for i, step in ipairs(Intro.STEPS) do
+        local p = CreateFrame("Frame", nil, f.body)
+        p:SetAllPoints()
+        p.rows = {}
+        local y = 0
+        for _, row in ipairs(step.rows or {}) do
+            local r = IntroRow(p, y, row)
+            p.rows[#p.rows + 1] = r
+            y = y - INTRO_ROW
+        end
+        p:Hide()
+        f.pages[i] = p
+    end
+    -- The officers' sharing choices live on their own page (Yes / No each).
+    local privacy = f.pages[2]
+    privacy.share = Style.Button(privacy, "What I share with officers…", 196, function()
+        f:Hide()
+        if ns.Nav and ns.Nav.Go then ns.Nav.Go("members", "sharing") end
+    end, { "What I share with officers", "Members › Sharing: each thing your guild's officers may see, Yes or No. Nothing is shared until you say Yes." },
+        { small = true })
+    privacy.share:SetPoint("TOPLEFT", 0, -(#Intro.STEPS[2].rows * INTRO_ROW) - 2)
+    -- Welcome: three promises, side by side.
+    local welcome = f.pages[1]
+    welcome.tiles = {}
+    local TILES = {
+        { glyph = "lock", title = "Kept on this computer", text = "Only what a switch says it shares leaves this computer." },
+        { glyph = "check", title = "Your choice", text = "Each switch says what it does. Skip keeps everything as it is." },
+        { glyph = "reset", title = "Back any time", text = "Settings, the gear on each page, or this tour again." },
+    }
+    local tileW = math.floor((INTRO_W - 44 - 2 * 10) / 3)
+    for i, t in ipairs(TILES) do
+        local tile = CreateFrame("Frame", nil, welcome)
+        tile:SetSize(tileW, 96)
+        tile:SetPoint("TOPLEFT", (i - 1) * (tileW + 10), -58)
+        tile.bg = Style.Texture(tile, "BACKGROUND", COLORS.card)
+        tile.bg:SetAllPoints()
+        tile.edge = Style.Texture(tile, "ARTWORK", COLORS.accent)
+        tile.edge:SetPoint("TOPLEFT")
+        tile.edge:SetPoint("TOPRIGHT")
+        tile.edge:SetHeight(2)
+        tile.glyph = Style.Glyph(tile, t.glyph, 16, "accent")
+        tile.glyph:SetPoint("TOPLEFT", 12, -14)
+        tile.title = Style.Text(tile, "cardTitle")
+        tile.title:SetPoint("LEFT", tile.glyph, "RIGHT", 8, 0)
+        tile.title:SetText(t.title)
+        tile.text = Style.Text(tile, "meta")
+        tile.text:SetPoint("TOPLEFT", 12, -40)
+        tile.text:SetPoint("RIGHT", -12, 0)
+        tile.text:SetJustifyH("LEFT")
+        tile.text:SetJustifyV("TOP")
+        if tile.text.SetWordWrap then tile.text:SetWordWrap(true) end
+        tile.text:SetText(t.text)
+        welcome.tiles[i] = tile
+    end
+
+    local done = f.pages[#Intro.STEPS]
+    -- Where the private switches stand now, in one line each.
+    done.summary = Style.Text(done, "body")
+    done.summary:SetPoint("BOTTOMLEFT", 0, 40)
+    done.summary:SetPoint("RIGHT", 0, 0)
+    done.summary:SetJustifyH("LEFT")
+    if done.summary.SetWordWrap then done.summary:SetWordWrap(true) end
+    if done.summary.SetSpacing then done.summary:SetSpacing(3) end
+    done.eod = Style.Button(done, "Guild › End of day", 150, function()
+        f:Hide()
+        if ns.Nav and ns.Nav.Go then ns.Nav.Go("endofday") end
+    end, { "End of day", "Officers: your groups, the roster and guild chat in one export for your guild's bot or website." },
+        { small = true })
+    done.eod:SetPoint("BOTTOMLEFT", 0, 6)
+    done.settings = Style.Button(done, "Open Settings", 120, function()
+        f:Hide()
+        Options.Open()
+    end, { "Settings", "Every setting, with search." }, { small = true })
+    done.settings:SetPoint("BOTTOMLEFT", 158, 6)
+
+    f.skip = Style.Button(f, "Skip the tour", 110, function() f:Hide() end,
+        { "Skip the tour", "Nothing changes. Settings › General › Take the tour opens it again." })
+    f.skip:SetPoint("BOTTOMLEFT", 22, 18)
+    f.next = Style.Button(f, "Next", 96, function() Intro.Go(introStep + 1) end, nil)
+    f.next:SetPoint("BOTTOMRIGHT", -22, 18)
+    f.back = Style.Button(f, "Back", 80, function() Intro.Go(introStep - 1) end, nil)
+    f.back:SetPoint("RIGHT", f.next, "LEFT", -8, 0)
+    IntroDots(f)
+    -- Closed by any way (Skip, Done, the close button, Escape): seen.
+    f:HookScript("OnHide", function() db().introSeen = true end)
+    intro = f
+    return f
+end
+
+function Intro.Go(i)
+    local f = BuildIntro()
+    local n = #Intro.STEPS
+    if i > n then f:Hide() return end
+    introStep = math.max(1, math.min(n, i))
+    local step = Intro.STEPS[introStep]
+    f.stepGlyph:SetGlyph(step.glyph)
+    f.stepTitle:SetText(step.title)
+    f.stepCount:SetText(introStep .. " of " .. n)
+    local lead = step.lead
+    if step.key == "welcome" then
+        lead = ns.NAME .. " keeps a lot of data about your play, on this computer. A few switches also share something "
+            .. "with your guild or group; this tour shows those first.\n\nNothing changes unless you flip it, and every "
+            .. "switch is also in Settings. Skip it now and " .. HEX.white .. "Settings › General › Take the tour|r brings it back."
+    elseif step.key == "done" then
+        lead = "That's it. Everything else is in Settings, with search, and each page's gear button opens its own part.\n\n"
+            .. (IntroOfficer() and ("Guild officers: " .. HEX.white .. "End of day|r has its own place under Guild in the page list.\n\n") or "")
+            .. "This tour again: " .. HEX.white .. "Settings › General › Take the tour|r or " .. HEX.white
+            .. ns.Cmd.Text("intro") .. "|r."
+    end
+    f.lead:SetText(lead or "")
+    if step.key == "done" then
+        local parts = {}
+        for _, row in ipairs(Intro.STEPS[2].rows) do
+            local on = IntroValue(row.key)
+            parts[#parts + 1] = row.label .. ": " .. (on and (HEX.white .. "on|r") or (HEX.muted .. "off|r"))
+        end
+        f.pages[introStep].summary:SetText(HEX.muted .. "Privacy now|r\n" .. table.concat(parts, "\n"))
+        -- Officers only: End of day is left out of everyone else's page list.
+        local done = f.pages[introStep]
+        done.eod:SetShown(IntroOfficer())
+        done.settings:ClearAllPoints()
+        done.settings:SetPoint("BOTTOMLEFT", IntroOfficer() and 158 or 0, 6)
+    end
+    for k, p in ipairs(f.pages) do
+        p:SetShown(k == introStep)
+        if k == introStep then for _, r in ipairs(p.rows) do r:Refresh() end end
+    end
+    f.back:SetShown(introStep > 1)
+    f.skip:SetShown(introStep < n)
+    f.next:SetLabel(introStep == 1 and "Start" or (introStep == n and "Done" or "Next"))
+    IntroLayoutDots(f)
+    if not f:IsShown() then f:Show() end
+    return true
+end
+
+function Intro.Open() return Intro.Go(1) end
+function Intro.IsShown() return intro ~= nil and intro:IsShown() end
+function Intro.Frame() return intro end
+
+-- After the first login with no tour seen: a few seconds in, never in combat.
+local introPending
+local function IntroMaybe()
+    if db().introSeen or Intro.IsShown() then return end
+    if db().enabled == false then return end
+    if (InCombatLockdown and InCombatLockdown()) or (ns.InCombat and ns.InCombat()) then
+        introPending = true
+        return
+    end
+    introPending = nil
+    Intro.Open()
+end
+
+ns.RegisterModule("Intro", {
+    -- introSeen: the tour was closed once (a reset of the settings keeps it seen).
+    defaults = { introSeen = false },
+    events = { "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED" },
+    onEvent = function(event, isLogin, isReload)
+        if event == "PLAYER_REGEN_ENABLED" then
+            if introPending then IntroMaybe() end
+            return
+        end
+        if db().introSeen or introPending == false then return end
+        introPending = false
+        if C_Timer and C_Timer.After then C_Timer.After(4, function() ns.SafeCall(IntroMaybe) end) end
+    end,
+    slash = function(command)
+        if command ~= "intro" then return false end
+        Intro.Open()
+        return true
+    end,
+})

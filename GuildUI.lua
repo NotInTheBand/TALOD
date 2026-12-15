@@ -2567,6 +2567,13 @@ local PAGES = {
             { key = "promote", label = "Promotions", build = BuildPromotions },
             { key = "log", label = "Log", build = BuildLog },
             { key = "sharing", label = "Sharing", build = BuildSharing },
+        },
+    },
+    -- Officers: its own page in the Guild section (it was the Members page's
+    -- last tab, hard to find). One view, so no tab bar.
+    endofday = {
+        frame = "EndOfDayWindow", title = "End of day", nav = "endofday",
+        tabs = {
             { key = "export", label = "End of day", build = BuildExport },
         },
     },
@@ -2602,7 +2609,7 @@ end
 UI.Canon = Canon
 
 local pages = {}       -- [pageKey] = frame
-local lastView = { recruit = "recruit", members = "roster" }
+local lastView = { recruit = "recruit", members = "roster", endofday = "export" }
 
 local function ActivityOfficer() return Guild.Mine() ~= nil and ns.GuildActivity ~= nil and ns.GuildActivity.IAmOfficer() and true or false end
 local function SharedOfficer() return Guild.Mine() ~= nil and ns.GuildSync ~= nil and ns.GuildSync.IAmOfficer() and true or false end
@@ -2675,8 +2682,14 @@ local function MakePage(pageKey)
     local line = Style.HLine(f)
     line:SetPoint("TOPLEFT", PAD, -70)
     line:SetPoint("TOPRIGHT", -PAD, -70)
+    -- A page of one view has no tab bar: its body starts under the title bar.
+    local single = #page.tabs == 1
+    if single then
+        tabHolder:Hide()
+        line:Hide()
+    end
     local body = CreateFrame("Frame", nil, f)
-    body:SetPoint("TOPLEFT", PAD, -80)
+    body:SetPoint("TOPLEFT", PAD, single and -44 or -80)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
     -- After login a view at a time (Data.Step pauses only in the warm-up;
     -- the page opened meanwhile finishes the rest first, Data.Window).
@@ -2744,6 +2757,7 @@ local function Build()
     views.roster.refresh, views.activity.refresh = members.refresh, members.refresh
     -- Replies and Invited are one tab now: the old name reaches the same view.
     views.replies = views.invited
+    UI.endOfDayFrame = MakePage("endofday")
     frame = recruit
     UI.frame, UI.membersFrame = recruit, members
 end
@@ -2762,7 +2776,8 @@ local function RefreshPage(pageKey, f)
     f:SetStatus(GuildLine())
     local view = state.view
     if PAGE_OF[view] ~= pageKey then view = lastView[pageKey] end
-    if not Offered(view) then view = "roster" end
+    -- End of day has one view: it says itself when your rank cannot export.
+    if pageKey ~= "endofday" and not Offered(view) then view = "roster" end
     state.view = view
     lastView[pageKey] = view
     local tab = TAB_OF[view]
@@ -2778,9 +2793,7 @@ local function RefreshPage(pageKey, f)
             sw:Select(view)
         end
         f.ask:SetShown(SharedOfficer())
-        -- Officers only: everyone else keeps the four tabs.
-        f.tabs:SetHidden("export", not ActivityOfficer())
-    else
+    elseif pageKey == "recruit" then
         f.miniButton:SetLabel(db().guildMiniShown and "Mini window: shown" or "Mini window: hidden")
         f.miniButton:SetOn(db().guildMiniShown and true or false)
     end
@@ -3081,8 +3094,8 @@ UI.views = views
 -- The two pages for the page list: ShowPage(tab, view), PageStatus,
 -- PageHidden. Tabs and views by their page names or the old keys.
 ---------------------------------------------------------------------------
-local RecruitUI, MembersUI = {}, {}
-ns.RecruitUI, ns.MembersUI = RecruitUI, MembersUI
+local RecruitUI, MembersUI, EndOfDayUI = {}, {}, {}
+ns.RecruitUI, ns.MembersUI, ns.EndOfDayUI = RecruitUI, MembersUI, EndOfDayUI
 local CHIP_KEY = {}
 for _, def in ipairs(CHIPS) do CHIP_KEY[def.key], CHIP_KEY[def.label:lower()] = def.key, def.key end
 for _, def in ipairs(KIND_CHIPS) do CHIP_KEY[def.key], CHIP_KEY[def.label:lower()] = def.key, def.key end
@@ -3103,14 +3116,21 @@ function MembersUI.ShowPage(tab, viewKey)
     local view = Canon(tab)
     -- The Roster tab's view: Basics, Activity or Shared.
     if view and TAB_OF[view] == "roster" and viewKey then view = Canon(viewKey) or view end
+    -- The export moved to its own page (End of day): an old caller still gets it.
+    if view == "export" then return UI.Show(view) end
     if not view or PAGE_OF[view] ~= "members" then view = lastView.members end
     return UI.Show(view)
 end
+
+function EndOfDayUI.ShowPage() return UI.Show("export") end
 
 function RecruitUI.Show() return UI.Show(lastView.recruit) end
 function MembersUI.Show() return UI.Show(lastView.members) end
 function RecruitUI.IsShown() return pages.recruit ~= nil and pages.recruit:IsShown() end
 function MembersUI.IsShown() return pages.members ~= nil and pages.members:IsShown() end
+function EndOfDayUI.Show() return UI.Show("export") end
+function EndOfDayUI.IsShown() return pages.endofday ~= nil and pages.endofday:IsShown() end
+function EndOfDayUI.Toggle() if EndOfDayUI.IsShown() then pages.endofday:Hide() else EndOfDayUI.Show() end end
 function RecruitUI.Toggle() if RecruitUI.IsShown() then pages.recruit:Hide() else RecruitUI.Show() end end
 function MembersUI.Toggle() if MembersUI.IsShown() then pages.members:Hide() else MembersUI.Show() end end
 RecruitUI.LastGuildPage, MembersUI.LastGuildPage = UI.LastGuildPage, UI.LastGuildPage
@@ -3121,6 +3141,9 @@ function RecruitUI.PageHidden()
     return not (Guild.Mine() and Guild.Can("invite"))
 end
 function MembersUI.PageHidden() return false end
+-- Officers and the guild master only (the game's permissions, as the export
+-- itself checks); the page still opens by name and says why.
+function EndOfDayUI.PageHidden() return not ActivityOfficer() end
 
 -- Unread replies first; else the players still waiting for an answer.
 function RecruitUI.PageStatus()
@@ -3136,7 +3159,7 @@ function RecruitUI.PageStatus()
     return nil
 end
 -- Officers: the guild chat kept for the export, from 70% of its room.
-function MembersUI.PageStatus()
+function EndOfDayUI.PageStatus()
     if ns.ExportUI and ns.ExportUI.PageStatus then return ns.ExportUI.PageStatus() end
     return nil
 end
@@ -3151,7 +3174,7 @@ ns.Data.Window(UI, { "guild", "guild.scan", "guild.chat", "groups", "guildChat",
     if src == "guild.scan" then return UI.LiveView() end
     if src == "guild.chat" then return state.view == "activity" and pages.members ~= nil and pages.members:IsShown() end
     if src == "groups" or src == "guildChat" or src == "me" then
-        return state.view == "export" and pages.members ~= nil and pages.members:IsShown()
+        return state.view == "export" and pages.endofday ~= nil and pages.endofday:IsShown()
     end
     return true
 end,
@@ -3254,6 +3277,16 @@ end
 
 local function RosterGroup(parent, y)
     local W = ns.Options.Widgets
+    y = W.Checkbox(parent, y, "guildBankRecord", "Keep guild bank gifts for the End of day export",
+        "Gold and items members put in the guild bank are kept on this computer, for your guild's site to count. "
+        .. "Read from the guild bank window's logs while it is open, and on the guild's bank character (below) from the "
+        .. "letters you take and the trades where you give nothing back. Only members on your roster count; never your own "
+        .. "characters. Sends nothing.")
+    y = W.Checkbox(parent, y, "guildBankAlt", "This character is the guild's bank",
+        "For guilds that keep their bank on a character: gold and items guild members mail or trade to this character "
+        .. "count as gifts to the guild bank. Only for this character.", nil, nil,
+        { get = function() return ns.GuildBank and ns.GuildBank.IsAlt() end,
+          set = function(on) if ns.GuildBank then ns.GuildBank.SetAlt(on) end end, noReset = true })
     y = W.Fine(parent, y)
     y = W.Slider(parent, y, "guildInactiveDays", "Inactive after", 7, 180, 1, "%d days offline")
     return y

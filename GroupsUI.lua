@@ -806,7 +806,7 @@ local function BuildSession(parent)
         if s and ns.ExportUI and ns.ExportUI.IncludeAgain then ns.ExportUI.IncludeAgain(s)
         elseif s then Groups.IncludeAgain(s) end
         UI.Refresh()
-    end, "Puts this group in the next export once more (ticked on Members > End of day).", { small = true })
+    end, "Puts this group in the next export once more (ticked on Guild > End of day).", { small = true })
     v.again:SetPoint("TOPRIGHT", -8, -2)
     v.exportTag = Style.Tag(v.top.content)
     v.receipt = Style.Text(v.top.content, "GameFontDisableSmall", "RIGHT")
@@ -913,12 +913,12 @@ local function Build()
             .. "the next pull. Which ones, the threshold and where: Settings > Groups > Announce to your group."
     end, { small = true, title = "Announce to group chat" }))
     if ns.Options and ns.Options.Bind then ns.Options.Bind("groupsAnnounce", "quick", "groups") end
-    -- Officers: Members > End of day, with the group shown here ticked.
+    -- Officers: Guild > End of day, with the group shown here ticked.
     frame.export = frame.header:Add(Style.Button(frame, "Export", 60, function()
         if not ns.ExportUI then return end
         local s = state.view == "session" and state.session and Groups.ById(state.session) or nil
         ns.ExportUI.OpenWith(s)
-    end, "Opens Members > End of day, with this group ticked when one is open. You copy the export and paste it to your guild's bot or website.",
+    end, "Opens Guild > End of day, with this group ticked when one is open. You copy the export and paste it to your guild's bot or website.",
         { small = true, title = "Export for your guild's bot or website" }))
     -- Event hosts: flag the group as an event, then copy its names for the
     -- guild's bot, for the event's PAP (one paste there).

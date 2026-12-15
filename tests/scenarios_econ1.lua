@@ -1,7 +1,7 @@
 -- Economy 1 (mockups economy-1-brief): the AH helper takes a look read inside
 -- the look's 10-minute window (last-seen `l`) and at the open house (the Era
 -- neutral one); Deals over a partial ladder read "at least"; an unknown
--- deposit shows ?; the Gold page says its totals are being reworked.
+-- deposit shows ?; the Gold page's reworked-totals notice is gone (0.43.2).
 local scenarios, T = ...
 local check, boot = T.check, T.boot
 
@@ -141,22 +141,15 @@ scenarios.econ1_unknown_deposit = function()
     end
 end
 
+-- The "Totals are being reworked" notice came down with the Economy plan's
+-- correctness fixes (0.43.2): no tab shows it, and nothing takes its place.
 scenarios.econ1_gold_notice = function()
     local ns = start()
     local UI = ns.EconomyUI
     local W = function() return _G[ns.FRAME .. "EconomyWindow"] end
     for _, tab in ipairs({ "overview", "transactions", "trades" }) do
         UI.ShowPage(tab)
-        local n = W().notice
-        check(n and n:IsShown(), tab .. ": notice shown")
-        check(n.headline:GetText() == "Totals are being reworked.", tab .. ": headline " .. tostring(n and n.headline:GetText()))
-        local sub = n.sub:GetText() or ""
-        if tab == "transactions" then
-            check(sub == "Each line is a real change in your gold; where it came from is " .. ns.NAME .. "'s best guess.", tab .. ": " .. sub)
-        else
-            check(sub == "Some sums here may be off.", tab .. ": " .. sub)
-        end
-        check(n.closeButton == nil and #(n.buttons or {}) == 0, tab .. ": cannot be closed")
+        check(W() and W():IsShown() and W().notice == nil, tab .. ": no notice")
     end
 end
 

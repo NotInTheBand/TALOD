@@ -136,6 +136,8 @@ local function EntryTooltip(owner, item)
             .. (e.zone and ("  ·  " .. e.zone) or "") .. (e.level and ("  ·  level " .. e.level) or ""),
         "Character: " .. tostring(item.char) }
     if e.amount ~= 0 then lines[#lines + 1] = "Money: " .. FormatMoney(e.amount, true) end
+    -- How the kind was told: the game never says why money moved.
+    lines[#lines + 1] = HEX.muted .. "Kind from: " .. Economy.KindBasisText(e.kb) .. "|r"
     if e.gave or e.got then
         lines[#lines + 1] = "You gave: " .. (ItemsText(e.gave, 7) or "nothing") .. "  " .. FormatMoney(e.gaveMoney or 0)
         lines[#lines + 1] = "You got: " .. (ItemsText(e.got, 7) or "nothing") .. "  " .. FormatMoney(e.gotMoney or 0)
@@ -181,6 +183,41 @@ local function EntryRow(item)
         cols = { e.amount ~= 0 and FormatMoney(e.amount, true) or (HEX.dim .. "-|r") },
         tooltip = function(owner) EntryTooltip(owner, item) end }
 end
+
+local DRILL_LINES = { "Click: the items behind it", "Each item with what you got and gave, and the money of the lines it was alone on." }
+local function DRILL_TIP(owner) ns.Tooltip.Text(owner, DRILL_LINES) end
+
+-- One item behind a source (Economy.Behind).
+local function DrillRow(x)
+    local name = x.id and ns.Market and ns.Market.ItemText(x.id) or (HEX.white .. tostring(x.name) .. "|r")
+    local parts = {}
+    if x.gotN > 0 then parts[#parts + 1] = "got x" .. x.gotN end
+    if x.gaveN > 0 then parts[#parts + 1] = "gave x" .. x.gaveN end
+    if x.soldN > 0 then parts[#parts + 1] = "sold x" .. x.soldN end
+    local money = x.money
+    if x.soldN > 0 then money = money + x.received end
+    local known = x.lines > 0 or x.soldN > 0
+    return {
+        text = name .. HEX.muted .. "  " .. table.concat(parts, "  ") .. "|r",
+        cols = { known and FormatMoney(money, true) or ns.UnknownText("?") },
+        tooltip = function(owner)
+            local l = { tostring(x.name) }
+            if x.gotN > 0 then l[#l + 1] = "Got: " .. x.gotN end
+            if x.gaveN > 0 then l[#l + 1] = "Gave: " .. x.gaveN end
+            if x.lines > 0 then l[#l + 1] = string.format("%d %s with only this item: %s", x.lines, x.lines == 1 and "line" or "lines", FormatMoney(x.money, true, true)) end
+            if x.shared > 0 then l[#l + 1] = HEX.muted .. string.format("On %d %s with other items too: counted under \"several items\".", x.shared, x.shared == 1 and "line" or "lines") .. "|r" end
+            if x.soldN > 0 then
+                l[#l + 1] = string.format("Sold %d by auction: %s from the letters", x.soldN, FormatMoney(x.received, false, true))
+                    .. (x.receivedUnknown > 0 and string.format(" (+ %d with no payment read)", x.receivedUnknown) or "")
+            end
+            if not known then l[#l + 1] = HEX.muted .. "Its money is on lines with other items, so it is not split.|r" end
+            l[#l + 1] = HEX.muted .. ((x.id and ns.Prices and ns.Prices.Entry(x.id)) and "Click: its prices." or "Click: its lines (Transactions).") .. "|r"
+            ns.Tooltip.Text(owner, l)
+        end,
+    }
+end
+
+UI.DrillRow = DrillRow
 
 ---------------------------------------------------------------------------
 -- Overview
@@ -351,9 +388,64 @@ local function BuildOverview(parent)
     v.side = Style.Card(v, "Where it came from")
     v.side:SetPoint("TOPLEFT", v.chartCard, "TOPRIGHT", 10, 0)
     v.side:SetPoint("BOTTOMRIGHT")
-    v.sources = Style.List(v.side.content, { colWidths = { 110 } })
+    -- A source clicked: the items behind it (state.drill); an item clicked:
+    -- its prices when the Auction House saw it, else its lines.
+    function v.OnSource(item)
+        if item.kind then
+            state.drill = item.kind
+            UI.Refresh()
+        elseif item.back then
+            state.drill = nil
+            UI.Refresh()
+        elseif item.drillItem then
+            local x = item.drillItem
+            if x.id and ns.Prices and ns.Prices.Entry(x.id) and ns.MarketUI and ns.MarketUI.OpenPrices then
+                ns.MarketUI.OpenPrices(x.id)
+            else
+                UI.ShowLines(item.drillKind)
+            end
+        end
+    end
+    v.sources = Style.List(v.side.content, { colWidths = { 110 }, onClick = function(item) v.OnSource(item) end })
 
     function v:Footer() return "Money for " .. ScopeLabel() .. ". Transfers between your own characters are not income or spending for the account." end
+
+    -- The items behind one source, from the log's lines of that kind in
+    -- scope and range (built in the background: a full log is thousands of
+    -- packed lines). total: the kind's total from the day totals.
+    function v:Drill(total)
+        local kind = state.drill
+        local label = KIND_LABEL[kind] or kind
+        self.side.title:SetText("Behind " .. label)
+        local data = ns.Data.List(self.sources, {
+            name = "economy:drill", sources = { "economy" }, key = ViewKey(kind), soon = true,
+            row = DrillRow,
+            build = function(add, raw)
+                local sold = kind == "auction" and Economy.SoldSince(state.scope, RangeStart()) or nil
+                local b = Economy.Behind(Entries(function(e) return e.kind == kind end), sold)
+                raw({ back = true, text = HEX.accent .. "< All sources|r" })
+                raw({ header = true, text = "Items", cols = { "Money" } })
+                for _, x in ipairs(b.items) do add(x, { drillItem = x, drillKind = kind }) end
+                if #b.items == 0 then raw({ text = HEX.muted .. "No items on these lines.|r" }) end
+                if b.several.n > 0 then
+                    raw({ text = HEX.muted .. b.several.n .. (b.several.n == 1 and " line" or " lines") .. " with several items|r",
+                        cols = { FormatMoney(b.several.money, true) } })
+                end
+                if b.none.n > 0 then
+                    raw({ text = HEX.muted .. b.none.n .. (b.none.n == 1 and " line" or " lines") .. " with no item"
+                        .. (kind == "auction" and " (sale letters, deposits, refunds)" or "") .. "|r",
+                        cols = { FormatMoney(b.none.money, true) } })
+                end
+                return { total = b.total, capped = Capped() }
+            end,
+        })
+        if data.total == nil then
+            self.side.sub:SetText(RangeLabel() .. "  ·  …")
+            return
+        end
+        self.side.sub:SetText(RangeLabel() .. "  ·  " .. label .. " " .. FormatMoney(total or data.total, true)
+            .. (data.capped and (HEX.muted .. "  ·  older lines dropped from the log|r") or ""))
+    end
 
     function v:Refresh()
         local since = RangeStart()
@@ -386,7 +478,10 @@ local function BuildOverview(parent)
         end
         local function charTip(owner)
             local l = { "Gold by character" }
-            for _, row in ipairs(chars) do l[#l + 1] = row[1] .. "  " .. FormatMoney(row[2]) end
+            for _, row in ipairs(chars) do
+                l[#l + 1] = row[1] .. "  " .. FormatMoney(row[2]) .. HEX.muted .. "  " .. (row[3] and ("as of " .. row[3]) or "now") .. "|r"
+            end
+            l[#l + 1] = HEX.muted .. "Other characters: their gold when you last played them.|r"
             ns.Tooltip.Text(owner, l)
         end
         local data = {
@@ -445,8 +540,9 @@ local function BuildOverview(parent)
         local maxAbs = 0
         for _, kv in ipairs(kinds) do maxAbs = math.max(maxAbs, math.abs(kv[2])) end
         for _, kv in ipairs(kinds) do
-            rows[#rows + 1] = { text = KIND_LABEL[kv[1]] or kv[1], cols = { FormatMoney(kv[2], true) },
-                bar = { math.abs(kv[2]), maxAbs, color = kv[2] >= 0 and { 0.30, 0.70, 0.35 } or { 0.80, 0.30, 0.30 } } }
+            rows[#rows + 1] = { text = KIND_LABEL[kv[1]] or kv[1], cols = { FormatMoney(kv[2], true) }, kind = kv[1],
+                bar = { math.abs(kv[2]), maxAbs, color = kv[2] >= 0 and { 0.30, 0.70, 0.35 } or { 0.80, 0.30, 0.30 } },
+                tooltip = DRILL_TIP }
         end
         if #kinds == 0 then rows[#rows + 1] = { text = HEX.muted .. "Nothing yet in this range.|r" } end
         rows[#rows + 1] = { header = true, text = "Per day" }
@@ -471,8 +567,13 @@ local function BuildOverview(parent)
                     ns.Tooltip.Text(owner, lines)
                 end }
         end
-        self.sources:SetItems(rows)
-        self.side.sub:SetText(rangeLabel .. "  ·  net " .. FormatMoney(rInc - rExp, true))
+        if state.drill then
+            self:Drill(by[state.drill])
+        else
+            self.side.title:SetText("Where it came from")
+            self.sources:SetItems(rows)
+            self.side.sub:SetText(rangeLabel .. "  ·  net " .. FormatMoney(rInc - rExp, true))
+        end
     end
     return v
 end
@@ -604,13 +705,6 @@ local VIEWS = {
     { key = "trades", label = "Trades", build = BuildTrades },
 }
 
--- The notice's second sentence per tab (the line-level claim only where the lines are).
-local NOTICE = {
-    overview = "Some sums here may be off.",
-    trades = "Some sums here may be off.",
-    transactions = "Each line is a real change in your gold; where it came from is " .. ns.NAME .. "'s best guess.",
-}
-
 local function Build()
     frame = Style.Window(ns.FRAME .. "EconomyWindow", "Gold", nil, nil,
         { nav = "gold", settings = "gold", section = "Trade", hidden = true })
@@ -652,16 +746,8 @@ local function Build()
     line:SetPoint("TOPLEFT", PAD, -70)
     line:SetPoint("TOPRIGHT", -PAD, -70)
 
-    -- While the totals are reworked: a notice on every tab that cannot be
-    -- closed. The amounts are real gold changes; how they are summed and where
-    -- each came from (a guess from the open window) are not yet exact.
-    frame.notice = Style.Notice(nil, nil, { flat = true, parent = frame,
-        width = (frame:GetWidth() or 720) - 2 * PAD, tone = "threshold" })
-    frame.notice:SetPoint("TOPLEFT", PAD, -78)
-    frame.notice:SetPoint("TOPRIGHT", -PAD, -78)
-
     local body = CreateFrame("Frame", nil, frame)
-    body:SetPoint("TOPLEFT", frame.notice, "BOTTOMLEFT", 0, -8)
+    body:SetPoint("TOPLEFT", PAD, -78)
     body:SetPoint("BOTTOMRIGHT", -PAD, 34)
     -- Built after login a view at a time (Data.Step pauses only between views in
     -- the prebuild job; the window's Show runs the rest first if it opens meanwhile).
@@ -683,8 +769,6 @@ function UI.Refresh()
     for _, b in ipairs(frame.ranges) do b:SetOn(b.range == state.range) end
     frame:SetStatus(UI.PageStatus().text)
     frame.tabs:Select(state.view)
-    frame.notice:Set({ headline = "Totals are being reworked.", sub = NOTICE[state.view] or NOTICE.overview })
-    frame.notice:Show()
     for key, v in pairs(views) do v:SetShown(key == state.view) end
     local v = views[state.view]
     v:Refresh()
@@ -696,6 +780,13 @@ local TAB_ALIAS = { overview = "overview", transactions = "transactions", trades
 -- Nav's entry point: tab (overview / transactions / trades, "gold/" allowed);
 -- arg: a character to show ("all" for every one). The auctions that were a
 -- tab here open the Auction House page's My auctions.
+-- Transactions with only one kind shown (a drill-down's way to the lines).
+function UI.ShowLines(kind)
+    for _, k in ipairs(Economy.KINDS) do state.hidden[k.key] = (k.key ~= kind) or nil end
+    state.view = "transactions"
+    return UI.ShowPage("transactions")
+end
+
 function UI.ShowPage(tab, view, arg)
     tab = tab and tostring(tab):lower():gsub("^gold/", "") or nil
     if tab == "auctions" and ns.MarketUI and ns.MarketUI.ShowPage then return ns.MarketUI.ShowPage("mine", "auctions") end

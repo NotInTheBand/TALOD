@@ -182,10 +182,15 @@ end
 local WARM_STRINGS = {
     -- [fixture .. iface] = most new interned strings from the login to the end of the warm-up
     -- (the same count on every run)
-    -- Forever +1 since 0.36.7: the one surname timing line a session (chars.surnameLog,
-    -- Store.LogSurname), measured: 307 / 30062 with it, 306 / 30061 without.
-    small16001 = 307, small11509 = 305,
-    large16001 = 30062, large11509 = 30060,
+    -- 0.35.0 (from 306 / 30,061): the Loot page and the simulator warm up after login: item names and
+    -- links for gains and Best in Slot's candidates, the generated loot data's rows split into strings
+    -- (instances, bosses, quests, the search index), the simulator's spell and talent keys. The real-sized
+    -- save is also in a guild of real size now (434 members, 2,290 settled recruits): the Guild page's
+    -- warm-up interns their names and cold records.
+    small16001 = 7671, small11509 = 7670,
+    -- The Journal item-click fix (0.35.0): the crafted-sources index (memo lootCrafted) is built in the
+    -- Loot page's warm-up now, not at the first item click: one more on the large save.
+    large16001 = 44859, large11509 = 44858,
 }
 local function warmStrings(iface, large)
     check(STRT ~= nil, "Lua's string table cannot be read here (tests/run.py string_table): nothing to count")
@@ -196,7 +201,7 @@ local function warmStrings(iface, large)
     for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
     -- A /reload on that saved table.
     MOCK.FireEvent("PLAYER_LOGOUT")
-    for i = #MOCK.frames, 1, -1 do MOCK.frames[i] = nil end
+    MOCK.ClearFrames()
     for k in pairs(MOCK.events) do MOCK.events[k] = nil end
     MOCK.timers = {}
     debugprofilestop = nil

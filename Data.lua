@@ -40,6 +40,7 @@ Data.UI_BUDGET = 2
 -- save: the `expect` of the Data.Step before one (it measured 1-1.7 ms).
 Data.VIEW_MS = 1.5
 local START_MS = 1      -- a slice this old starts no further job
+local PREBUILD_MS = 1.5  -- a window prebuild's share of a frame (its pieces are big and few)
 local SLOW_MS = 8       -- a build this slow is rebuilt in the background
 local WARM_DELAY = 5    -- seconds after login before the warm-up
 local WARM_TRIES = 3    -- a warm-up whose data keeps changing under it gives up (the window builds on open)
@@ -88,6 +89,128 @@ end
 
 function Data.ResetTimings() wipe(timings) end
 
+---------------------------------------------------------------------------
+-- Whole frames (/talod perf frames)
+---------------------------------------------------------------------------
+-- The timings above are per piece of work: a slice and a redraw in one frame
+-- each look fine, and a hitch from the collector or another addon is not
+-- there at all. While watching (off until asked; nothing saved), every frame's
+-- whole length (the game's elapsed between frames) is kept as the worst per
+-- second for WATCH_KEEP seconds, with the addon's own share of it (the work
+-- the addon's entry points timed in that frame: events, ticks, background
+-- slices, redraws, the Loot page's staged fills) and the page that was open.
+local WATCH_KEEP = 300
+-- { buckets = { [second] = { ms, share, page, maxShare } }, at / share (the frame the share is
+-- for: its GetTime, one value per frame), prevAt / prevShare (the frame before), seen (the
+-- frame of the watcher's last run), depth, since }
+local watch
+local watcher
+
+-- The share is kept per frame (GetTime): the watcher's elapsed is the length of the frame
+-- before its own, and it is paired with that frame's share whichever OnUpdate ran first
+-- (the game does not say in what order frames get theirs).
+local function AddShare(w, ms)
+    local now = GetTime()
+    if w.at ~= now then
+        w.prevAt, w.prevShare = w.at, w.share
+        w.at, w.share = now, 0
+    end
+    w.share = w.share + ms
+end
+
+-- Around one of the addon's entry points: its time counts as the addon's
+-- share of the frame (nested entries once). Clock reads only while watching.
+function Data.SpendBegin()
+    if not watch then return nil end
+    watch.depth = watch.depth + 1
+    return watch.depth == 1 and Clock() or false
+end
+function Data.SpendEnd(t0)
+    if t0 == nil or not watch then return end
+    watch.depth = math.max(0, watch.depth - 1)
+    if t0 then
+        local t1 = Clock()
+        if t1 then AddShare(watch, t1 - t0) end
+    end
+end
+
+-- fn wrapped so its time counts in the share (hooks, chat filters, timers the game calls).
+-- Not watching: one check, then fn.
+local function SpendRet(t0, ...)
+    Data.SpendEnd(t0)
+    return ...
+end
+function Data.Spending(fn)
+    return function(...)
+        if not watch then return fn(...) end
+        return SpendRet(Data.SpendBegin(), fn(...))
+    end
+end
+
+local function WatchFrame(_, elapsed)
+    local w = watch
+    if not w then return end
+    local now = GetTime()
+    local last = w.seen
+    w.seen = now
+    -- Between frames no entry point is running: an entry that errored before its end
+    -- must not keep the next frames' share at nothing.
+    w.depth = 0
+    if not last or last == now then return end
+    local ms = (elapsed or 0) * 1000
+    local share = (w.at == last and w.share) or (w.prevAt == last and w.prevShare) or 0
+    local sec = math.floor(last)
+    local b = w.buckets[sec]
+    if not b then
+        b = { ms = 0, share = 0, maxShare = 0 }
+        w.buckets[sec] = b
+        local old = sec - WATCH_KEEP
+        for s in pairs(w.buckets) do if s < old then w.buckets[s] = nil end end
+    end
+    if ms > b.ms then
+        b.ms, b.share = ms, share
+        b.page = ns.Nav and ns.Nav.CurrentPage and ns.Nav.CurrentPage() or nil
+    end
+    if share > b.maxShare then b.maxShare = share end
+end
+
+-- Starts (true) or stops (false) watching whole frames; nil: whether it is on.
+function Data.WatchFrames(on)
+    if on == nil then return watch ~= nil end
+    if on and not watch then
+        watch = { buckets = {}, share = 0, depth = 0, since = GetTime() }
+        watcher = watcher or CreateFrame("Frame")
+        watcher:SetScript("OnUpdate", WatchFrame)
+        watcher:Show()
+    elseif not on and watch then
+        watch = nil
+        if watcher then watcher:SetScript("OnUpdate", nil) watcher:Hide() end
+    end
+    return watch ~= nil
+end
+
+-- Over the last `seconds` (default 60): the worst frame { ms, share, page, at },
+-- the frame with the largest addon share { ms = share, at, page }, and the
+-- seconds watched; nil when not watching.
+function Data.FrameReport(seconds)
+    local w = watch
+    if not w then return nil end
+    seconds = tonumber(seconds) or 60
+    local now = GetTime()
+    local from = math.floor(now) - seconds
+    local worst, mine = nil, nil
+    local rows = {}
+    for sec, b in pairs(w.buckets) do
+        if sec >= from then
+            rows[#rows + 1] = { at = sec, ms = b.ms, share = b.share, page = b.page, maxShare = b.maxShare }
+            if not worst or b.ms > worst.ms then worst = rows[#rows] end
+            if not mine or b.maxShare > mine.maxShare then mine = rows[#rows] end
+        end
+    end
+    table.sort(rows, function(a, b) return a.ms > b.ms end)
+    return { worst = worst, mine = mine, rows = rows, watched = math.min(seconds, now - w.since), now = now }
+end
+
 local jobs, queued = {}, {}   -- waiting jobs in order; name -> job
 local seq = 0                 -- the order jobs were asked for in (job.seq)
 local current                 -- the job being run (it may span frames)
@@ -112,9 +235,17 @@ local RunToEnd                -- below
 -- started, so a stretch longer than the budget still gets its turn.
 -- Returns true when it paused (the walk goes on in a later frame).
 local stepAt
+-- Inside a pcall a pause would be an error (Lua 5.1 cannot yield across it) and the call would
+-- fail: a caller that wraps work in pcall holds the pause points meanwhile (Data.HoldSteps).
+local held = 0
+function Data.HoldSteps(n)
+    held = math.max(0, held + n)
+    return true
+end
 local sliceStart                -- when this frame's slice started
 local EXPECT_AFTER = 0.25       -- ms of a slice used before `expect` can end it
 function Data.Step(expect)
+    if held > 0 then return end
     if thread and coroutine.running() == thread then
         if not sliceEnd then
             if Data.TEST_YIELD then coroutine.yield() return true end
@@ -207,6 +338,7 @@ end
 -- the old value.
 -- True while more windows wait for their turn.
 local redrawAt                -- the last window redrawn for what landed (nil: start over)
+local landing = false         -- inside Landed's own redraw (the runner's slice, with no job in it)
 local askAgain = false
 local function Landed()
     if not next(landed) and not askAgain then return false end
@@ -215,7 +347,9 @@ local function Landed()
     local i = redrawAt or 0
     while i < #windows do
         i = i + 1
+        landing = true
         local ok, drew = pcall(windows[i])
+        landing = false
         if not ok then ns.SafeCall(error, drew, 0) end
         if ok and drew then
             redrawAt = i
@@ -225,6 +359,81 @@ local function Landed()
     redrawAt = nil
     wipe(landed)
     return false
+end
+
+-- One frame's work: the runner's slice is not the only work of the addon in a frame. A window's
+-- staged fill (the Loot page's parts drawn a frame later, a list's rows) or a redraw from a click
+-- can land in the same frame, and each was within its own budget while the two together went
+-- past 4 ms (an item pane's 3 ms redraw beside the groups index's 1.5 ms slice). So that work
+-- counts itself here (Data.WorkBegin / WorkEnd), the runner starts no slice in a frame that has
+-- used FRAME_FULL_MS already and gives a slice only what is left of its budget, and a staged
+-- fill that finds the runner's slice in its frame waits for the next frame (Data.Yield), which
+-- the runner then leaves to it, whichever of the two the game runs first.
+local FRAME_FULL_MS = 1
+-- A staged fill or a redraw for changed data does not start in a frame that has used this much
+-- already: it waits for the next one (Data.Yield). Its own cost (a redraw is up to 3 ms) then fits.
+local ROOM_MS = 0.8
+Data.ROOM_MS = ROOM_MS
+local usedAt, usedMs = nil, 0  -- the frame (GetTime) and what the addon's counted work used in it
+local yieldAt                  -- the frame in which a staged fill asked for the next one
+local workDepth = 0
+local workT0, workAt            -- the outermost piece of work now running: its start, its frame
+local afterList, afterAt        -- Data.AfterFrame
+local frameLess = 0            -- what the frame had used when the runner's slice started
+local sliceAt                  -- the frame (GetTime) the runner's slice (or what a job left for this frame) is running in
+
+function Data.FrameAdd(ms)
+    local now = GetTime()
+    if usedAt ~= now then usedAt, usedMs = now, 0 end
+    usedMs = usedMs + (ms or 0)
+end
+
+-- Milliseconds of the addon's counted work in this frame so far, the piece still running
+-- included: a finished job's `done` runs inside the runner's slice, and a redraw it asked for
+-- there saw an empty frame (the slice is added only at its end) and was drawn on top of it.
+function Data.FrameUsed()
+    local now = GetTime()
+    local ms = usedAt == now and usedMs or 0
+    if workT0 then
+        -- A piece that errored before its end is not this frame's.
+        if workAt ~= now or workDepth == 0 then
+            workT0 = nil
+        else
+            local t = Clock()
+            if t then ms = ms + (t - workT0) end
+        end
+    end
+    return ms
+end
+
+-- A staged fill waits for the next frame: the runner leaves that frame to it.
+function Data.Yield() yieldAt = GetTime() end
+
+-- Around a piece of work outside the runner (nested pieces count once).
+function Data.WorkBegin()
+    workDepth = workDepth + 1
+    if workDepth > 1 then return false end
+    workT0, workAt = Clock(), GetTime()
+    return workT0 or false
+end
+function Data.WorkEnd(t0)
+    workDepth = math.max(0, workDepth - 1)
+    if t0 then
+        workT0 = nil
+        local t1 = Clock()
+        if t1 then Data.FrameAdd(t1 - t0) end
+    end
+end
+
+-- fn on the next frame, before that frame's slice: for what a finished job's done callback would
+-- otherwise do in the frame of its last slice (the simulator starting its next run). Without a
+-- clock (the test mock) it runs at once.
+afterList = {}
+function Data.AfterFrame(fn)
+    if not Clock() then return fn() end
+    afterList[#afterList + 1] = fn
+    afterAt = afterAt or GetTime()
+    if driver then driver:Show() end
 end
 
 -- A job's own per-frame budget (opts.budget: ms, or a function returning
@@ -270,7 +479,7 @@ local function RunSlice()
     end
     local t0 = Clock()
     sliceStart = t0
-    sliceEnd = t0 and (t0 + BUDGET_MS)
+    sliceEnd = t0 and (t0 + BUDGET_MS - frameLess)
     local last = t0   -- for /talod perf: the slice's own clock reads, no extra ones
     local skipped = 0 -- paused jobs passed over this frame
     local worked      -- a job ran in this slice
@@ -319,7 +528,7 @@ local function RunSlice()
             -- Its own budget (or the shared one), counted from the start of
             -- this frame's slice: a job behind a big-budget one gets no more
             -- than its own.
-            sliceEnd = t0 + (JobBudget(job) or BUDGET_MS)
+            sliceEnd = t0 + (JobBudget(job) or BUDGET_MS) - frameLess
         end
         if job and Versions(job.sources or {}) ~= job.versions then
             -- Its data changed since it was asked for, or while it was
@@ -347,7 +556,9 @@ local function RunSlice()
         end
         if job then
             thread = job.thread
-            stepAt = nil
+            -- The first step's gap counts from here: a piece before it (no step yet in
+            -- this slice) predicts the next one as well as any later step does.
+            stepAt = t0 and Clock() or nil
             ran, worked = job.name, true
             local ok, err = coroutine.resume(thread)
             while ok and Data.TEST_YIELD and not sliceEnd and coroutine.status(thread) == "suspended" do
@@ -391,7 +602,38 @@ end
 
 driver = CreateFrame("Frame")
 driver:Hide()
-driver:SetScript("OnUpdate", RunSlice)
+driver:SetScript("OnUpdate", function()
+    workDepth, held, workT0 = 0, 0, nil
+    local now = GetTime()
+    -- What a finished job left for the next frame (Data.AfterFrame) runs first; the slice gets what
+    -- is left of the frame.
+    if afterList[1] and afterAt ~= now then
+        local list = afterList
+        afterList, afterAt = {}, nil
+        local spend = watch and Data.SpendBegin()
+        local work = Data.WorkBegin()
+        -- A redraw asked for in here waits for a frame of its own, as one asked for in a slice does.
+        sliceAt = now
+        for _, fn in ipairs(list) do ns.SafeCall(fn) end
+        sliceAt = nil
+        Data.WorkEnd(work)
+        if spend ~= nil then Data.SpendEnd(spend) end
+    end
+    if yieldAt and yieldAt ~= now then
+        -- A staged fill waited in the frame before: this frame is its.
+        yieldAt = nil
+        return
+    end
+    local used = Data.FrameUsed()
+    if used >= FRAME_FULL_MS then return end
+    local spend = watch and Data.SpendBegin()
+    local work = Data.WorkBegin()
+    frameLess, sliceAt = used, now
+    RunSlice()
+    frameLess, sliceAt = 0, nil
+    Data.WorkEnd(work)
+    if spend ~= nil then Data.SpendEnd(spend) end
+end)
 
 -- Runs fn() as a background job (replacing one of that name not started
 -- yet), dropped when one of `sources` changes before it is done. For a
@@ -449,8 +691,11 @@ function Data.FinishBuilds()
     for _, job in ipairs(prebuilds) do RunToEnd(job) end
 end
 
+-- The name of the job being run (inside its slice), or nil.
+function Data.Running() return current and current.name or nil end
+
 -- True while background work is waiting or running.
-function Data.Busy() return current ~= nil or #jobs > 0 or next(landed) ~= nil end
+function Data.Busy() return current ~= nil or #jobs > 0 or next(landed) ~= nil or afterList[1] ~= nil end
 
 -- True while a background job of that name waits or runs.
 function Data.Queued(name) return queued[name] ~= nil end
@@ -478,7 +723,7 @@ local function Defer(name)
     end
     if flushAsked then return end
     flushAsked = true
-    if C_Timer and C_Timer.After then C_Timer.After(0, Flush) end
+    if C_Timer and C_Timer.After then ns.After(0, Flush) end
 end
 
 ---------------------------------------------------------------------------
@@ -596,7 +841,7 @@ function Data.Coalesce(fn, gap)
             return
         end
         pending = true
-        C_Timer.After(wait, function()
+        ns.After(wait, function()
             pending = false
             last = GetTime()
             fn()
@@ -691,28 +936,60 @@ end
 function Data.Window(UI, names, opts)
     opts = opts or {}
     local refresh, ready = UI.Refresh, false
+    local RedrawNext
     local function WithStack(message)
         return tostring(message) .. "\n" .. (debugstack and debugstack(2, 12, 0) or "")
     end
     function UI.Refresh()
-        -- Asked from inside a job's thread: drawn on the next frame (see Defer).
-        if InJob() then
-            if C_Timer and C_Timer.After then C_Timer.After(0, function() if UI.IsShown() then UI.Refresh() end end) end
+        -- Asked from inside a job's thread: drawn on a later frame (see Defer), one the
+        -- runner's next slice is not in. The same for one asked in the runner's slice outside
+        -- the thread (a finished job's `done`, what it left for the next frame): the slice
+        -- and a redraw of up to 3 ms in one frame went past the frame rule.
+        if InJob() or (sliceAt and not landing and sliceAt == GetTime() and Clock() and C_Timer and C_Timer.After) then
+            RedrawNext()
             return
         end
         local was, wasSources = drawing, drawingSources
         drawing, drawingSources = ready and "ready" or true, names
         ready = false
+        local spend = watch and Data.SpendBegin()
+        local work = Data.WorkBegin()
         local t0 = Clock()
         -- Put back even when the redraw errors: a stuck flag would give
         -- every later caller (slash, tooltips) old values.
         local ok, err = xpcall(refresh, WithStack)
+        Data.WorkEnd(work)
+        if spend ~= nil then Data.SpendEnd(spend) end
         drawing, drawingSources = was, wasSources
         local t1 = Clock()
         if t0 and t1 then Data.Time("redraw", UI, t1 - t0) end
         if not ok then error(err, 0) end
     end
-    local function Redraw() if UI.IsShown() then UI.Refresh() end end
+    -- A redraw for changed data (coalesced, from an event or a job's change) in a frame the
+    -- runner's slice or another redraw has used, or asked for inside the slice itself (a
+    -- finished job's `done`): on the next frame, which the runner leaves to it.
+    local asked = false
+    local function Redraw()
+        if not UI.IsShown() then return end
+        if Clock() and (sliceAt == GetTime() or Data.FrameUsed() >= ROOM_MS) and C_Timer and C_Timer.After then
+            Data.Yield()
+            RedrawNext()
+            return
+        end
+        UI.Refresh()
+    end
+    local function Asked()
+        asked = false
+        Redraw()
+    end
+    -- A redraw a background job asks for once its result is in (UI.RefreshNext): after this
+    -- frame, in a frame of its own; asked several times, drawn once.
+    function RedrawNext()
+        if not (C_Timer and C_Timer.After) or asked then return end
+        asked = true
+        ns.After(0, Asked)
+    end
+    UI.RefreshNext = RedrawNext
     UI.RefreshSoon = Data.Coalesce(Redraw, opts.gap or 1)
     for _, name in ipairs(names) do
         local soon = Data.Coalesce(Redraw, opts.gap or 1)
@@ -735,7 +1012,7 @@ function Data.Window(UI, names, opts)
         -- between views): opened meanwhile, the rest is built first.
         -- A window's title bar and first view come in a slice of their own,
         -- not after other jobs in the same one (Data.Step's expect).
-        local job = { name = "prebuild:" .. id, run = function() Data.Step(Data.VIEW_MS) opts.prebuild() end }
+        local job = { name = "prebuild:" .. id, run = function() Data.Step(Data.VIEW_MS) opts.prebuild() end, budget = PREBUILD_MS }
         prebuilds[#prebuilds + 1] = job
         Queue(job)
         for _, k in ipairs({ "ShowPage", "Show", "Toggle" }) do

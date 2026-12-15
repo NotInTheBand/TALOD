@@ -128,6 +128,7 @@ local PAGES = {
             Tab("foryou", "For you", "where to go for your next upgrades", { "Overview", "All upgrades" }),
             Tab("journal", "Journal", "dungeons and raids: bosses, their drops, quests", { "Dungeons", "Raids" }),
             Tab("world", "Open world", "rares to hunt and gear quests, zone by zone"),
+            Tab("bis", "Best in Slot", "your best gear set, your gear's numbers, a planner", { "Sheet", "Your gear", "Planner" }),
             Tab("wishlist", "Wishlist", "the items you want, by where they drop"),
         } },
 
@@ -164,8 +165,10 @@ local PAGES = {
             Tab("promotions", "Promotions", "members your rules say are due"),
             Tab("log", "Log", "joins, leaves, kicks and rank changes"),
             Tab("sharing", "Sharing", "what you share with officers"),
-            Tab("export", "End of day", "officers: groups, the guild roster and guild chat for your guild's bot or website"),
         } },
+    { key = "endofday", label = "End of day", group = "Guild", glyph = "send", module = "EndOfDayUI", section = "guild",
+        desc = "Officers: your groups, the guild roster and guild chat in one export for your guild's bot or website.",
+        tabs = {} },
     { key = "audit", label = "Audit", group = "Guild", glyph = "scale", module = "AuditUI", section = "audit",
         desc = "Gold and activity from the game's statistics, for you and members who share: flags gold that looks bought.",
         tabs = {}, views = { "Guild", "Flagged", "Everyone", "Ledger", "History" } },
@@ -195,7 +198,8 @@ Nav.FLOATING = { panel = "Overview", flag = "PvP flag indicator", hud = "Fishing
     mini = "Mini recruit window", tracker = "Craft tracker", scan = "Auction House scan panel",
     notice = "Recruit-reply notice", update = "Update notice", copy = "Copy box", report = "Report window" }
 Nav.SURFACES = { minimap = true, rail = true, home = true, passive = true, ["passive/tooltip"] = true,
-    ["game/binding"] = true, ["game/inspect"] = true, ["game/options"] = true, external = true, command = true }
+    ["game/binding"] = true, ["game/inspect"] = true, ["game/options"] = true, external = true, command = true,
+    intro = true }
 
 local byKey = {}
 for _, page in ipairs(PAGES) do
@@ -210,6 +214,9 @@ local OLD_KEYS = {
     guild = { page = "recruit" }, changelog = { page = "about", tab = "changelog" },
     credits = { page = "about", tab = "credits" }, menu = { page = "home" },
 }
+-- Tabs that became pages: members/export (End of day) is its own page now.
+local MOVED_TABS = { members = { export = "endofday" } }
+Nav.MOVED_TABS = MOVED_TABS
 Nav.OLD_KEYS = OLD_KEYS
 
 local function Norm(s) return (tostring(s or ""):lower():gsub("[^%w]", "")) end
@@ -338,7 +345,7 @@ STATUS.groups = function()
     local n = G.MemberCount and G.MemberCount(s)
     local kind = s.kind == "raid" and "In a raid" or "In a party"
     local minutes = G.Duration and math.floor(G.Duration(s) / 60) or nil
-    return { text = kind .. (type(n) == "number" and (" · " .. n .. " players") or "")
+    return { text = kind .. (type(n) == "number" and (" · " .. ns.Plural(n, "player")) or "")
         .. (minutes and (" · " .. minutes .. " min") or ""), tab = "now" }
 end
 
@@ -421,9 +428,10 @@ local STATUS_SOURCES = {
     ah = { "prices", "economy", "economy.auctions" },
     gear = { "gear" },
     prof = { "skills", "crafts", "crafttrack" },
-    loot = { "loot", "lootSeen", "lootItems" },
+    loot = { "loot", "lootSeen", "lootItems", "gear", "lootSim" },
     recruit = { "guild", "guild.replies", "guild.chat" },
-    members = { "guildChat" },     -- the export tag: guild chat storage 70% and over
+    members = {},
+    endofday = { "guildChat" },    -- the export tag: guild chat storage 70% and over
     audit = { "audit", "guild" },
     about = {},
 }
@@ -465,6 +473,14 @@ local function Stale(key)
     local c = statusCache[key]
     if not c then return nil end
     return c.serial ~= Serial(key) or GetTime() - c.at >= STATUS_AGE
+end
+
+-- A page's status moved outside its data sources (a list it counts was built again in the
+-- background): its kept one is out of date, read again at the next tick while a window that
+-- shows it (Home, a rail) is open. Only marks it: cheap, safe inside a background job.
+function Nav.StatusChanged(key)
+    local c = statusCache[key]
+    if c then c.serial = -1 end
 end
 
 -- { text, tone, count, tab, view, age } or nil. The kept one unless `fresh`
@@ -597,6 +613,8 @@ function Nav.Go(pageKey, tabKey, viewKey, arg)
     end
     local old = OLD_KEYS[pageKey]
     if old then pageKey, tabKey = old.page, tabKey or old.tab end
+    local moved = MOVED_TABS[pageKey] and type(tabKey) == "string" and MOVED_TABS[pageKey][tabKey:lower()]
+    if moved then pageKey, tabKey, viewKey = moved, nil, nil end
     -- A hidden page is left out of the lists, but opens when asked for by
     -- name (a word, an old caller): it says itself why it is out of reach.
     local page = byKey[pageKey]
@@ -676,6 +694,7 @@ end
 -- built: the window was just made (some are made shown and hidden at once,
 -- so that is not a page the player opened).
 local function Activate(f, built)
+    if not f.navRail and f.navRailKey and Nav.EnsureRail then Nav.EnsureRail(f) end
     ApplySize(f)
     if f.navPage and built ~= true and not going then
         lastPage = f.navPage
@@ -777,6 +796,17 @@ local function CharacterLine()
     return top .. "\n" .. bottom
 end
 
+-- The character line at the rail's foot shows only while it clears the last
+-- row (a short window: the rows keep their place, the line hides).
+local FOOT_GAP = 4
+local function FitFoot(rail)
+    local h = rail:GetHeight() or 0
+    local footH = rail.foot:GetStringHeight() or 26
+    local need = (rail.listBottom or 0) + FOOT_GAP + footH + 10
+    rail.foot:SetShown(h <= 0 or need <= h)
+end
+Nav.FitFoot = FitFoot
+
 -- Rows top to bottom; pages hidden by their module drop out. Count tags
 -- from each page's status.
 RefreshRail = function(rail)
@@ -821,6 +851,8 @@ RefreshRail = function(rail)
         end
     end
     rail.foot:SetText(CharacterLine())
+    rail.listBottom = -y
+    FitFoot(rail)
     MarkSelected(rail, rail.key)
 end
 Nav.RefreshRail = function(f) if f and f.navRail then RefreshRail(f.navRail) end end
@@ -895,9 +927,13 @@ local function BuildRail(f, key)
     if rail.foot.SetWordWrap then rail.foot:SetWordWrap(true) end
     rail.foot:SetPoint("BOTTOMLEFT", 12, 10)
     rail.foot:SetPoint("BOTTOMRIGHT", -12, 10)
+    rail:SetScript("OnSizeChanged", function(self) FitFoot(self) end)
     RefreshRail(rail)
     return rail
 end
+
+-- A rail left for later (Nav.Attach inside a job): built now.
+function Nav.EnsureRail(f) if f and not f.navRail and f.navRailKey then f.navRail = BuildRail(f, f.navRailKey) end end
 
 -- Style.Window calls this for a window made with { nav = key }. An old key
 -- (character, market, guild...) marks the page that holds it now.
@@ -908,7 +944,13 @@ function Nav.Attach(f, key, title)
     windows[f] = true
     f.navKey = key
     f.navPage = pageKey
-    f.navRail = BuildRail(f, pageKey)
+    -- A window built in a background job (its prebuild after login, hidden) gets its rail as a
+    -- piece of its own: Nav.EnsureRail after the job's next step, or when it first shows.
+    if ns.Data and ns.Data.InJob and ns.Data.InJob() and not f:IsShown() then
+        f.navRailKey = pageKey
+    else
+        f.navRail = BuildRail(f, pageKey)
+    end
     -- The section in brass, the page's name; a window that is one part of a
     -- page today says which part.
     if page then
@@ -979,6 +1021,16 @@ local PIECES = {
     { key = "mini", label = "Mini recruit window", setting = "guildMiniShown", section = "guild" },
     { key = "scan", label = "Auction House scan panel", setting = "ahHelper", section = "ah",
         state = function(on) return on and "at the Auction House" or "off" end },
+    -- The Best in Slot search's progress bar while the Loot page is closed
+    -- (LootBis.lua, a new file); its one home is Settings > Loot.
+    { key = "simbar", label = "Simulator progress bar", setting = "lootSimBar", section = "loot",
+        state = function(on) return on and "while a search runs" or "off" end },
+    -- Dungeon entrance pins on the world map (LootPins.lua, a new file); its one home is Settings > Loot > Map.
+    -- Left out while LootPins.lua is not loaded (a /reload before the game restart): the switch would
+    -- do nothing and write a key no loaded code declares.
+    { key = "mappins", label = "Dungeon entrance pins", setting = "lootMapPins", section = "loot",
+        available = function() return ns.LootPins ~= nil end,
+        state = function(on) return on and "on the world map" or "off" end },
     -- A show/hide switch like the others; its one home stays Settings > General.
     { key = "minimap", label = "Minimap button", setting = "minimapButton", section = "general" },
 }
@@ -986,6 +1038,10 @@ Nav.PIECES = PIECES
 
 local pieceByKey = {}
 for _, p in ipairs(PIECES) do pieceByKey[p.key] = p end
+
+-- Is the piece there at all (its file loaded)? A piece left out has no row and no switch.
+local function PieceAvailable(p) return not p.available or p.available() and true or false end
+Nav.PieceAvailable = function(key) local p = pieceByKey[key] return p ~= nil and PieceAvailable(p) end
 
 local function PieceOn(p)
     if p.get then return p.get() and true or false end
@@ -999,6 +1055,8 @@ local function ApplyPiece(p, on)
         db()[p.setting] = on and true or false
         if p.key == "mini" and ns.GuildUI and ns.GuildUI.RefreshMini then ns.GuildUI.RefreshMini() end
         if p.key == "minimap" and ns.MinimapButton then ns.MinimapButton.Refresh() end
+        if p.key == "simbar" and ns.LootBis and ns.LootBis.UpdateBar then ns.LootBis.UpdateBar() end
+        if p.key == "mappins" and ns.LootPins and ns.LootPins.SettingChanged then ns.LootPins.SettingChanged() end
     end
     ns.Refresh()
 end
@@ -1007,7 +1065,7 @@ end
 -- combat ends: returns "wait" then, else true.
 function Nav.SetPiece(key, on)
     local p = pieceByKey[key]
-    if not p then return false end
+    if not p or not PieceAvailable(p) then return false end
     if p.secure and InCombat() then
         pending[key] = on and true or false
         Nav.RefreshHome()
@@ -1091,8 +1149,12 @@ local function PieceRow(parent, p)
     r.name:SetText(p.label)
     local c = COLORS.t1
     r.name:SetTextColor(c[1], c[2], c[3])
+    -- The state takes the room the label leaves and is cut there ("…"); the label is never cut.
     r.state = Style.Text(r, "meta", "RIGHT")
+    r.state:SetPoint("LEFT", r.name, "RIGHT", 8, 0)
     r.state:SetPoint("RIGHT", -30, 0)
+    if r.state.SetWordWrap then r.state:SetWordWrap(false) end
+    if r.state.SetMaxLines then r.state:SetMaxLines(1) end
     r.gear = Style.IconButton(r, "gear", function() Style.OpenSettings(p.section) end,
         { "Settings", "Opens its settings." }, { small = true })
     r.gear:SetPoint("RIGHT", -6, 0)
@@ -1105,6 +1167,12 @@ local function LayoutHome()
     local top = (Style.M.titleBar or 34) + 10
     local notice = home.notice
     if notice and notice:IsShown() then top = top + (notice:GetHeight() or 60) + 10 end
+    local extra = home.note
+    if extra and extra:IsShown() then
+        extra:ClearAllPoints()
+        extra:SetPoint("TOPLEFT", PAD, -top)
+        top = top + (extra:GetHeight() or 60) + 10
+    end
     home.lineCard:ClearAllPoints()
     home.lineCard:SetPoint("TOPLEFT", PAD, -top)
     home.lineCard:SetPoint("BOTTOMLEFT", PAD, PAD + 4)
@@ -1128,6 +1196,53 @@ local function LayoutHome()
         end
     end
 end
+
+-- One-time notes other modules put on Home (Nav.AddHomeNote): the first one
+-- still to show, while the pages-moved notice is not up. note = { key, shown()
+-- -> bool, headline, sub, pages, buttons = { { label, width, onClick } } }; a
+-- button's onClick dismisses the note itself (its own saved flag).
+Nav.HOME_NOTES = Nav.HOME_NOTES or {}
+function Nav.AddHomeNote(note)
+    for i, n in ipairs(Nav.HOME_NOTES) do if n.key == note.key then Nav.HOME_NOTES[i] = note return end end
+    Nav.HOME_NOTES[#Nav.HOME_NOTES + 1] = note
+end
+
+local function HomeNoteDue()
+    if not db().navMovedSeen then return nil end
+    for _, n in ipairs(Nav.HOME_NOTES) do
+        local ok, on = pcall(n.shown)
+        if ok and on then return n end
+    end
+    return nil
+end
+Nav.HomeNoteDue = HomeNoteDue
+
+local function SyncHomeNote()
+    if not home then return end
+    local n = HomeNoteDue()
+    if not n then
+        if home.note then home.note:Hide() end
+        home.noteKey = nil
+        return
+    end
+    if not home.note then
+        local width = (home:GetWidth() or Nav.DEFAULT_SIZE[1]) - 2 * PAD
+        home.note = Style.Notice(nil, nil, { flat = true, parent = home, width = width, tone = "accent" })
+    end
+    if home.noteKey ~= n.key then
+        home.noteKey = n.key
+        local buttons = {}
+        for _, b in ipairs(n.buttons or {}) do
+            buttons[#buttons + 1] = { label = b.label, width = b.width, onClick = function()
+                ns.SafeCall(b.onClick)
+                Nav.RefreshHome()
+            end }
+        end
+        home.note:Set({ headline = n.headline, sub = n.sub, pages = n.pages, buttons = buttons })
+    end
+    home.note:Show()
+end
+Nav.SyncHomeNote = SyncHomeNote
 
 local function DismissMoved()
     db().navMovedSeen = true
@@ -1173,15 +1288,19 @@ local function BuildHome()
     home.pieceCard = Style.Card(home, "On screen")
     home.pieceCard:SetWidth(312)
     home.pieces = {}
-    for i, p in ipairs(PIECES) do
-        local r = PieceRow(home.pieceCard.content, p)
-        r:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
-        r:SetPoint("TOPRIGHT", 0, -(i - 1) * 26)
-        home.pieces[p.key] = r
-        if p.setting and not p.noBind and Bind then Bind(p.setting, "quick", "home") end
+    local rows = 0
+    for _, p in ipairs(PIECES) do
+        if PieceAvailable(p) then
+            local r = PieceRow(home.pieceCard.content, p)
+            r:SetPoint("TOPLEFT", 0, -rows * 26)
+            r:SetPoint("TOPRIGHT", 0, -rows * 26)
+            rows = rows + 1
+            home.pieces[p.key] = r
+            if p.setting and not p.noBind and Bind then Bind(p.setting, "quick", "home") end
+        end
     end
     local head = Style.M.cardHeader or 26
-    home.pieceCard:SetHeight(head + 8 + #PIECES * 26 + 4)
+    home.pieceCard:SetHeight(head + 8 + rows * 26 + 4)
     home.pieceNote = Style.Text(home, "meta")
     if home.pieceNote.SetWordWrap then home.pieceNote:SetWordWrap(true) end
     home.pieceNote:SetPoint("TOPLEFT", home.pieceCard, "BOTTOMLEFT", 2, -8)
@@ -1224,22 +1343,25 @@ function Nav.RefreshHome()
     end
     for _, p in ipairs(PIECES) do
         local r = home.pieces[p.key]
-        local enabled = not p.enabled or p.enabled()
-        local on = PieceOn(p)
-        local wait = pending[p.key]
-        if wait ~= nil then
-            r.switch:SetOn(wait)
-            r.state:SetText((wait and "shows" or "hides") .. " after combat")
-        else
-            r.switch:SetOn(on and enabled)
-            r.state:SetText(p.state and p.state(on, enabled) or (on and "shown" or "hidden"))
+        if r then
+            local enabled = not p.enabled or p.enabled()
+            local on = PieceOn(p)
+            local wait = pending[p.key]
+            if wait ~= nil then
+                r.switch:SetOn(wait)
+                r.state:SetText((wait and "shows" or "hides") .. " after combat")
+            else
+                r.switch:SetOn(on and enabled)
+                r.state:SetText(p.state and p.state(on, enabled) or (on and "shown" or "hidden"))
+            end
+            r.switch:SetAlpha(enabled and 1 or 0.5)
         end
-        r.switch:SetAlpha(enabled and 1 or 0.5)
     end
     local muted = not db().alertsEnabled
     home.mute:SetLabel(muted and "Alerts muted" or "Mute alerts")
     home.mute:SetOn(muted)
     home.notice:SetShown(not db().navMovedSeen)
+    SyncHomeNote()
     LayoutHome()
     if home.navRail then RefreshRail(home.navRail) end
 end
@@ -1595,11 +1717,23 @@ lootButton:SetScript("OnClick", function()
         ns.Print("the Loot page opens after a game restart (its files are new).")
     end
 end)
+-- "Best in Slot": the Loot page's Best in Slot tab (LootBis.lua, a new file).
+local bisButton = CreateFrame("Button", ns.FRAME .. "BisButton", UIParent)
+bisButton:SetSize(1, 1)
+bisButton:SetAlpha(0)
+bisButton:EnableMouse(false)
+bisButton:SetScript("OnClick", function()
+    if ns.LootBis and ns.LootBis.Open then ns.LootBis.Open()
+    else
+        ns.Print("Best in Slot opens after a game restart (its file is new).")
+    end
+end)
 _G["BINDING_HEADER_" .. ns.SLASH_KEY] = ns.NAME
--- An older Brand.lua (a /reload before the restart that loads it) has no
--- BINDING_OPEN / BINDING_LOOT: the same names, built the same way.
+-- An older Brand.lua (a /reload before the restart that loads it, or a copy
+-- caught half way) lacks some binding names: the same names, built the same way.
 _G["BINDING_NAME_" .. (ns.BINDING_OPEN or (ns.NAME:upper() .. "_OPEN"))] = "Open " .. ns.NAME .. " (where you left it)"
 _G["BINDING_NAME_" .. (ns.BINDING_LOOT or (ns.NAME:upper() .. "_LOOT"))] = "Loot page"
+_G["BINDING_NAME_" .. (ns.BINDING_BIS or (ns.NAME:upper() .. "_BIS"))] = "Best in Slot"
 
 ---------------------------------------------------------------------------
 -- Module

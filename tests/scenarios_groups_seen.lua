@@ -1,4 +1,4 @@
--- Loot item pane, "Seen in your groups" (0.34.4): on a big groups history
+-- Loot item pane, "In your groups" (the 0.34.4 index, on the rebuilt pane): on a big groups history
 -- (tests/fixture_groups.lua, a large save's size) the pane's first open and
 -- the redraw after a group line once five minutes have passed stay within the
 -- frame rule, and the index gives what the old whole-log read gave.
@@ -20,11 +20,18 @@ local function noErrors(what)
     check(#log == 0, what .. ": " .. tostring(log[1] and (log[1].message or log[1].stack)))
 end
 
--- The visible text holding `needle`, or nil.
+-- The item pane's "In your groups" pair as "In your groups: value" (plain), or nil when the
+-- pane is not showing. Asking for "Seen in your groups" reads the pair (the pane's line).
 local function shownText(needle)
-    for _, f in ipairs(MOCK.frames) do
-        local t = f.GetText and f:GetText()
-        if type(t) == "string" and plain(t):find(needle, 1, true) and (not f.IsVisible or f:IsVisible()) then return plain(t) end
+    local f = MOCK.ns.LootUI.Frame and MOCK.ns.LootUI.Frame()
+    local p = f and f.pane
+    if not (p and p:IsShown()) then return nil end
+    for _, l in ipairs(p.lines or {}) do
+        local line = plain(l)
+        if line:find("^In your groups: ") then
+            line = line:gsub("^In your groups: ", "Seen in your groups: ")
+            if line:find(needle, 1, true) then return line end
+        end
     end
 end
 
@@ -84,7 +91,7 @@ local function frames(ns, action, peek)
         n = n + 1
         costs[#costs + 1] = ms
         if ms > worst then worst = ms end
-        if i > 3 and not ns.Data.Busy() then break end
+        if i > 3 and not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end
     end
     collectgarbage("restart")
     record(costs, slices.worst)
@@ -106,7 +113,7 @@ record = function(costs, slice)
     m.slices[#m.slices + 1] = slice
 end
 local function fresh()
-    for i = #MOCK.frames, 1, -1 do MOCK.frames[i] = nil end
+    MOCK.ClearFrames()
     for k in pairs(MOCK.events) do MOCK.events[k] = nil end
     MOCK.timers = {}
     TALODDB = nil
@@ -146,9 +153,9 @@ local function setup(iface, open)
     if open then MOCK.SetGroup({ MOCK.Friend({ name = "Buddy", guid = "Player-1-B" }) }) end
     -- Login settled (the warm-up has run), then the Loot page is opened.
     for _ = 1, 600 do MOCK.Tick(0.016) end
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     check(ns.Nav.Go("loot"), "the Loot page opens")
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     return ns, ns.LootUI, info
 end
 
@@ -173,8 +180,8 @@ firstOpenRun = function(iface)
     debugprofilestop = nil
     report("item pane first open " .. iface, worst, open, n)
     check(UI.state.item == id and UI.IsShown(), "the item pane is open")
-    check(loading == nil or loading:find("Seen in your groups: ?", 1, true),
-        "until the index lands the line says ?: " .. tostring(loading))
+    check(loading == nil or loading:find("Seen in your groups: \226\128\166  reading", 1, true),
+        "until the index lands the pair says ... reading (never the unknown tag): " .. tostring(loading))
     local want = oldSeen(ns.Groups)[id]
     local line = shownText("Seen in your groups")
     check(want and line and line:find("Seen in your groups: " .. want.n .. " times", 1, true),
@@ -201,7 +208,7 @@ lineLaterRun = function(iface)
     local id = info.ids[1]
     UI.ShowItem(id)
     debugprofilestop = PERF_MS or cpu
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     local before = oldSeen(ns.Groups)[id].n
     check(shownText("Seen in your groups: " .. before .. " times"), "the pane shows " .. before)
     local worstAll = 0
@@ -335,7 +342,7 @@ scenarios.groups_seen_small_history_inline = function()
 end
 
 ---------------------------------------------------------------------------
--- Review fixes: many new groups between redraws, a failed read, the build's
+-- Fixes: many new groups between redraws, a failed read, the build's
 -- slice, unreadable data after the index exists
 ---------------------------------------------------------------------------
 
@@ -352,7 +359,7 @@ manyGroupsRun = function(iface)
     local ns, UI, info = setup(iface)
     UI.ShowItem(info.ids[1])
     debugprofilestop = PERF_MS or cpu
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     check(UI.GroupsSeen() ~= nil, "the index landed")
     local G = ns.Groups
     local d = G.Store()
@@ -398,14 +405,14 @@ scenarios.groups_seen_failed_read = function()
     for _ = 1, 10 do UI.Refresh() MOCK.Tick(0.016) end
     local line = shownText("Seen in your groups")
     check(line and line:find("Seen in your groups: ?", 1, true) and not line:find("reading", 1, true),
-        "after a failed read: ? and no 'reading': " .. tostring(line))
+        "after a failed read: the unknown tag, no 'reading': " .. tostring(line))
     check(line and line:find("could not read", 1, true), "says it could not read: " .. tostring(line))
     check(calls <= 2, "not read again on every redraw: " .. calls)
     -- The data changes (and is readable again): read again, the count shows.
     G.Sessions = sessions0
     ns.Data.Changed("groups")
     UI.Refresh()
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     local want = oldSeen(G)[info.ids[1]]
     line = shownText("Seen in your groups")
     check(line and line:find("Seen in your groups: " .. want.n .. " times", 1, true), "read again once it changed: " .. tostring(line))
@@ -446,7 +453,7 @@ scenarios.groups_seen_unreadable_after_index = function()
     local ns, UI, info = setup(16001)
     UI.ShowItem(info.ids[1])
     debugprofilestop = PERF_MS or cpu
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     check(shownText("times"), "the count shows")
     local G = ns.Groups
     -- The groups store cannot be read at all.
@@ -462,7 +469,7 @@ scenarios.groups_seen_unreadable_after_index = function()
     G.Store().list[3].loot = "not a list"
     ns.Data.Changed("groups")
     pcall(UI.Refresh)
-    for _ = 1, 4000 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    for _ = 1, 4000 do if not ns.Data.Busy() and not ns.LootUI.LaterBusy() then break end MOCK.Tick(0.016) end
     pcall(UI.Refresh)
     line = shownText("Seen in your groups")
     check(line and line:find("Seen in your groups: ?", 1, true), "a loot log that is not a list: ?: " .. tostring(line))

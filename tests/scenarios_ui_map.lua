@@ -99,7 +99,7 @@ scenarios.ui_map_routes = function()
             check(page.module ~= nil or page.key == "home", mp.key .. ": module named")
         end
     end
-    check(i == #Nav.PAGES and i == 14, "14 pages")
+    check(i == #Nav.PAGES and i == 15, "15 pages")
     for _, page in ipairs(Nav.PAGES) do
         check(ns.Style.GLYPHS and page.glyph, page.key .. ": glyph")
         local known = false
@@ -462,12 +462,17 @@ local function OneHome(iface)
     check(TALODCraftTrack and TALODCraftTrack.floatBar, "craft tracker with its bar")
     ns.AHHelper.Show()
     check(TALODAHPanel and TALODAHPanel.floatBar, "scan panel with its bar")
+    if ns.LootBis then
+        ns.LootBis.BuildBar()
+        check(TALODLootSimBar and TALODLootSimBar.floatBar, "Best in Slot progress bar with its bar")
+    end
     local map = loadMap()
     local bindings = O.Bindings()
     -- Every declared quick switch with a control on a floating piece is
     -- bound there; a floating piece binds nothing else and nothing but quick.
     local FLOAT = { ["float/panel"] = { alertsEnabled = true, panelLocked = true, panelShown = true },
-        ["float/hud"] = { fishHudLocked = true, fishHud = true }, ["float/mini"] = { guildMiniShown = true } }
+        ["float/hud"] = { fishHudLocked = true, fishHud = true }, ["float/mini"] = { guildMiniShown = true },
+        ["float/simbar"] = { lootSimBar = true } }
     for where, keys in pairs(FLOAT) do
         for key in pairs(keys) do
             check(map.quick[key] ~= nil, key .. " is a declared quick switch")

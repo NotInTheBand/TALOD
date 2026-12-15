@@ -584,7 +584,7 @@ scenarios.econ_r5_old_ladder_cost = function()
         "old ladder: no price: " .. tostring(cost) .. " " .. tostring(info.src) .. " " .. tostring(info.why))
 end
 
--- Auditor (saved-data-8 leftover): a browse-only price (not checked per unit)
+-- A browse-only price (not checked per unit)
 -- keeps that mark when the cleanup moves the entry to the archive, so it
 -- never comes back as an exact look.
 scenarios.econ_r5_archived_browse_mark = function()

@@ -36,10 +36,19 @@ function MOCK.Secret(v)
     secrets[s] = v
     return s
 end
-local function isSecret(v) return type(v) == "table" and secrets[v] ~= nil end
+-- MOCK.SecretNumbers[n] = true: the plain number n is secret too (the real client's secrets are
+-- the values themselves); read through the functions the addon captured at load (secrets = true).
+MOCK.SecretNumbers = {}
+local function isSecret(v)
+    if type(v) == "number" then return MOCK.SecretNumbers[v] == true end
+    return type(v) == "table" and secrets[v] ~= nil
+end
 -- For the mock's own sinks and the tests: a secret's value, and whether it was one.
 function MOCK.Reveal(v)
-    if isSecret(v) then return secrets[v], true end
+    if isSecret(v) then
+        if type(v) == "number" then return v, true end
+        return secrets[v], true
+    end
     return v, false
 end
 
@@ -52,11 +61,14 @@ end
 -- Frames
 ---------------------------------------------------------------------------
 local Widget = {}
+function MOCK_NOOP() return nil end
 local widgetMeta = { __index = function(t, k)
     local m = Widget[k]
     if m then return m end
     -- Unknown methods (capitalized, like WoW's) are harmless no-ops returning nil.
-    if type(k) == "string" and k:match("^%u") then return function() return nil end end
+    -- One shared no-op (a new closure per lookup would be garbage the client never makes:
+    -- its widget methods exist; the allocation gate counts what the addon allocates).
+    if type(k) == "string" and k:match("^%u") then return MOCK_NOOP end
     return nil
 end }
 
@@ -65,16 +77,39 @@ local function NewWidget(kind, name, parent)
         _text = "", _value = 0, _min = 0, _max = 1, _checked = false, _width = 100, _height = 20, _alpha = 1 }, widgetMeta)
     if name then _G[name] = w end
     MOCK.frames[#MOCK.frames + 1] = w
+    w._idx = #MOCK.frames
     return w
 end
 MOCK.NewWidget = NewWidget
+-- The frames that ever had an OnUpdate, so a tick visits those only (in creation
+-- order, as a walk over every frame would): the client never charges an addon's
+-- frame for walking its other widgets, and the frame-budget scenarios time ticks.
+MOCK.updaters, MOCK.updList = {}, {}
+-- Every frame dropped (a fresh load in the same Lua state): the frames and the OnUpdate list.
+function MOCK.ClearFrames()
+    for i = #MOCK.frames, 1, -1 do MOCK.frames[i] = nil end
+    MOCK.updaters, MOCK.updList = {}, {}
+end
+local function Updater(w, event)
+    if event ~= "OnUpdate" or MOCK.updaters[w] then return end
+    MOCK.updaters[w] = true
+    local list, idx = MOCK.updList, w._idx or 0
+    local a, b = 1, #list + 1
+    while a < b do
+        local m = math.floor((a + b) / 2)
+        if (list[m]._idx or 0) > idx then b = m else a = m + 1 end
+    end
+    table.insert(list, a, w)
+    -- Inserted at or before the frame a tick is running: that frame moved one on.
+    if MOCK.updPos and a <= MOCK.updPos then MOCK.updPos = MOCK.updPos + 1 end
+end
 
 function Widget:GetName() return self._name end
 -- A button pressed by a key binding or /click: its OnClick runs (inside the press).
 function Widget:Click(button) return self:Fire("OnClick", button or "LeftButton", false) end
 function Widget:IsMouseOver() return self._mouseOver == true end
 function Widget:GetObjectType() return self._kind end
-function Widget:SetScript(event, fn) self._scripts[event] = fn end
+function Widget:SetScript(event, fn) self._scripts[event] = fn if fn then Updater(self, event) end end
 -- Keyboard: a frame with keys on gets every press (MOCK.KeyDown); without
 -- propagation it would eat them (MOCK.keysEaten counts that).
 function Widget:EnableKeyboard(on) self._keyboard = on and true or false; MOCK.keyFrames[self] = on or nil end
@@ -87,8 +122,9 @@ function Widget:GetScript(event) return self._scripts[event] end
 function Widget:HookScript(event, fn)
     local old = self._scripts[event]
     self._scripts[event] = function(...) if old then old(...) end fn(...) end
+    Updater(self, event)
 end
-function Widget:Fire(event, ...) local fn = self._scripts[event]; if fn then return fn(self, ...) end end
+function Widget:Fire(event, ...) local fn = self._scripts[event]; if fn then return MOCK.Script(fn, self, ...) end end
 function Widget:Show()
     local was = self._shown; self._shown = true
     if not was then self:Fire("OnShow") end
@@ -103,7 +139,7 @@ function Widget:IsVisible() return self._shown end
 function Widget:IsForbidden() return false end
 function Widget:IsProtected() return false end
 function Widget:SetPoint(...) self._points[#self._points + 1] = { ... } end
-function Widget:ClearAllPoints() self._points = {} end
+function Widget:ClearAllPoints() self._points = {} self._allPoints = nil end
 function Widget:GetPoint(i)
     local p = self._points[i or 1]
     if not p then return "CENTER", UIParent, "CENTER", 0, 0 end
@@ -201,8 +237,39 @@ end
 function Widget:SetFontObject(font) self._fontObject = font end
 function Widget:GetFont() return "Fonts\\FRIZQT__.TTF", 14, "" end
 function Widget:SetFont(file, size, flags) self._fontSize = size end
-function Widget:CreateFontString(name) return NewWidget("FontString", name, self) end
-function Widget:CreateTexture(name) return NewWidget("Texture", name, self) end
+function Widget:CreateFontString(name, layer, template)
+    local f = NewWidget("FontString", name, self)
+    f._layer, f._template = layer or "ARTWORK", template
+    return f
+end
+function Widget:CreateTexture(name, layer, template, sublevel)
+    local t = NewWidget("Texture", name, self)
+    t._layer, t._sublevel = layer or "ARTWORK", sublevel or 0
+    return t
+end
+-- What the layout checks and the layout traces read back (tests/layout.lua); the
+-- game draws these, the mock only keeps them.
+function Widget:SetAllPoints(rel) self._allPoints = rel or true end
+function Widget:SetDrawLayer(layer, sublevel) self._layer, self._sublevel = layer, sublevel or 0 end
+function Widget:GetDrawLayer() return self._layer or "ARTWORK", self._sublevel or 0 end
+function Widget:SetFrameStrata(s) self._strata = s end
+function Widget:GetFrameStrata()
+    if self._strata then return self._strata end
+    local p = self._parent
+    return p and p.GetFrameStrata and p:GetFrameStrata() or "MEDIUM"
+end
+function Widget:SetJustifyH(j) self._justifyH = j end
+function Widget:SetJustifyV(j) self._justifyV = j end
+function Widget:SetWordWrap(on) self._wrap = on and true or false end
+function Widget:SetBlendMode(m) self._blend = m end
+function Widget:SetDesaturated(on) self._desaturated = on and true or false end
+function Widget:SetGradient(orientation, a, b) self._gradientRaw = { orientation, a, b } end
+function Widget:SetAtlas(name) self._atlas = name self._texture = nil return true end
+function Widget:SetMask(path) self._mask = path ~= "" and path or nil end
+function Widget:SetHorizTile(on) self._horizTile = on and true or false end
+function Widget:SetVertTile(on) self._vertTile = on and true or false end
+function Widget:SetHitRectInsets(l, r, t, b) self._hitInsets = { l, r, t, b } end
+MOCK.Widget = Widget
 -- Textures keep what they were given (path, texcoords) so tests can read it back.
 -- Like the game since texture paths are checked: true when the file loads.
 -- MOCK.missingFiles[path] = true plays a file the client does not see yet
@@ -225,7 +292,117 @@ function Widget:GetLeft() return self._l end
 function Widget:GetRight() return self._r end
 function Widget:GetTop() return self._t end
 function Widget:GetBottom() return self._b end
-function Widget:GetEffectiveScale() return 1 end
+-- Clamped to the screen: the resolved rect is moved inside it (as the client does).
+function Widget:SetClampedToScreen(on) self._clamped = on and true or false end
+function Widget:IsClampedToScreen() return self._clamped == true end
+-- Moving: as the client leaves a frame it moved, StopMovingOrSizing anchors it
+-- to the screen with no relative frame (GetPoint's second value is nil): its
+-- BOTTOMLEFT at its current place. MOCK.dragTo = { x, y } (UI units, its
+-- bottom left) plays where the mouse took it.
+function Widget:StartMoving() self._moving = true end
+function Widget:StopMovingOrSizing()
+    if not self._moving then return end
+    self._moving = nil
+    local l, b = self:GetRect()
+    if MOCK.dragTo then
+        local e = self:GetEffectiveScale()
+        l, b = MOCK.dragTo[1] / e, MOCK.dragTo[2] / e
+    end
+    if not l then return end
+    local p = { "BOTTOMLEFT", nil, "BOTTOMLEFT", l, b }
+    p._screen = true
+    self._points, self._allPoints = { p }, nil
+end
+-- Scale: SetScale is kept; the effective scale is the product up the parent chain.
+function Widget:SetScale(s) self._scale = s end
+function Widget:GetScale() return self._scale or 1 end
+function Widget:GetEffectiveScale()
+    local s, f, n = 1, self, 0
+    while f and n < 64 do
+        s = s * (f._scale or 1)
+        f, n = f._parent, n + 1
+    end
+    return s
+end
+-- left, bottom, width, height from the anchors (UIParent is the screen), as the
+-- client resolves them, in screen units (each frame's offsets and size times its
+-- effective scale); edges set on a frame (_l, _b) win. nil when not placed.
+local H_EDGE = { LEFT = "l", RIGHT = "r", TOPLEFT = "l", TOPRIGHT = "r", BOTTOMLEFT = "l", BOTTOMRIGHT = "r" }
+local V_EDGE = { TOP = "t", BOTTOM = "b", TOPLEFT = "t", TOPRIGHT = "t", BOTTOMLEFT = "b", BOTTOMRIGHT = "b" }
+local function ScreenRect(f, depth)
+    local e = f:GetEffectiveScale()
+    if f == UIParent then return 0, 0, UIParent._width * e, UIParent._height * e end
+    if f._l and f._b then
+        return f._l * e, f._b * e, ((f._r or f._l + f._width) - f._l) * e, ((f._t or f._b + f._height) - f._b) * e
+    end
+    if (depth or 0) > 20 then return nil end
+    local pts = {}
+    if f._allPoints then
+        local rel = f._allPoints ~= true and f._allPoints or f._parent
+        pts[1] = { "TOPLEFT", rel, "TOPLEFT", 0, 0 }
+        pts[2] = { "BOTTOMRIGHT", rel, "BOTTOMRIGHT", 0, 0 }
+    end
+    for _, p in ipairs(f._points) do
+        local point, a, b, c, d = p[1], p[2], p[3], p[4], p[5]
+        if type(a) == "string" then a = _G[a] end
+        if type(a) == "number" then pts[#pts + 1] = { point, f._parent, point, a, b }
+        elseif a == nil and p._screen then pts[#pts + 1] = { point, UIParent, b or point, c or 0, d or 0 }
+        elseif a == nil then pts[#pts + 1] = { point, f._parent, point, 0, 0 }
+        else pts[#pts + 1] = { point, a, b or point, c or 0, d or 0 } end
+    end
+    local l, r, cx, t, bt, cy
+    for _, p in ipairs(pts) do
+        local rel = p[2] or UIParent
+        local rl, rb, rw, rh = ScreenRect(rel, (depth or 0) + 1)
+        if rl then
+            local hx, vy = H_EDGE[p[3]], V_EDGE[p[3]]
+            local x = (hx == "l" and rl or hx == "r" and rl + rw or rl + rw / 2) + p[4] * e
+            local y = (vy == "b" and rb or vy == "t" and rb + rh or rb + rh / 2) + p[5] * e
+            local h, v = H_EDGE[p[1]], V_EDGE[p[1]]
+            if h == "l" then l = x elseif h == "r" then r = x else cx = x end
+            if v == "t" then t = y elseif v == "b" then bt = y else cy = y end
+        end
+    end
+    local w, hgt = f._width * e, f._height * e
+    if l and r then w = r - l elseif r then l = r - w elseif cx and not l then l = cx - w / 2 end
+    if t and bt then hgt = t - bt elseif t then bt = t - hgt elseif cy and not bt then bt = cy - hgt / 2 end
+    if not (l and bt) then return nil end
+    if f._clamped then
+        local _, _, SW, SH = ScreenRect(UIParent)
+        l = math.max(0, math.min(l, SW - w))
+        bt = math.max(0, math.min(bt, SH - hgt))
+    end
+    return l, bt, w, hgt
+end
+MOCK.ScreenRect = function(f) return ScreenRect(f) end
+-- In the frame's own units, as GetRect answers.
+local function MockRect(f)
+    local l, b, w, h = ScreenRect(f)
+    if not l then return nil end
+    local e = f:GetEffectiveScale()
+    return l / e, b / e, w / e, h / e
+end
+-- MOCK.staleRects: GetRect answers with the layout as it was when the frame
+-- began (MOCK.Tick); a frame anchored or sized since then still reads its old
+-- place. A robustness check for code that must not depend on measuring right
+-- after it lays out, not the client's behaviour (it resolves a rect on
+-- request). MOCK.FreshRect is the layout as it is now.
+local staleRect = setmetatable({}, { __mode = "k" })
+function MOCK.SnapRects()
+    for k in pairs(staleRect) do staleRect[k] = nil end
+    for _, f in ipairs(MOCK.frames) do
+        local l, b, w, h = MockRect(f)
+        if l then staleRect[f] = { l, b, w, h } end
+    end
+end
+function MOCK.FreshRect(f) return MockRect(f) end
+function Widget:GetRect()
+    -- MOCK.noRectWhenHidden: a hidden frame has no rect (whether the client answers is not known).
+    if MOCK.noRectWhenHidden and not self._shown then return nil end
+    local s = MOCK.staleRects and staleRect[self]
+    if s then return s[1], s[2], s[3], s[4] end
+    return MockRect(self)
+end
 function Widget:GetCenter()
     -- WoW Forever: addons may not measure nameplates ("restricted regions").
     if MOCK.restrictPlates and self._isPlate then
@@ -252,7 +429,8 @@ function Widget:SetValue(v)
     self:Fire("OnValueChanged", v, true)
 end
 function Widget:GetValue() return self._value end
-function Widget:GetVerticalScroll() return 0 end
+function Widget:GetVerticalScroll() return self._vscroll or 0 end
+function Widget:SetVerticalScroll(v) self._vscroll = v end
 function Widget:GetFontString() return self._fs end
 function Widget:SetScrollChild(c) self._child = c end
 function Widget:RegisterEvent(event)
@@ -285,12 +463,53 @@ function Widget:GetFrameLevel()
 end
 function Widget:SetFrameLevel(l) self._level = l end
 
+-- Protected frames in combat. A secure button is protected; a frame a protected
+-- frame anchors to becomes protected too, and so do the frames that one is
+-- anchored to. It stays protected once it was (the stricter reading: whether
+-- the client lets go when the anchor is cleared is not known). In combat the game
+-- refuses showing, hiding, moving or sizing a protected frame, and attributes
+-- on a secure one: nothing happens and ADDON_ACTION_BLOCKED fires (no Lua
+-- error). Kept in MOCK.blocked, so run.py fails the scenario. w._protected:
+-- "secure" or "anchor". Only protected frames carry the checking methods (their
+-- own fields), so every other frame costs nothing extra (the work gates count
+-- instructions).
+local PROTECTED_CALLS = { "Show", "Hide", "SetPoint", "ClearAllPoints", "SetAllPoints", "SetSize", "SetWidth",
+    "SetHeight", "SetParent", "SetAttribute" }
+local Protect
+local function ProtectAnchors(w, depth)
+    if depth > 20 then return end
+    if w._allPoints then Protect(w._allPoints ~= true and w._allPoints or w._parent, depth) end
+    for _, p in ipairs(w._points) do
+        local rel = p[2]
+        if type(rel) == "string" then rel = _G[rel] end
+        if type(rel) == "table" then Protect(rel, depth) end
+    end
+end
+Protect = function(w, depth, why)
+    if w == nil or w == UIParent or w == WorldFrame or w._protected then return end
+    w._protected = why or "anchor"
+    for _, m in ipairs(PROTECTED_CALLS) do
+        if m ~= "SetAttribute" or w._protected == "secure" then
+            w[m] = function(self, ...)
+                if MOCK.lockdown then
+                    MOCK.blocked[#MOCK.blocked + 1] = (self._name or "frame") .. ":" .. m .. " in combat"
+                    return
+                end
+                Widget[m](self, ...)
+                if m == "SetPoint" or m == "SetAllPoints" then ProtectAnchors(self, 0) end
+            end
+        end
+    end
+    ProtectAnchors(w, (depth or 0) + 1)
+end
+
 function CreateFrame(kind, name, parent, template)
     if template and MOCK.missingTemplates and MOCK.missingTemplates[template] then
         error("Couldn't find inherited node: " .. template, 2)
     end
     local w = NewWidget(kind, name, parent)
     w._template = template
+    if template == "SecureActionButtonTemplate" then Protect(w, 0, "secure") end
     if template == "UIPanelButtonTemplate" then w._fs = NewWidget("FontString", nil, w) end
     if template and template:find("CheckButton") then w.Text = NewWidget("FontString", nil, w) end
     return w
@@ -466,6 +685,17 @@ function GameTooltip:AddDoubleLine(a, b)
     l:SetText(a)
     r:SetText(b)
 end
+-- An item on GameTooltip runs the game's item post-call (OnTooltipSetItem) only when a scenario turns
+-- MOCK.itemTooltips on: the allocation and frame gates hover rows with the addon's tooltip sections.
+function GameTooltip:SetHyperlink(link)
+    if not MOCK.itemTooltips then return end
+    self._itemLink = link
+    self:Fire("OnTooltipSetItem")
+end
+function GameTooltip:GetItem()
+    local link = self._itemLink
+    return link and link:match("%[(.-)%]"), link
+end
 SettingsPanel = NewWidget("Frame", "SettingsPanel", UIParent)
 SettingsPanel._shown = false
 MOCK.missingFiles = {}
@@ -473,13 +703,25 @@ MOCK.missingFiles = {}
 function CreateFont(name)
     local f = NewWidget("Font", name)
     f.SetFont = function(self, file, size, flags) self._file, self._fontSize, self._flags = file, size, flags return true end
-    f.GetFont = function(self) return self._file or "Fonts\ARIALN.TTF", self._fontSize or 12, self._flags or "" end
+    f.GetFont = function(self) return self._file or "Fonts\\ARIALN.TTF", self._fontSize or 12, self._flags or "" end
     return f
 end
-for _, font in ipairs({ "GameFontNormal", "GameFontNormalLarge", "GameFontNormalHuge", "GameFontHighlight",
-    "GameFontHighlightSmall", "GameFontDisable", "GameFontDisableSmall", "ChatFontNormal" }) do
-    _G[font] = NewWidget("Font", font)
+-- The client's own font objects with the files and sizes the game gives them: the
+-- GameFont family is Friz Quadrata, chat and numbers are Arial Narrow.
+for font, spec in pairs({ GameFontNormal = { "FRIZQT__.TTF", 12 }, GameFontNormalLarge = { "FRIZQT__.TTF", 16 },
+    GameFontNormalHuge = { "FRIZQT__.TTF", 20 }, GameFontHighlight = { "FRIZQT__.TTF", 12 },
+    GameFontHighlightSmall = { "FRIZQT__.TTF", 10 }, GameFontDisable = { "FRIZQT__.TTF", 12 },
+    GameFontDisableSmall = { "FRIZQT__.TTF", 10 }, ChatFontNormal = { "ARIALN.TTF", 14 },
+    NumberFontNormal = { "ARIALN.TTF", 14, "OUTLINE" } }) do
+    local f = NewWidget("Font", font)
+    f._file, f._fontSize, f._flags = "Fonts\\" .. spec[1], spec[2], spec[3] or ""
+    f.GetFont = function(self) return self._file, self._fontSize, self._flags end
+    f.SetFont = function(self, file, size, flags) self._file, self._fontSize, self._flags = file, size, flags return true end
+    _G[font] = f
 end
+-- A creature's portrait by display id (both clients): the texture keeps the id it was given.
+function SetPortraitTextureFromCreatureDisplayID(tex, displayId) tex._portraitDisplay = displayId end
+STANDARD_TEXT_FONT = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 
 ---------------------------------------------------------------------------
 -- Globals
@@ -525,6 +767,18 @@ end
 -- time() moves with GetTime() from now on, `phase` seconds into its whole second
 -- (0 <= phase < 1). MOCK.now still shifts it (a clock set back or forward).
 function MOCK.FollowClock(phase) MOCK.wallFollow, MOCK.wallBase = phase or 0, MOCK.time end
+-- A fixed date and time for every clock the addon reads (time(), date(), os.time(),
+-- os.date()): figures that depend on where "now" falls (day and hour buckets of data placed
+-- relative to it) are then the same on any day, at any hour.
+function MOCK.PinClock(stamp)
+    MOCK.realTime = MOCK.realTime or os.time
+    MOCK.realDate = MOCK.realDate or os.date
+    local realTime, realDate = MOCK.realTime, MOCK.realDate
+    MOCK.now = stamp
+    os.time = function(t) if t then return realTime(t) end return MOCK.now end
+    date = function(fmt, t) return realDate(fmt, t or time()) end
+    os.date = function(fmt, t) return realDate(fmt, t or os.time()) end
+end
 MOCK.class = "WARRIOR"
 function UnitClass(unit) return MOCK.class, MOCK.class end
 MOCK.stealthed = false
@@ -625,7 +879,8 @@ C_Map = {
         if not x then return nil end
         return { GetXY = function() return x, y end }
     end,
-    GetMapInfo = function(mapID) return { mapID = mapID, name = MOCK.mapNames[mapID] or ("Map " .. mapID) } end,
+    -- A map the mock has no name for answers without one (the addon's own data names it), never a made-up "Map <id>".
+    GetMapInfo = function(mapID) return { mapID = mapID, name = MOCK.mapNames[mapID] } end,
 }
 -- Gear: MOCK.items[id] = { equipLoc, stats = { ITEM_MOD_STAMINA_SHORT = 3, ... } },
 -- MOCK.equipped[slot] = link, MOCK.bags[bag][slot] = link. Your stats are a
@@ -658,6 +913,17 @@ function UnitArmor(unit)
 end
 function UnitAttackPower() return 60, 0, 0 end
 function GetCritChance() return 5.25 end
+-- Hit, spell power, spell crit and spell hit getters of the Classic client (0 unless a scenario sets them).
+function GetHitModifier() return 0 end
+function GetSpellHitModifier() return 0 end
+function GetSpellBonusDamage() return 0 end
+function GetSpellCritChance() return 0 end
+-- A spell's unmodified (base) cooldown and global cooldown in ms, as the client's
+-- GetSpellBaseCooldown: MOCK.spellCooldowns[id] = ms; nothing for other spells.
+function GetSpellBaseCooldown(id)
+    local cd = MOCK.spellCooldowns and MOCK.spellCooldowns[id]
+    if cd then return cd, 1500 end
+end
 function GetMoney() return MOCK.money end
 function GetTitleText() return MOCK.questTitle end
 C_Container = {
@@ -781,11 +1047,11 @@ C_Item = {
             local n = tonumber(id:match("item:(%d+)"))
             local it = n and MOCK.items[n]
             if not it then return nil end
-            return n, "Armor", "Mail", it.equipLoc or "", 134000 + n, it.classID, it.subclassID
+            return n, "Armor", "Mail", it.equipLoc or "", it.icon or (134000 + n), it.classID, it.subclassID
         end
         if ITEM_RANGE[id] then return id end
         local it = MOCK.items[id]
-        if it then return id, "Armor", "Mail", it.equipLoc or "", 134000 + id, it.classID, it.subclassID end
+        if it then return id, "Armor", "Mail", it.equipLoc or "", it.icon or (134000 + id), it.classID, it.subclassID end
     end,
     GetItemStats = function(link)
         local n = type(link) == "string" and tonumber(link:match("item:(%d+)"))
@@ -793,10 +1059,30 @@ C_Item = {
         if not it or it.uncached then return nil end
         local out = {}
         for k, v in pairs(it.stats or {}) do out[k] = v end
+        -- A link's random bonus (its 7th field, "... of the Bear"): MOCK.suffixStats[suffix] is added
+        -- only while MOCK.suffixCounted (a client that counts it); else the plain item's stats.
+        if MOCK.suffixCounted and type(link) == "string" then
+            local sfx = tonumber(link:match("item:%-?%d+:[^:|]*:[^:|]*:[^:|]*:[^:|]*:[^:|]*:(%-?%d+)") or "")
+            for k, v in pairs(sfx and MOCK.suffixStats and MOCK.suffixStats[sfx] or {}) do out[k] = (out[k] or 0) + v end
+        end
         return out
     end,
     GetItemNameByID = function(id) return "Item " .. id end,
     RequestLoadItemDataByID = function() end,
+    -- As Forever's client answers: an item it has loaded (a MOCK.items entry, not .uncached) is
+    -- cached; any other is not (the generated rows serve it).
+    IsItemDataCachedByID = function(id)
+        local it = MOCK.items[tonumber(id) or 0]
+        return it ~= nil and not it.uncached
+    end,
+    -- The item's Use or Equip spell: name, spell id (MOCK.items[id].spell = { name, id }); nil when it
+    -- has none or the client lacks it.
+    GetItemSpell = function(item)
+        local n = type(item) == "string" and tonumber(item:match("item:(%d+)")) or tonumber(item)
+        local it = n and MOCK.items[n]
+        if not it or it.uncached or type(it.spell) ~= "table" then return nil end
+        return it.spell[1], it.spell[2]
+    end,
 }
 IsItemInRange = inRange
 function CheckInteractDistance(unit, index)
@@ -862,7 +1148,22 @@ end
 -- Auras: unit.buffs for "HELPFUL", unit.debuffs otherwise. { spellId, name,
 -- icon, count, duration, expires, dispel, secret (fields secret), opaque
 -- (the whole aura secret) }.
+MOCK.NO_AURAS = {}
 C_UnitAuras = {
+    -- points: the aura's values when the entry has them ({ 290 }); secret in secret mode.
+    -- No aura: nothing allocated (the client's call makes no Lua garbage for a nil answer; a fresh
+    -- empty table here counted 64 B in the allocation gates' steps that build a setup).
+    GetPlayerAuraBySpellID = function(id)
+        local p = MOCK.units.player
+        for _, aura in ipairs(p and p.buffs or MOCK.NO_AURAS) do
+            if aura.spellId == id then
+                local pts = aura.points
+                if MOCK.secretMode and aura.secret and pts then pts = { MOCK.Secret(pts[1]) } end
+                return { spellId = aura.spellId, name = aura.name or "Aura", points = pts }
+            end
+        end
+        return nil
+    end,
     GetAuraDataByIndex = function(unit, index, filter)
         local u = MOCK.units[unit]
         local list = u and ((filter and filter:find("HELPFUL")) and u.buffs or u.debuffs)
@@ -983,14 +1284,36 @@ function MOCK.Visible(f)
     return true
 end
 
+MOCK.lateEvents = {}
 function MOCK.Tick(seconds)
-    MOCK.time = MOCK.time + (seconds or 0.2)
+    seconds = seconds or 0.2
+    -- Events held for the next frame (one frame, 16 ms, after the call).
+    if #MOCK.lateEvents > 0 then
+        local held = MOCK.lateEvents
+        MOCK.lateEvents = {}
+        MOCK.time = MOCK.time + 0.016
+        seconds = math.max(0, seconds - 0.016)
+        for _, e in ipairs(held) do MOCK.FireEvent(e[1], e[2], e[3]) end
+    end
+    MOCK.time = MOCK.time + seconds
+    if MOCK.staleRects then MOCK.SnapRects() end
     NoInput(function()
-        for _, frame in ipairs(MOCK.frames) do
+        local list = MOCK.updList
+        MOCK.updPos = 1
+        while MOCK.updPos <= #list do
+            local frame = list[MOCK.updPos]
+            -- A frame a scenario dropped from MOCK.frames (an earlier copy of the addon) gets no
+            -- OnUpdate, as with the frame list the older mock walked. Skipped, never removed: a
+            -- scenario may swap MOCK.frames out for one tick and put it back.
+            local dropped = frame._idx and MOCK.frames[frame._idx] ~= frame
             local fn = frame._scripts.OnUpdate
             -- As in the game: only a visible frame (shown, and its parents) gets OnUpdate.
-            if fn and MOCK.Visible(frame) then fn(frame, seconds or 0.2) end
+            if fn and not dropped and MOCK.Visible(frame) then fn(frame, seconds or 0.2) end
+            MOCK.updPos = MOCK.updPos + 1
         end
+        MOCK.updPos = nil
+        -- Timers stand for the next frame: with staleRects, the layout is laid out by then.
+        if MOCK.staleRects then MOCK.SnapRects() end
         MOCK.RunTimers()
     end)
 end
@@ -1006,16 +1329,16 @@ function MOCK.LoadAddon(dir, files, addonName)
     local ns = {}
     for _, file in ipairs(files) do
         -- MOCK.sourceEdits[file](text) -> text: a mutation run loads a changed copy (tests only).
+        -- Chunk names as the game gives them ("@<addon>/<file>"), never the folder the tests run
+        -- from: an error message carries its chunk name, and a caught error's string would make the
+        -- exact allocation figures follow the length of the checkout's path.
         local chunk, err
         local editFn = MOCK.sourceEdits and MOCK.sourceEdits[file]
-        if editFn then
-            local fh = assert(io.open(dir .. "/" .. file, "rb"))
-            local text = fh:read("*a")
-            fh:close()
-            chunk, err = loadstring(editFn(text), "@" .. dir .. "/" .. file)
-        else
-            chunk, err = loadfile(dir .. "/" .. file)
-        end
+        local fh = assert(io.open(dir .. "/" .. file, "rb"))
+        local text = fh:read("*a")
+        fh:close()
+        if editFn then text = editFn(text) end
+        chunk, err = loadstring(text, "@" .. tostring(addonName or "addon") .. "/" .. file)
         if not chunk then error("load " .. file .. ": " .. tostring(err)) end
         chunk(addonName, ns)
     end
@@ -1044,7 +1367,7 @@ function UnitClass(unit)
     return u.class:sub(1, 1) .. u.class:sub(2):lower(), u.class
 end
 function UnitRace(unit)
-    if unit == "player" then return MOCK.race or "Human", MOCK.race or "Human" end
+    if unit == "player" then return MOCK.race or "Human", MOCK.race or "Human" end   -- MOCK.race: e.g. "Troll", "Gnome"
     local race = unitField(unit, "race")
     return race, race
 end
@@ -1375,8 +1698,13 @@ function SendChatMessage(text, kind, lang, target)
         MOCK.groupLines[#MOCK.groupLines + 1] = { text = text, channel = kind }
     end
 end
+-- MOCK.instance = "party" / "raid" / ... (or { name, kind }, as GetInstanceInfo
+-- reads it) while inside one; nil outside.
+function IsInInstance()
+    local i = MOCK.instance
+    return i ~= nil, (type(i) == "table" and i[2]) or i or "none"
+end
 -- MOCK.instance = "party" / "raid" / ... while inside one; nil outside.
-function IsInInstance() return MOCK.instance ~= nil, MOCK.instance or "none" end
 -- MOCK.whoResults = { { fullName, fullGuildName, level, filename, area, raceStr }, ... }
 C_FriendList = {
     SendWho = function(text) MOCK.whoQueries[#MOCK.whoQueries + 1] = text end,
@@ -1384,6 +1712,65 @@ C_FriendList = {
     GetWhoInfo = function(i) return MOCK.whoResults[i] end,
 }
 -- Sets up your guild with a roster and fires the roster update.
+-- A guild roster of n made-up members (a real guild's size for the warm-up gates).
+function MOCK.FixtureRoster(n)
+    local classes = { "WARRIOR", "MAGE", "PRIEST", "ROGUE", "HUNTER", "DRUID", "WARLOCK", "PALADIN" }
+    local roster = {}
+    for i = 1, n do
+        roster[i] = { name = "Member" .. i, rank = i % 5, level = 1 + (i * 37) % 60, classFile = classes[1 + i % 8],
+            zone = "Fixture Vale", online = i % 9 == 0, note = (i % 7 == 0) and ("alt of Member" .. (i - 1)) or "" }
+    end
+    if MOCK.guild then MOCK.guild.roster = roster end
+    return roster
+end
+
+-- A guild history of a real save's size (opt-in, for the tests that ask for
+-- it): `events` packed event-log strings in the addon's format ("t|k|a|b|rank",
+-- about 70 characters each, oldest first over 90 days) and a `logN`-entry
+-- roster log, made-up names only (Era's and Forever's forms); eventsRead and eventsSince set as after a
+-- read. pack: Guild.PackEvent. inviters: names whose invites it holds (one in
+-- every few invites is theirs). Returns the decoded events as tables (oldest first).
+function MOCK.FixtureGuildHistory(g, pack, now, events, logN, inviters)
+    local seed = 12345
+    local function rng(n) seed = (seed * 1103515245 + 12345) % 2147483648 return 1 + seed % n end
+    -- One in three in Forever's form ("First Surname-Realm"), the rest Era's.
+    local function name()
+        local n = rng(1500)
+        if n % 3 == 0 then return "Fix" .. n .. " Ashfield-Fixture Realm" end
+        return "Fixplayer" .. n .. "-Fixturerealm"
+    end
+    local ranks = { "Initiate", "Member", "Veteran", "Officer" }
+    local span = 90 * 86400
+    local out = {}
+    g.events, g.log = {}, {}
+    for i = 1, events do
+        local t = now - span + math.floor(i * span / (events + 1))
+        local roll, k, a, b = rng(20), nil, nil, nil
+        if roll <= 10 then
+            k, a, b = "invite", rng(3) == 1 and inviters[rng(#inviters)] or name(), name()
+        elseif roll <= 15 then
+            k, a = "join", name()
+        elseif roll <= 17 then
+            k, a = "quit", name()
+        elseif roll <= 18 then
+            k, a, b = "remove", name(), name()
+        else
+            k, a, b = rng(2) == 1 and "promote" or "demote", name(), name()
+        end
+        local e = { t = t, k = k, a = a, b = b, rank = ranks[rng(#ranks)] }
+        out[i] = e
+        g.events[i] = pack(e)
+    end
+    for i = 1, logN do
+        local roll = rng(10)
+        local k = (roll <= 6 and "join") or (roll <= 9 and "rank") or "leave"
+        g.log[i] = { t = now - span + math.floor(i * span / (logN + 1)) + 30, k = k, n = name(), c = 1,
+            to = k == "rank" and rng(5) or nil, from = k == "rank" and rng(5) or nil }
+    end
+    g.eventsRead, g.eventsSince = now, now - span
+    return out
+end
+
 function MOCK.SetGuild(fields)
     MOCK.guild = { name = "Brave Souls", rankName = "Officer", rankIndex = 1,
         ranks = { [0] = "Guild Master", [1] = "Officer", [2] = "Veteran", [3] = "Member", [4] = "Initiate" },
@@ -1418,4 +1805,51 @@ function MOCK.ChatText(event, text, ...)
         if #out > 1 then args = { select(2, unpack(out)) } end
     end
     return args[1], args
+end
+
+---------------------------------------------------------------------------
+-- Allocation accounting (the Loot page's allocation gate, tests/scenarios_loot_ui.lua).
+-- The client keeps widgets in C; the mock builds them as Lua tables, so the
+-- heap's growth during a frame mixes the addon's garbage with the mock's own.
+-- MOCK.TrackAlloc() wraps every widget method and CreateFrame / CreateFont:
+-- what a call allocates is the mock's (MOCK.alloc.mockKB), except the scripts
+-- it runs (Fire: OnShow, OnClick, OnSizeChanged...), which are the addon's.
+-- Addon garbage = heap growth - mockKB, the collector stopped meanwhile.
+-- Global API stand-ins (GetItemInfo, C_Map...) stay counted as the addon's:
+-- the client also hands the addon a new table or string there.
+---------------------------------------------------------------------------
+MOCK.alloc = { on = false, depth = 0, mockKB = 0, inner = 0 }
+local function Pack(...) return { n = select("#", ...), ... } end
+function MOCK.Script(fn, ...)
+    local st = MOCK.alloc
+    if not st.on or st.depth == 0 then return fn(...) end
+    st.depth = 0
+    local m0 = collectgarbage("count")
+    local r = Pack(fn(...))
+    st.inner = st.inner + (collectgarbage("count") - m0)
+    st.depth = 1
+    return unpack(r, 1, r.n)
+end
+local function Wrap(f)
+    return function(...)
+        local st = MOCK.alloc
+        if not st.on or st.depth > 0 then return f(...) end
+        st.depth = 1
+        local inner0 = st.inner
+        local m0 = collectgarbage("count")
+        local r = Pack(f(...))
+        st.mockKB = st.mockKB + (collectgarbage("count") - m0) - (st.inner - inner0)
+        st.depth = 0
+        return unpack(r, 1, r.n)
+    end
+end
+function MOCK.TrackAlloc(on)
+    local st = MOCK.alloc
+    if on and not st.wrapped then
+        st.wrapped = true
+        for k, f in pairs(Widget) do if type(f) == "function" and k ~= "Fire" then Widget[k] = Wrap(f) end end
+        CreateFrame, CreateFont = Wrap(CreateFrame), Wrap(CreateFont)
+    end
+    st.on = on and true or false
+    st.depth, st.mockKB, st.inner = 0, 0, 0
 end

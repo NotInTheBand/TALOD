@@ -26,14 +26,14 @@ local function detailNew(classic)
     if not (low and supply and usual) then return end
     check(low.cols[1] == HEX.muted .. "new|r", look .. ": Lowest change reads new, muted: " .. tostring(low.cols[1]))
     check(supply.cols[1] == HEX.muted .. "new|r", look .. ": Supply change reads new, muted: " .. tostring(supply.cols[1]))
-    check(plain(usual.text):find(" 1 look$") ~= nil, look .. ": one look, singular: " .. plain(usual.text))
+    check(plain(usual.text):find(" 1 look  ·  newest ", 1, true) ~= nil, look .. ": one look, singular: " .. plain(usual.text))
     -- A second look: the change shows again, and "looks" is plural.
     ns.Prices.Record(2592, 60, 100, time(), 5, "Wool Cloth")
     rows = UI.DetailRows(2592)
     low, supply, usual = row(rows, "Lowest"), row(rows, "Supply"), row(rows, "Usual")
     check(plain(low.cols[1]) ~= "new" and plain(supply.cols[1]) ~= "new", look .. ": with an earlier look, no new: "
         .. plain(low.cols[1]) .. " / " .. plain(supply.cols[1]))
-    check(plain(usual.text):find(" 2 looks$") ~= nil, look .. ": two looks: " .. plain(usual.text))
+    check(plain(usual.text):find(" 2 looks  ·  newest ", 1, true) ~= nil, look .. ": two looks: " .. plain(usual.text))
     -- Only those two rows: the Craft row's change is untouched (Pct as before).
     check(UI.Change(nil, 2) == UI.Pct(nil), look .. ": an unknown change with earlier looks stays unknown")
 end

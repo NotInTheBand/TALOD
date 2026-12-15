@@ -1,4 +1,4 @@
--- TALOD - Members › Export (officers): the closed parties and raids that go
+-- TALOD - Guild › End of day (officers): the closed parties and raids that go
 -- in the next session export, the three steps (build, copy, receipt) and the
 -- "Clear exported chat" confirmation. The tab is GuildUI's; this file builds
 -- its view and owns the export's screen state.
@@ -494,17 +494,17 @@ function UI.AskClear()
 end
 
 ---------------------------------------------------------------------------
--- Page status (the rail tag on Members): chat storage from 70%
+-- Page status (the rail tag on End of day): chat storage from 70%
 ---------------------------------------------------------------------------
 function UI.PageStatus()
     if not Officer() then return nil end
     local G = GC()
     if not (G and G.Record and G.Record()) then return nil end
     local _, _, pct = Usage()
-    if pct >= 100 then return { text = "Guild chat storage full", count = "full", tone = "danger", tab = "export" } end
+    if pct >= 100 then return { text = "Guild chat storage full", count = "full", tone = "danger" } end
     if pct >= 70 then
         -- The tab's own tag turns danger at 90%; the rail says the same.
-        return { text = "Guild chat storage " .. pct .. "% full", count = pct .. "%", tone = pct >= 90 and "danger" or "threshold", tab = "export" }
+        return { text = "Guild chat storage " .. pct .. "% full", count = pct .. "%", tone = pct >= 90 and "danger" or "threshold" }
     end
     return nil
 end
@@ -714,6 +714,7 @@ function UI.BuildTab(body)
     v.copyText = Style.Text(r, "GameFontHighlightSmall")
     v.copyText:SetPoint("TOPLEFT", 30, -74)
     v.copyText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+    if v.copyText.SetWordWrap then v.copyText:SetWordWrap(true) end
     v.copyText:SetText("Copy it (Ctrl+C) and paste it to your guild's bot or website.")
     v.copy = Style.Button(r, "Show to copy", 120, function() UI.Copy() end,
         "Shows the export selected, ready for Ctrl+C. The game cannot put text on the clipboard itself.", { small = true })
@@ -724,6 +725,7 @@ function UI.BuildTab(body)
     v.rcText = Style.Text(r, "GameFontHighlightSmall")
     v.rcText:SetPoint("TOPLEFT", 30, -162)
     v.rcText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+    if v.rcText.SetWordWrap then v.rcText:SetWordWrap(true) end
     v.rcText:SetText("Type the receipt your guild's bot or website gives you.")
     v.code = Style.SearchBox(r, function(text) state.code = text end, "1a2b-3c4d")
     v.code:SetPoint("TOPLEFT", v.rcText, "BOTTOMLEFT", 0, -6)
@@ -1029,7 +1031,7 @@ function UI.ProgressText()
     return "Building…"
 end
 
--- Groups › one group › Export (title bar): Members › Export with that group ticked.
+-- Groups › one group › Export (title bar): End of day with that group ticked.
 function UI.OpenWith(s)
     if type(s) == "table" then
         state.off[s] = nil
@@ -1037,8 +1039,8 @@ function UI.OpenWith(s)
         if not InChip(s, state.chip) then state.chip = "all" end
         Bump()
     end
-    if ns.Nav and ns.Nav.Go then return ns.Nav.Go("members", "export") end
-    if ns.MembersUI then return ns.MembersUI.ShowPage("export") end
+    if ns.Nav and ns.Nav.Go then return ns.Nav.Go("endofday") end
+    if ns.EndOfDayUI then return ns.EndOfDayUI.ShowPage() end
 end
 
 -- The command: no code opens the tab, a code is checked (one chat line).

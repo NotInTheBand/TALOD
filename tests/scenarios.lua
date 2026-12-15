@@ -22,6 +22,8 @@ local function boot(iface, opts)
         for _, f in ipairs(ADDON_FILES) do if not skip[f] then files[#files + 1] = f end end
     end
     local ns = MOCK.LoadAddon(ADDON_DIR, files, ADDON_NAME)
+    -- run.py's yielding mode (<scenario>@yield): every Data.Step in a job yields.
+    if TALOD_TEST_YIELD and ns.Data then ns.Data.TEST_YIELD = true end
     MOCK.FireEvent("ADDON_LOADED", ADDON_NAME)
     MOCK.Tick(0.3)
     return ns
@@ -966,6 +968,8 @@ scenarios.auction_prices = function()
     -- fall on the same day whatever the real clock says.
     MOCK.now = os.time({ year = 2026, month = 6, day = 15, hour = 12, min = 0, sec = 0 })
     local ns = boot(11509)
+    -- The mock clock at midday today: "30 min ago" and a day key never cross midnight.
+    do local d = os.date("*t") d.hour, d.min, d.sec = 12, 0, 0 MOCK.now = os.time(d) end
     local Pr, P = ns.Prices, ns.Professions
     -- Legacy page: Light Hide 3 x 30c each and 1 x 35c, Light Leather 5 for 100c.
     local page = {
@@ -2548,7 +2552,7 @@ scenarios.flag_safety_npcs = function()
     check(not printed("flag you"), "no warning when flagged")
 end
 
--- Fixes from the review: a trade with your own alt is a transfer; several
+-- A trade with your own alt is a transfer; several
 -- stacks posted at once are one listing per auction; a reset keeps data;
 -- typed names are capitalized like the game's.
 scenarios.review_fixes = function()
@@ -2744,7 +2748,13 @@ scenarios.data_integrity = function()
         for qid, rest in bucket:gmatch("\n(%d+)\t([^\n]*)") do
             local f = {}
             for part in (rest .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = part end
-            if #f ~= 10 then Bad("quest " .. qid .. " has " .. #f .. " fields") end
+            if #f ~= 11 then Bad("quest " .. qid .. " has " .. #f .. " fields") end
+            -- Chain steps (11th field): "qid~name~level~giver;...", never this quest itself.
+            for step in (f[11] or ""):gmatch("[^;]+") do
+                local sid = step:match("^(%d+)~[^~]*~%-?%d*~[^~]*$")
+                if not sid then Bad("quest " .. qid .. " chain step " .. step)
+                elseif sid == qid then Bad("quest " .. qid .. " is its own chain step") end
+            end
             for item in ((f[7] or "") .. "," .. (f[8] or "")):gmatch("%d+") do
                 if not line(L.item, tonumber(item)) then Bad("quest " .. qid .. " reward " .. item .. " is no item") end
             end
@@ -2759,6 +2769,194 @@ scenarios.data_integrity = function()
     for zid in pairs(L.zone) do
         if L.inst[zid] then Bad("zone id " .. zid .. " is also an instance id") end
     end
+    -- The simulator's target armor never falls as the target's level rises. (Its data is built
+    -- on first use: built here.)
+    if ns.Sim and ns.Sim.ClientData then ns.Sim.ClientData() end
+    local armor = ns.SIM_DATA and ns.SIM_DATA.armor
+    if armor then
+        for lvl = 2, #armor do
+            if armor[lvl] < armor[lvl - 1] then Bad("sim armor falls at level " .. lvl) end
+        end
+    end
+    -- The simulator's spell ranks (tools/gen_sim.py). IDs 398000-499999 are Season of
+    -- Discovery rune spells both clients carry under the names of real ranks: Era keeps
+    -- none; Forever keeps a rank only when it is in the class's live trait tree or trained
+    -- (the generator marks each with `learn`), and only the ones listed here.
+    local sim = ns.SIM_DATA
+    local RUNE_ALLOWED = {
+        [399956] = true, [400574] = true, [400640] = true, [401502] = true, [412758] = true, [440892] = true,
+        [437032] = true, [402174] = true, [401859] = true, [414644] = true, [408120] = true, [407995] = true,
+        [402927] = true, [408341] = true, [408342] = true, [408343] = true, [408344] = true, [408345] = true,
+        [408521] = true, [407632] = true, [415140] = true, [408498] = true, [408438] = true, [425336] = true,
+        [426065] = true, [429144] = true, [400647] = true, [400624] = true, [400588] = true, [425280] = true,
+        [402000] = true, [431622] = true, [426316] = true, [412751] = true, [425464] = true, [412732] = true,
+        [440870] = true, [427712] = true, [403511] = true, [440529] = true, [415405] = true, [415370] = true,
+        [408248] = true, [417051] = true, [408510] = true,
+    }
+    local function InRange(id) return id >= 398000 and id < 500000 end
+    for client, block in pairs({ era = sim and sim.era, forever = sim and sim.forever }) do
+        for class, spells in pairs(block and block.spells or {}) do
+            for key, ranks in pairs(spells) do
+                local levels, ranged = {}, false
+                for _, e in ipairs(ranks) do
+                    if InRange(e.id) then
+                        ranged = true
+                        if client == "era" then Bad("era " .. class .. " " .. key .. " " .. e.id .. ": a rune spell")
+                        elseif not (RUNE_ALLOWED[e.id] and (e.learn == "tree" or e.learn == "trained")) then
+                            Bad("forever " .. class .. " " .. key .. " " .. e.id .. ": not a learned rank")
+                        end
+                    end
+                    levels[e.level] = (levels[e.level] or 0) + 1
+                end
+                -- Two ranks of one spell at one level, one of them in the range: a rune copy (Exorcism 10314 / 415073).
+                if ranged then
+                    for lvl, n in pairs(levels) do
+                        if n > 1 then Bad(client .. " " .. class .. " " .. key .. ": two ranks at level " .. lvl) end
+                    end
+                end
+            end
+        end
+    end
+    -- Forever talents in the range: each is one of the listed live-tree spells.
+    for class, list in pairs(sim and sim.forever and sim.forever.talents or {}) do
+        for key, t in pairs(list) do
+            local id = t.ranks and t.ranks[1]
+            if id and InRange(id) and not RUNE_ALLOWED[id] then Bad("forever talent " .. class .. " " .. key .. " " .. id .. ": not listed") end
+        end
+    end
+    -- A cost given as a share of base mana: Arcane Shot 11 % on Forever, no flat part (Sim.ReadSpells
+    -- resolves it against baseMana: level 60 1720, level 34 910); the base mana table; the periodic part's crit flag.
+    local arcane = sim and sim.forever and sim.forever.spells.HUNTER.arcaneShot or {}
+    if #arcane ~= 8 then Bad("forever arcaneShot ranks " .. #arcane) end
+    for _, e in ipairs(arcane) do
+        if e.costPct ~= 11 or e.cost ~= 0 then Bad("forever arcaneShot " .. e.id .. " cost " .. tostring(e.cost) .. " / " .. tostring(e.costPct) .. " %") end
+    end
+    local hm = sim and sim.baseMana and sim.baseMana.HUNTER or {}
+    if hm[34] ~= 910 or hm[60] ~= 1720 then Bad("hunter base mana " .. tostring(hm[34]) .. " / " .. tostring(hm[60])) end
+    for client, want in pairs({ forever = true, era = false }) do
+        local co = sim and sim[client] and sim[client].spells.WARLOCK.corruption or {}
+        if (co[#co] and co[#co].dotCrit or false) ~= want then Bad(client .. " corruption dotCrit " .. tostring(co[#co] and co[#co].dotCrit)) end
+    end
+    -- Exorcism: the six trained ranks (Undead / Demon only) on both clients, no rune series.
+    for client, block in pairs({ era = sim and sim.era, forever = sim and sim.forever }) do
+        local ex = block and block.spells and block.spells.PALADIN and block.spells.PALADIN.exorcism or {}
+        local ids = {}
+        for _, e in ipairs(ex) do ids[#ids + 1] = e.id end
+        if table.concat(ids, ",") ~= "879,5614,5615,10312,10313,10314" then Bad(client .. " exorcism ranks " .. table.concat(ids, ",")) end
+    end
+    -- Forever talents: the live trait tree's spell and the trait curve's value per rank.
+    local ft = sim and sim.forever and sim.forever.talents or {}
+    local function Vals(class, key)
+        local t = ft[class] and ft[class][key]
+        return t and table.concat(t.values or t.curve or {}, "/") or "missing"
+    end
+    local want = {
+        { "ROGUE", "lethality", "10/20" },
+        { "WARRIOR", "twoHandSpec", "2/4/6" },
+        { "WARRIOR", "impSlam", "-250/-500" },
+        { "ROGUE", "aggression", "5/10/15" },
+        { "ROGUE", "opportunity", "4/8/12/16/20" },
+        { "WARRIOR", "unbridledWrath", "12/24/36/48/60" },
+        { "PALADIN", "vengeance", "1/2/3" },
+        { "PALADIN", "impSeals", "3/6/9/12/15" },
+        { "MAGE", "firePower", "1/2/3" },
+        { "MAGE", "incinerate", "2/4/6/8/10" },
+        { "WARLOCK", "impCurseOfAgony", "5/10" },
+        { "PRIEST", "searingLight", "2/5" },
+        { "DRUID", "rendAndTear", "3/6/9/12/15" },
+    }
+    for _, w in ipairs(want) do
+        local got = Vals(w[1], w[2])
+        if got ~= w[3] then Bad("forever talent " .. w[1] .. " " .. w[2] .. " " .. got .. " (want " .. w[3] .. ")") end
+    end
+    local ids = {
+        { "SHAMAN", "callOfThunder", 16120 },
+        { "WARRIOR", "axeSpec", 1290261 },
+        { "WARRIOR", "maceSpec", 1290261 },
+        { "WARRIOR", "swordSpec", 1290261 },
+        { "SHAMAN", "mentalDexterity", 415140 },
+        { "SHAMAN", "maelstromWeapon", 408498 },
+    }
+    for _, w in ipairs(ids) do
+        local t = ft[w[1]] and ft[w[1]][w[2]]
+        if not (t and t.ranks[1] == w[3]) then Bad("forever talent " .. w[1] .. " " .. w[2] .. " not on spell " .. w[3]) end
+    end
+    -- By effect index: Eclipse's value is its second effect (the cast-time cut); Dual Wield Specialization's
+    -- third curve has no effect row of its own; Winter's Chill's chance is Forever's second effect.
+    if Vals("DRUID", "eclipse") ~= "-170/-330/-500" then Bad("forever eclipse " .. Vals("DRUID", "eclipse")) end
+    local dws = ft.WARRIOR and ft.WARRIOR.dualWieldSpec
+    if not (dws and dws.effs and table.concat(dws.effs[3] or {}, "/") == "2/4/6/8/10") then Bad("forever dualWieldSpec third effect") end
+    if Vals("MAGE", "wintersChill") ~= "20/40/60/80/100" then Bad("forever wintersChill " .. Vals("MAGE", "wintersChill")) end
+    -- Several effects: Improved Slam's cooldown (third effect), Opportunity on Garrote's ticks (second).
+    local slam, opp = ft.WARRIOR and ft.WARRIOR.impSlam, ft.ROGUE and ft.ROGUE.opportunity
+    if not (slam and slam.effs and table.concat(slam.effs[3] or {}, "/") == "-2500/-5000") then Bad("forever impSlam cooldown values") end
+    if not (opp and opp.effs and table.concat(opp.effs[2] or {}, "/") == "4/8/12/16/20") then Bad("forever opportunity Garrote values") end
+    -- Firm where the curve is the only value (the spell holds 0); [VERIFY] where the spell's own value differs.
+    -- Every curve value is [VERIFY] until the game's talent text confirms it, with `alt` (the spell row's
+    -- own value per rank) as the other end: as many marked entries as curve-backed ones.
+    if not tostring((ft.PALADIN and ft.PALADIN.impSeals or {}).verify):find("[VERIFY]", 1, true) then Bad("forever impSeals not marked [VERIFY]") end
+    local curveBacked, marked = 0, 0
+    for class, list in pairs(ft) do
+        for key, t in pairs(list) do
+            if not t.gone and not t.noCurve then curveBacked = curveBacked + 1 end
+            if t.verify then
+                marked = marked + 1
+                if type(t.alt) ~= "table" or #t.alt ~= (t.max or 0) then Bad("forever " .. class .. " " .. key .. ": marked without alt") end
+            end
+        end
+    end
+    if curveBacked == 0 or curveBacked ~= marked then Bad("forever curve-backed talents " .. curveBacked .. ", marked or confirmed " .. marked) end
+    -- Worn-enchant IDs as ranges: ascending, as many IDs as the client lists, known and unknown IDs.
+    for client, block in pairs({ era = sim and sim.era, forever = sim and sim.forever }) do
+        local n, last, ok = 0, -1, type(block.enchantIds) == "string"
+        for a, b in (block.enchantIds or ""):gmatch("(%d+)%-?(%d*)") do
+            a, b = tonumber(a), tonumber(b) or tonumber(a)
+            if a <= last or b < a then ok = false end
+            n, last = n + b - a + 1, b
+        end
+        if not ok or n ~= block.enchantCount then Bad(client .. " enchantIds ranges: " .. n .. " IDs, " .. tostring(block.enchantCount) .. " listed") end
+        if not (ns.Sim.EnchantListed(block.enchantIds, 1483) and not ns.Sim.EnchantListed(block.enchantIds, 999999)) then Bad(client .. " enchantIds lookup") end
+    end
+    -- Fire Power: the game's text confirms rank 3 only (check, build, value per rank read); ranks 1-2
+    -- keep their mark and their other end.
+    local fp = ft.MAGE and ft.MAGE.firePower or {}
+    local fc = fp.confirmed or {}
+    if not (fp.verify and fp.alt and fc.check and fc.build == "1.60.1.70938" and table.concat(fc.ranks or {}, ",") == "3"
+        and table.concat(fc.value or {}, ",") == "3") then Bad("forever firePower: rank 3 confirmed, ranks 1-2 marked") end
+    -- handWins marks exactly the keys whose value the engine takes from the hand table (talentValues).
+    local handTable = sim and sim.talentValues or {}
+    for class, list in pairs(ft) do
+        for key, t in pairs(list) do
+            local hand = handTable[class] and handTable[class][key] ~= nil
+            if not t.gone and (t.handWins == true) ~= (hand == true) then Bad("forever " .. class .. " " .. key .. ": handWins " .. tostring(t.handWins) .. ", hand table " .. tostring(hand)) end
+        end
+    end
+    -- Read in game (Forever 1.60.1.70938): Stormstrike's base cooldown 8 s; a Forever range is the value
+    -- +- half its variance (Lightning Bolt rank 1: 15-17).
+    local ss = sim and sim.forever and sim.forever.spells.SHAMAN.stormstrike or {}
+    if not (ss[1] and ss[1].cd == 8000 and ss[1].costPct == 8) then Bad("forever stormstrike cd / cost") end
+    local lb = sim and sim.forever and sim.forever.spells.SHAMAN.lightningBolt or {}
+    if not (lb[1] and lb[1].id == 403 and lb[1].eff[1][3] == 15 and lb[1].eff[1][4] == 17) then Bad("forever lightningBolt rank 1 range") end
+    if not tostring((ft.ROGUE and ft.ROGUE.lethality or {}).verify):find("[VERIFY]", 1, true) then Bad("forever lethality not marked [VERIFY]") end
+    -- Lava Burst has no learn route on Forever: none of its IDs anywhere in the Forever data
+    -- (a rank's or a reference's `id`, a proc's or buff's `spell`, a talent's `ranks`, a buff key).
+    local lavaBurst = { [21158] = true, [408490] = true, [408491] = true, [409952] = true, [434523] = true, [469320] = true,
+        [1238299] = true, [1238300] = true, [1238373] = true, [1238376] = true, [1326047] = true }
+    local seen = {}
+    local function Scan(t, path)
+        if seen[t] then return end
+        seen[t] = true
+        for k, v in pairs(t) do
+            if lavaBurst[k] or ((k == "id" or k == "spell") and lavaBurst[v]) then Bad("forever " .. path .. "." .. tostring(k) .. ": Lava Burst") end
+            if type(v) == "table" then
+                if k == "ranks" then
+                    for _, id in ipairs(v) do if lavaBurst[id] then Bad("forever " .. path .. ".ranks: Lava Burst") end end
+                end
+                Scan(v, path .. "." .. tostring(k))
+            end
+        end
+    end
+    Scan(sim and sim.forever or {}, "forever")
     check(#bad == 0, "data problems: " .. table.concat(bad, "; "))
 end
 
@@ -2894,12 +3092,48 @@ local function frameRuleFresh(label, runs, loads, expectFail)
     return frameRule(label, merged), n
 end
 
+-- One measurement on three to five fresh loads, each label held by frameRule (the Loot frame
+-- gates): body(run) boots its own fixture (run 1 on this Lua state's first load, later runs after
+-- the mock's frames, events, timers and saved data are cleared) and returns { [label] = ms or
+-- { ms per frame, ... } }. A fourth and fifth run only while a label's frames at their cheapest
+-- are over the rule. Returns { [label] = frameRule's result }.
+local function freshLoad()
+    MOCK.ClearFrames()
+    for k in pairs(MOCK.events) do MOCK.events[k] = nil end
+    MOCK.timers = {}
+    TALODDB = nil
+end
+local function frameRuns(body, limit)
+    local runs, labels, seen = {}, {}, {}
+    for run = 1, 5 do
+        if run > 1 then freshLoad() end
+        local got = body(run) or {}
+        local new = {}
+        for label, v in pairs(got) do
+            if not seen[label] then seen[label] = true new[#new + 1] = label end
+            runs[label] = runs[label] or {}
+            runs[label][#runs[label] + 1] = type(v) == "table" and v or { v }
+        end
+        table.sort(new)
+        for _, l in ipairs(new) do labels[#labels + 1] = l end
+        if run >= 3 then
+            local over = false
+            for _, r in pairs(runs) do if frameHeld(r) > (limit or FRAME_LIMIT) then over = true end end
+            if not over then break end
+        end
+    end
+    local out = {}
+    for _, label in ipairs(labels) do out[label] = frameRule(label, runs[label], limit) end
+    return out
+end
+
 -- More scenarios live in tests/scenarios_<area>.lua (run.py finds them):
 -- each file is a chunk called with (scenarios, T), T holding the helpers.
 local T = { check = check, boot = boot, slash = slash, printed = printed, plateAdd = plateAdd,
     plateRemove = plateRemove, setTarget = setTarget, alertText = alertText, resetOutput = resetOutput,
     fishingSetup = fishingSetup, castStart = castStart, castStop = castStop, catch = catch,
-    frameRule = frameRule, frameRuleFresh = frameRuleFresh, frameJudge = frameJudge, frameHeld = frameHeld, sliceWatch = sliceWatch, FRAME_LIMIT = FRAME_LIMIT }
+    frameRule = frameRule, frameRuleFresh = frameRuleFresh, frameJudge = frameJudge, frameHeld = frameHeld, frameRuns = frameRuns,
+    sliceWatch = sliceWatch, FRAME_LIMIT = FRAME_LIMIT }
 for _, path in ipairs(EXTRA_SCENARIO_FILES or {}) do
     local chunk = assert(loadfile(path))
     chunk(scenarios, T)

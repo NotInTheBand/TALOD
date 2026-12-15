@@ -89,11 +89,12 @@ local function chatStub(ns, o)
     return stub
 end
 
-local function exportTab(ns)
-    local f = TALODMembersWindow
-    for _, b in ipairs(f and f.tabs or {}) do
-        if b.key == "export" then return b end
+-- The End of day page in the page list (officers only).
+local function eodListed(ns)
+    for _, page in ipairs(ns.Nav.Pages()) do
+        if page.key == "endofday" then return true end
     end
+    return false
 end
 
 local function openTab(ns)
@@ -125,20 +126,23 @@ end
 scenarios.export_ui_officers_only = function()
     local ns = setup(MEMBER)
     check(ns.ExportUI and ns.ExportUI.Officer() == false, "a member is not an officer")
-    ns.GuildUI.Show("roster")
-    local tab = exportTab(ns)
-    check(tab and tab.hidden == true and not tab:IsShown(), "Export tab hidden for a member")
-    ns.GuildUI.Show("export")
-    check(ns.GuildUI.state.view ~= "export", "the tab is not opened for a member: " .. tostring(ns.GuildUI.state.view))
+    check(not eodListed(ns), "End of day left out of the page list for a member")
+    -- Asked for by name, it opens and says why nothing works.
+    ns.Nav.Go("endofday")
+    check(TALODEndOfDayWindow:IsShown(), "End of day opens by name for a member")
+    local mv = ns.ExportUI.view
+    if mv then mv:Refresh() end
+    check(mv and mv.build.enabled == false and mv.build.why == "officers only", "a member: Build export is off, officers only")
+    TALODEndOfDayWindow:Hide()
     MOCK.prints = {}
     slash("guild export")
     check(printed("Only officers can export."), "the command says officers only")
     check(ns.ExportUI.PageStatus() == nil, "no rail tag for a member")
 
     local ns2 = setup()
-    ns2.GuildUI.Show("roster")
-    local tab2 = exportTab(ns2)
-    check(tab2 and not tab2.hidden and tab2:IsShown(), "Export tab shown for an officer")
+    check(eodListed(ns2), "End of day in the page list for an officer")
+    local members = ns2.Nav.Page("members")
+    for _, t in ipairs(members.tabs) do check(t.key ~= "export", "Members has no export tab now") end
 end
 
 ---------------------------------------------------------------------------
@@ -151,7 +155,7 @@ scenarios.export_ui_states = function()
     -- Nothing to export: no closed groups, no chat.
     local stub = chatStub(ns, { lines = 0 })
     local v = openTab(ns)
-    check(v and TALODMembersWindow:IsShown() and ns.GuildUI.state.view == "export", "the tab opens")
+    check(v and TALODEndOfDayWindow:IsShown() and ns.GuildUI.state.view == "export", "the tab opens")
     check(not v.warn:IsShown(), "no storage notice under 70%")
     check(v.build.enabled == false and v.build.why == "nothing new", "nothing new: build off")
     check(v.buildNote:GetText():find("No closed groups or new chat", 1, true), "nothing new: said so")
@@ -164,7 +168,7 @@ scenarios.export_ui_states = function()
     v:Refresh()
     check(v.warn:IsShown() and v.warn.tag.value == "72% full" and v.warn.tag.tone == "threshold", "70%: threshold notice")
     local st = UI.PageStatus()
-    check(st and st.tone == "threshold" and st.count == "72%" and st.tab == "export", "70%: rail tag")
+    check(st and st.tone == "threshold" and st.count == "72%" and st.tab == nil, "70%: rail tag")
     stub.pct = 93
     v:Refresh()
     check(v.warn.tag.value == "93% full" and v.warn.tag.tone == "danger", "90%: danger notice")
@@ -521,10 +525,10 @@ scenarios.export_ui_command = function()
     local s = party(ns)
 
     slash("guild export")
-    check(TALODMembersWindow:IsShown() and ns.GuildUI.state.view == "export", "guild export opens the tab")
-    TALODMembersWindow:Hide()
+    check(TALODEndOfDayWindow:IsShown() and ns.GuildUI.state.view == "export", "guild export opens the tab")
+    TALODEndOfDayWindow:Hide()
     slash("members export")
-    check(TALODMembersWindow:IsShown() and ns.GuildUI.state.view == "export", "members export opens the tab")
+    check(TALODEndOfDayWindow:IsShown() and ns.GuildUI.state.view == "export", "members export opens the tab")
 
     -- From a group: ticked and in focus.
     UI.state.off[s] = true
@@ -600,7 +604,7 @@ scenarios.export_ui_rail_tag_tones = function()
         stub.pct = c[1]
         local st = UI.PageStatus()
         check(st and st.tone == c[2] and st.count == c[1] .. "%" and st.text == "Guild chat storage " .. c[1] .. "% full"
-            and st.tab == "export", c[1] .. "%: " .. c[2] .. ", the percentage shown: " .. tostring(st and st.tone) .. " " .. tostring(st and st.count))
+            and st.tab == nil, c[1] .. "%: " .. c[2] .. ", the percentage shown: " .. tostring(st and st.tone) .. " " .. tostring(st and st.count))
     end
     stub.pct = 100
     local st = UI.PageStatus()

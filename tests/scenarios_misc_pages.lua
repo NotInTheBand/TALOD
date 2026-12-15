@@ -289,7 +289,7 @@ scenarios.misc_groups_history = function()
     check(UI.PageStatus() == nil, "solo: no page status")
     MOCK.SetGroup({ MOCK.Friend({ name = "Healy", guid = "Player-1-H", class = "PRIEST", level = 25 }) })
     for _ = 1, 3 do MOCK.now = MOCK.now + 1 MOCK.Tick(1) end
-    check(UI.PageStatus() and UI.PageStatus().text:find("players"), "in a group: page status")
+    check(UI.PageStatus() and UI.PageStatus().text:find("player"), "in a group: page status")
     UI.ShowPage("history", "All")
     local list = UI.views.history.list
     local all = #list.items

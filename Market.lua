@@ -482,7 +482,13 @@ function Market.NetTotal(total) return total and math.floor(total * (1 - Market.
 ---------------------------------------------------------------------------
 -- Your sales (Economy's auction log, every character)
 ---------------------------------------------------------------------------
-local function ShortName(link) return type(link) == "string" and (link:match("|h%[(.-)%]|h") or link) or nil end
+-- An item's name from a link (or a plain name): a link read without its name
+-- (a cold item cache) is named by the game (ns.LinkItemName), nil while that is unknown too.
+local function ShortName(link)
+    if type(link) ~= "string" then return nil end
+    if not link:find("|h[", 1, true) then return link end
+    return ns.LinkItemName(link)
+end
 
 local function LinkID(link) return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil end
 
@@ -729,21 +735,30 @@ end
 -- Every item you ever put up, worst sellers first: { id, name, sales }.
 function Market.SellThroughList()
     local by = {}
+    -- Each auction reads its item: a pause point every 16 in a background build (the warm-up).
+    local Step, walked = ns.Data.Step, 0
     -- Records with only a name join the item whose name it is (as MySales
     -- counts them): one item, one tally everywhere.
     local idOfName = {}
     for _, c in pairs(ns.DB().economy or {}) do
         for _, a in ipairs(c.auctions or {}) do
+            walked = walked + 1
+            if walked % 16 == 0 then Step() end
             local id = LinkID(a.name)
-            if id and not idOfName[ShortName(a.name)] then
-                idOfName[ShortName(a.name)] = id
-                idOfName[Market.ItemInfo(id)] = idOfName[Market.ItemInfo(id)] or id
+            local n = ShortName(a.name)
+            if id and n and not idOfName[n] then
+                idOfName[n] = id
+                local own = Market.ItemInfo(id)
+                if own then idOfName[own] = idOfName[own] or id end
             end
         end
     end
     for _, c in pairs(ns.DB().economy or {}) do
         for _, a in ipairs(c.auctions or {}) do
-            local key = LinkID(a.name) or idOfName[ShortName(a.name)] or ShortName(a.name)
+            walked = walked + 1
+            if walked % 16 == 0 then Step() end
+            local n = ShortName(a.name)
+            local key = LinkID(a.name) or (n and idOfName[n]) or n
             if key then
                 by[key] = by[key] or { id = type(key) == "number" and key or nil, name = ShortName(a.name), sales = NewSales() }
                 AddSale(by[key].sales, a)
@@ -752,6 +767,8 @@ function Market.SellThroughList()
     end
     local out = {}
     for _, e in pairs(by) do
+        walked = walked + 1
+        if walked % 16 == 0 then Step() end
         FinishSales(e.sales)
         if e.id then e.name = Market.ItemInfo(e.id) end
         out[#out + 1] = e
@@ -863,7 +880,7 @@ function Market.SellRateText(sales)
         local n = sales.unsold or sales.ended
         return n .. " expired, none sold" .. ((sales.cancelled or 0) > 0 and (", " .. sales.cancelled .. " cancelled") or "")
     end
-    return string.format("sold %d of %d auctions (%d%%)", sales.sold, sales.ended, math.floor(sales.sold / sales.ended * 100 + 0.5))
+    return string.format("sold %d of %s (%d%%)", sales.sold, ns.Plural(sales.ended, "auction"), math.floor(sales.sold / sales.ended * 100 + 0.5))
 end
 
 local function DaysAgo(t)
@@ -1338,7 +1355,7 @@ function Market.Duration(secs)
     if not secs then return "?" end
     if secs < 3600 then return math.max(1, math.floor(secs / 60)) .. " min" end
     if secs < 2 * 86400 then return math.floor(secs / 3600 + 0.5) .. " h" end
-    return math.floor(secs / 86400 + 0.5) .. " days"
+    return ns.Plural(math.floor(secs / 86400 + 0.5), "day")
 end
 
 -- Tooltip / detail text: the verdict line and up to two evidence lines.
@@ -1474,6 +1491,8 @@ local function LookWord(id, t)
     if date("%Y%m%d", t) == date("%Y%m%d", time()) then return what .. " " .. date("%H:%M", t) end
     return what .. " " .. date("%a ", t) .. tonumber(date("%d", t)) .. date(" %b %H:%M", t)
 end
+
+Market.LookWord = LookWord
 
 function Market.Ordinal(n)
     local r = n % 100
@@ -1725,14 +1744,17 @@ end
 -- profit rule for that many units, worth the AH value only for as many as
 -- the market listed at your last look and the rest the vendor price (a market
 -- of 3 does not buy 30); the materials count at what they would bring if you
--- sold them instead (Market.BagWorth). Returns profit and its mark, or nil
--- when a material or the product has no price.
+-- sold them instead (Market.BagWorth). Returns profit, its mark and, for an
+-- Auction House sale, the split { units, atAH, atVendor, vendor, each } (so
+-- the receipt can say why the batch is not crafts x one craft), or nil when
+-- a material or the product has no price.
 function Market.BatchProfit(r, crafts)
     if not r.creates or crafts <= 0 then return nil end
     local units = crafts * (r.makes or 1)
     local v, how, info = Market.ProfitSaleValue(r.creates, units)
     if not how then return nil end
     local worth = units * v
+    local split
     if how == "ah" then
         local e = ns.Prices.Entry(r.creates)
         -- The supply of the look that gave the price; unknown (an Auctionator
@@ -1742,6 +1764,7 @@ function Market.BatchProfit(r, crafts)
         if not listed then return nil end
         local atAH = math.min(units, listed)
         worth = atAH * v + (units - atAH) * (info.vendor or 0)
+        split = { units = units, atAH = atAH, atVendor = units - atAH, vendor = info.vendor or 0, each = v }
     end
     local cost, about = 0, false
     for _, rg in ipairs(r.reagents or {}) do
@@ -1751,8 +1774,117 @@ function Market.BatchProfit(r, crafts)
         if mark == "about" then about = true end
     end
     local mark = Market.TotalMark(info.mark or "exact", about and "about" or "exact")
-    return math.floor(worth - cost + 0.5), mark
+    return math.floor(worth - cost + 0.5), mark, split
 end
+
+---------------------------------------------------------------------------
+-- "Worth making?": make it, or sell the materials
+---------------------------------------------------------------------------
+-- One craft from your bags against selling its materials as they are. Both
+-- sides by the profit rule, after the cut: the materials at what they would
+-- bring (Market.BagWorth: depth on a fresh whole list, else the usual price,
+-- else Auctionator; the vendor when it pays more), the product at
+-- Market.ProfitSaleValue (with your sell rate and the vendor). A side with
+-- an unknown input is unknown, never filled with a guess or a 0.
+-- Returns {
+--   mats = { { id, n, each (before the cut), cut, get, mark, info, why } },
+--   matGross, matCut, matGet, matMark,
+--   sale = { id, units, each, cut, get, mark, info, how, rate, deposit, why },
+--   diff, mark (Market.TotalMark), missing = { id, why, side } or nil,
+--   crafts, batch, batchMark, batchSplit (Market.BatchProfit for `crafts`), sure, sureTone }.
+-- Each side's total is rounded to the copper once, and diff is the
+-- difference of the two rounded totals, so the receipt adds up as shown.
+local SURE_OLD = 7 * 86400
+local function Round(x) return x and math.floor(x + 0.5) or nil end
+
+function Market.WorthMaking(r, crafts)
+    local out = { mats = {}, matGross = 0, matCut = 0, matGet = 0, crafts = math.max(0, math.floor(crafts or 0)) }
+    local matUnknown, matAbout, oldest = false, false, nil
+    local function Seen(t) if type(t) == "number" and (not oldest or t < oldest) then oldest = t end end
+    for _, rg in ipairs(r.reagents or {}) do
+        local id, n = rg[1], rg[2]
+        local get, mark, info, why = Market.BagWorth(id, n)
+        local line = { id = id, n = n, mark = mark or "unknown", info = info, why = why }
+        if get then
+            if info and info.kind == "vendor" then
+                line.each, line.cut = get / n, 0
+            else
+                line.each = info.p
+                line.cut = (info.p - Market.Net(info.p)) * n
+                Seen(info.t)
+            end
+            line.get = get
+            out.matGross = out.matGross + line.each * n
+            out.matCut = out.matCut + line.cut
+            out.matGet = out.matGet + get
+            if mark == "about" then matAbout = true end
+        else
+            matUnknown = true
+            out.missing = out.missing or { id = id, why = why or "never seen on the Auction House", side = "mats" }
+        end
+        out.mats[#out.mats + 1] = line
+    end
+    out.matMark = matUnknown and "unknown" or (matAbout and "about") or "exact"
+    if matUnknown then out.matGross, out.matCut, out.matGet = nil, nil, nil
+    else out.matGross, out.matCut, out.matGet = Round(out.matGross), Round(out.matCut), Round(out.matGet) end
+
+    local sale = { id = r.creates, units = r.makes or 1, mark = "unknown" }
+    out.sale = sale
+    if r.creates then
+        local v, how, info = Market.ProfitSaleValue(r.creates, sale.units)
+        sale.how, sale.info, sale.why = how, info, info and info.why
+        if how == "ah" then
+            local rule = info.rule
+            sale.each = rule and rule.p or info.p
+            sale.cut = Round((sale.each - Market.Net(sale.each)) * sale.units)
+            sale.get = Round(v * sale.units)
+            sale.mark = info.mark or "exact"
+            sale.rate = (not info.rateUnknown) and info.rate or nil
+            sale.deposit = info.deposit
+            Seen(rule and rule.t or info.t)
+        elseif how == "vendor" then
+            sale.each, sale.cut = v, 0
+            sale.get = Round(v * sale.units)
+            sale.mark = "exact"
+        end
+    end
+    if not sale.get and not out.missing then
+        out.missing = { id = r.creates, why = sale.why or "never seen on the Auction House", side = "sale" }
+    end
+
+    if sale.get and out.matGet then
+        out.diff = sale.get - out.matGet
+        out.mark = Market.TotalMark(sale.mark, out.matMark)
+    else
+        out.mark = "unknown"
+    end
+    if out.crafts > 0 and out.diff then out.batch, out.batchMark, out.batchSplit = Market.BatchProfit(r, out.crafts) end
+
+    -- How sure the figure is, in one word for the list (Design's "Sure?").
+    if out.mark == "unknown" then
+        local s = out.missing and Market.Stats(out.missing.id)
+        out.sure, out.sureTone = s and "no AH price" or "not seen", "unknown"
+    elseif oldest and time() - oldest > SURE_OLD then
+        out.sure, out.sureTone = "old price", "threshold"
+    elseif out.mark == "exact" then
+        out.sure, out.sureTone = "priced", "good"
+    else
+        out.sure, out.sureTone = Market.MarkWord(out.mark):gsub(" $", ""), "plain"
+    end
+    out.oldest = oldest
+    return out
+end
+
+-- Plain words for the economy's terms, shown on hover where the word is
+-- (one sentence each; no glossary page, no setting).
+Market.TERMS = {
+    usual = { "Usual price", "What this item normally sells for: the middle of the prices you saw over the last 14 days, "
+        .. "leaving out the odd very cheap and very dear ones." },
+    cut = { "After the cut", "The Auction House keeps a share of every sale (the cut); this is what reaches you." },
+    deposit = { "Deposit", "Paid when you post. You get it back when the item sells; it is kept when it does not." },
+    sellChance = { "Sell chance", "How many of your own auctions of this item sold, of those that ended, from your auction log." },
+    lowestNow = { "Lowest now", "The cheapest listing by another seller at your last search or full scan, per item." },
+}
 
 -- What one unit costs to craft: the cheapest recipe that makes it, one
 -- craft's materials bought along the ladders, divided by how many it makes.
@@ -2088,9 +2220,19 @@ local function PriceSection(t, id)
     if s then
         local parts = {}
         if s.a and s.a > 0 then parts[#parts + 1] = s.a .. " auctions" end
-        if s.n and s.n > 0 then parts[#parts + 1] = s.n .. " units" end
-        if s.looks > 1 and s.usual then parts[#parts + 1] = "usual " .. Money(math.floor(s.usual + 0.5)) end
-        if #parts > 0 then t:More(table.concat(parts, "  ·  ")) end
+        if s.n and s.n > 0 then parts[#parts + 1] = ns.Plural(s.n, "unit") end
+        -- The usual price with its own age: the day of its newest look, and
+        -- "old" once that is past the 14 days the profit rule trusts.
+        if s.looks > 1 and s.usual then
+            local ut = s.usualT
+            local old = ut and time() - ut > USUAL_MAX_AGE
+            parts[#parts + 1] = "usual " .. Money(math.floor(s.usual + 0.5))
+                .. (ut and (" (" .. s.looks .. " looks, newest " .. date("%a ", ut) .. tonumber(date("%d", ut)) .. date(" %b", ut)
+                    .. (old and ": old" or "") .. ")") or "")
+        end
+        -- Under an Auctionator price these come from your own looks: said, so
+        -- two sources never share one heading.
+        if #parts > 0 then t:More((src == "auctionator" and "your looks: " or "") .. table.concat(parts, "  ·  ")) end
         if s.overNow then t:More("last look overpriced (over " .. OUTLIER_FACTOR .. "x usual): left out of the usual") end
     end
 end
@@ -2193,14 +2335,20 @@ end
 
 -- Your usual Auction House price for this realm-faction (Market.Stats),
 -- else the last look's, else Auctionator's (Prices.Get); nil when unknown.
+-- The second return names where it came from, short, for the chat line:
+-- "usual", "usual, old" (newest look over 14 days), "last look" or "Auctionator".
 function LootChat.AHPrice(id)
     local p, _, src = ns.Prices.Get(id)
     if not p then return nil end
+    local word = src == "auctionator" and "Auctionator" or "last look"
     if src == "seen" then
         local s = Market.Stats(id)
-        if s and s.usual then p = s.usual end
+        if s and s.usual then
+            p = s.usual
+            word = (s.usualT and time() - s.usualT > USUAL_MAX_AGE) and "usual, old" or "usual"
+        end
     end
-    return p
+    return p, word
 end
 
 local WHITE = "|cffffffff"
@@ -2231,8 +2379,8 @@ function LootChat.Suffix(link, count, kind)
     end
     -- Bound on pickup, a quest item or grey: the Auction House is not where it goes.
     if kind ~= "vendor" and not (cached and (bind == 1 or bind == 4 or quality == 0)) then
-        local p = LootChat.AHPrice(id)
-        out[#out + 1] = muted .. "AH|r " .. Amount(p and p * count)
+        local p, word = LootChat.AHPrice(id)
+        out[#out + 1] = muted .. "AH|r " .. Amount(p and p * count) .. (word and (muted .. " (" .. word .. ")|r") or "")
     end
     if #out == 0 then return nil end
     return "  " .. table.concat(out, "  ")
@@ -2296,7 +2444,8 @@ function LootChat.Register()
     local add = (ChatFrameUtil and type(ChatFrameUtil.AddMessageEventFilter) == "function" and ChatFrameUtil.AddMessageEventFilter)
         or ChatFrame_AddMessageEventFilter
     if type(add) ~= "function" then return end
-    LootChat.registered = pcall(add, "CHAT_MSG_LOOT", LootChat.Filter)
+    -- Counted in the addon's share of the frame (/talod perf frames).
+    LootChat.registered = pcall(add, "CHAT_MSG_LOOT", ns.Data.Spending(LootChat.Filter))
 end
 
 local KINDS = { { value = "both", label = "Vendor and AH" }, { value = "vendor", label = "Vendor only" }, { value = "ah", label = "AH only" } }
@@ -3066,6 +3215,14 @@ function Junk.Classify(id, ctx)
     -- than sellJunkScanHours, of unknown age, or marked stale: the market
     -- may have moved, so its value is unknown. A grey follows the "never
     -- seen" setting, and only when even that old price says junk.
+    -- The newest look is a partial scan's (read only in part: its lowest can
+    -- be too high, and a cheaper one may not have been read): unknown, never
+    -- sold on it, a grey too.
+    local look = ns.Prices.Entry and ns.Prices.Entry(id)
+    if type(look) == "table" and look.b == 2 then
+        info.why = "price from a partial scan"
+        return "unknown", info
+    end
     if Junk.PriceTooOld(sv) then
         info.why = "price too old"
         if grey and d.sellJunkGrayNoData and f.sell >= info.net then return "junk", info end
@@ -3234,7 +3391,8 @@ end
 local function SlotGone(p)
     local C = C_Container or {}
     local link = S.Call(C.GetContainerItemLink or GetContainerItemLink, p.bag, p.slot)
-    if link ~= p.link then return true end
+    -- The same item read without its name (a cold item cache) is not gone.
+    if not ns.SameItem(link, p.link) then return true end
     return ns.Utils.SlotCount(p.bag, p.slot) ~= p.n
 end
 
@@ -3261,7 +3419,7 @@ local function NewQueue(r, list, unknown)
     local count = 0
     r.grown, r.uncounted = 0, 0
     for _, e in ipairs(list) do
-        local key = e.bag .. ":" .. e.slot .. ":" .. e.link
+        local key = e.bag .. ":" .. e.slot .. ":" .. ns.ItemKey(e.link)
         local start = r.present[key]
         if sold[key] then
             Junk.state.kept[e.id] = true
@@ -3325,7 +3483,8 @@ function Junk.Start(mode)
     -- visit may sell, and never once the stack has grown (bought units merged in).
     ns.Utils.EachBagSlot(function(bag, slot, link)
         local n, counted = ns.Utils.SlotCount(bag, slot)
-        run.present[bag .. ":" .. slot .. ":" .. link] = counted and n or UNCOUNTED
+        -- Keyed by the item string: the same item read with or without its name.
+        run.present[bag .. ":" .. slot .. ":" .. ns.ItemKey(link)] = counted and n or UNCOUNTED
     end)
     SortBags(run)
     return true
@@ -3419,7 +3578,7 @@ local SHORT_MAX = 10      -- emptied, unpaid sales weighed together at most
 local SHORT_FLOOR = 0.1
 local function ShortFits(d, sum) return d < sum and d >= sum * SHORT_FLOOR end
 -- Sales the game pays alike (same item, count and price): either is right.
-local function SaleClass(p) return tostring(p.link) .. "|" .. tostring(p.n) .. "|" .. tostring(p.expect) end
+local function SaleClass(p) return tostring(ns.ItemKey(p.link)) .. "|" .. tostring(p.n) .. "|" .. tostring(p.expect) end
 
 local function ShortOpen(r)
     local open = {}
@@ -3544,7 +3703,7 @@ local function StillJunk(e)
     if not Junk.SafeToSell() or InCombatLockdown() or ns.InCombat() then return false end
     local C = C_Container or {}
     local link = S.Call(C.GetContainerItemLink or GetContainerItemLink, e.bag, e.slot)
-    if link ~= e.link then return false end
+    if not ns.SameItem(link, e.link) then return false end
     local sf = SlotFacts(e.bag, e.slot)
     if sf.locked or (sf.n and sf.n ~= e.n) then return false end
     local start = run and run.present[e.key]
@@ -3836,8 +3995,12 @@ end
 -- Never / always sell one item (nil: back to the rule). at: the time it went
 -- on the list (an undo puts the old one back); now when it changes list.
 -- undated: put back without a date (an undo of a mark kept from before dates).
+-- Marked items not yet looked up by name (Junk.ExactIds reads only these besides its index).
+Junk.unnamed = {}
+local MarkListsSet   -- below (the kept lists follow every mark)
 function Junk.SetMark(id, mark, at, undated)
     if type(id) ~= "number" then return end
+    if mark then Junk.unnamed[id] = true end
     local d = jdb()
     if type(d.sellJunkMarks) ~= "table" then d.sellJunkMarks = {} end
     mark = (mark == "never" or mark == "always") and mark or nil
@@ -3849,6 +4012,7 @@ function Junk.SetMark(id, mark, at, undated)
         d.sellJunkMarkedAt[id] = mark and (Num(at) or (not undated and time()) or nil) or nil
         orphanAt[id] = nil
     end
+    MarkListsSet(id)
     ns.Data.Changed("junk")
 end
 
@@ -3859,12 +4023,57 @@ function Junk.ToggleMark(id, mark)
     return Junk.Mark(id)
 end
 
--- { { id, at } } of one list, in no order.
-function Junk.MarkList(which)
-    local out, m, times = {}, MarkTable(), MarkTimes()
+-- Each list's entries, kept between calls and brought up to date by Junk.SetMark (the only writer),
+-- so an add does not walk every mark again: [which] = { m, times, list, at = { [id] = place } }.
+-- A new marks or times table (a reset, a delete) is read whole again.
+local markLists = {}
+local function MarkListKept(which)
+    local m, times = MarkTable(), MarkTimes()
+    local c = markLists[which]
+    if c and c.m == m and c.times == times then return c end
+    c = { m = m, times = times, list = {}, at = {} }
     for id, mark in pairs(m or {}) do
-        if mark == which and type(id) == "number" then out[#out + 1] = { id = id, at = times and Num(times[id]) or nil } end
+        if mark == which and type(id) == "number" then
+            c.list[#c.list + 1] = { id = id, at = times and Num(times[id]) or nil }
+            c.at[id] = #c.list
+        end
     end
+    markLists[which] = c
+    return c
+end
+
+-- One mark changed (Junk.SetMark): the kept lists follow it.
+function MarkListsSet(id)
+    local m, times = MarkTable(), MarkTimes()
+    local mark = m and m[id]
+    for which, c in pairs(markLists) do
+        if c.m == m and c.times == times then
+            local k = c.at[id]
+            if k then
+                -- Out of this list (or its date moved): the last entry takes its place.
+                local n = #c.list
+                local last = c.list[n]
+                c.list[n] = nil
+                c.at[id] = nil
+                if k < n then
+                    c.list[k] = last
+                    c.at[last.id] = k
+                end
+            end
+            if mark == which then
+                c.list[#c.list + 1] = { id = id, at = times and Num(times[id]) or nil }
+                c.at[id] = #c.list
+            end
+        else
+            markLists[which] = nil
+        end
+    end
+end
+
+-- { { id, at } } of one list, in no order (a new array each call: callers sort it).
+function Junk.MarkList(which)
+    local list, out = MarkListKept(which).list, {}
+    for i = 1, #list do out[i] = list[i] end
     return out
 end
 
@@ -3902,7 +4111,7 @@ end
 -- sales, the lists). A name is matched whole; a part only suggests.
 ---------------------------------------------------------------------------
 local function Trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
-local function LinkName(link) return type(link) == "string" and link:match("|h%[(.-)%]|h") or nil end
+local function LinkName(link) return ns.LinkItemName(link) end
 
 local function GameName(id)
     local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
@@ -3975,6 +4184,10 @@ end
 -- An item's name never changes: each one lowercased once (a key in the add
 -- box reads up to 2000 marked items and 1000 sales).
 local lowNames = {}
+-- And back: [lowercased name] = { [id] = true }, every item lowercased so far (marksNamed: every
+-- marked item has been, Junk.WarmNames walked them all), so a whole name is found among the
+-- marks without walking two thousand of them on each Enter.
+local idsOfLow, marksNamed = {}, false
 local function LowName(id, name)
     local l = lowNames[id]
     if l then return l end
@@ -3982,8 +4195,12 @@ local function LowName(id, name)
     if not name then return nil end
     l = name:lower()
     lowNames[id] = l
+    local set = idsOfLow[l]
+    if not set then set = {} idsOfLow[l] = set end
+    set[id] = true
     return l
 end
+Junk.LowName = LowName
 
 -- Few or changing all the time, so read live: bags, this session's sales, the lists.
 -- fn(lowercased name, id).
@@ -4016,7 +4233,16 @@ end
 
 -- Every name the add box reads, lowercased ahead (the page's background
 -- work after a change), so the first key typed does not read them all.
-function Junk.WarmNames() EachLiveName(function() end) end
+function Junk.WarmNames()
+    EachLiveName(function() end)
+    -- The marks whose name the game has not sent yet stay to be read by name later.
+    local un = {}
+    for id in pairs(MarkTable() or {}) do
+        if type(id) == "number" and not lowNames[id] then un[id] = true end
+    end
+    Junk.unnamed = un
+    marksNamed = true
+end
 
 -- Every ID whose whole name is `text` (any case), lowest first.
 function Junk.ExactIds(text)
@@ -4029,7 +4255,34 @@ function Junk.ExactIds(text)
     end
     local have = Junk.NameIndex().byName[low]
     if type(have) == "table" then for _, id in ipairs(have) do Add(id) end else Add(have) end
-    EachLiveName(function(name, id) if name == low then Add(id) end end)
+    if marksNamed then
+        -- The bags and this session's sales (few) read live; the marks through the names index.
+        for id, b in pairs(ns.Data.Bags()) do
+            if type(id) == "number" and (lowNames[id] or LowName(id, LinkName(type(b) == "table" and b.link))) == low then Add(id) end
+        end
+        for _, e in ipairs(Junk.session) do
+            -- The sale's item, read from its link once (the session is kept in memory only).
+            local id = e.itemId
+            if not id then
+                id = tonumber(tostring(e.link):match("item:(%d+)"))
+                e.itemId = id
+            end
+            if id and (lowNames[id] or LowName(id, LinkName(e.link))) == low then Add(id) end
+        end
+        local m = MarkTable() or {}
+        for id in pairs(idsOfLow[low] or {}) do if m[id] then Add(id) end end
+        -- A mark whose name the game sent only now, or one marked since (not in the index yet).
+        for id in pairs(Junk.unnamed) do
+            if m[id] and LowName(id) then
+                Junk.unnamed[id] = nil
+                if lowNames[id] == low then Add(id) end
+            elseif not m[id] then
+                Junk.unnamed[id] = nil
+            end
+        end
+    else
+        EachLiveName(function(name, id) if name == low then Add(id) end end)
+    end
     table.sort(out)
     return out
 end

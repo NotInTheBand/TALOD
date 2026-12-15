@@ -410,19 +410,36 @@ end
 ---------------------------------------------------------------------------
 -- Context
 ---------------------------------------------------------------------------
+-- Returns the kind and how it was told (the entry's `kb`, kind basis): the
+-- game never says why money moved, so a kind read from a window is a guess
+-- ("open": that window was open; "closed": it had closed within GRACE),
+-- and the entry says so. Settle sets firmer bases where it has them.
 local function Context()
     -- Trade first (it is with a player), then the newest open window.
-    if open.trade then return "trade" end
+    if open.trade then return "trade", "open" end
     local best, bestT
     for kind, t in pairs(open) do
         if not bestT or t > bestT then best, bestT = kind, t end
     end
-    if best then return best end
+    if best then return best, "open" end
     local now, best, bestT = GetTime(), nil, nil
     for kind, t in pairs(closed) do
         if now - t <= GRACE and (not bestT or t > bestT) then best, bestT = kind, t end
     end
-    return best
+    return best, best and "closed" or nil
+end
+
+-- What each kind basis means, in words (Transactions' tooltip, the spreadsheet copy).
+Economy.KIND_BASIS = {
+    trade = "the trade window's own contents",
+    letter = "the letter you took it from",
+    action = "your own action (a post, a buy, a repair or a letter you sent)",
+    open = "a guess: that window was open",
+    closed = "a guess: that window had just closed",
+    none = "no window was open",
+}
+function Economy.KindBasisText(kb)
+    return kb and Economy.KIND_BASIS[kb] or "not recorded (an older line)"
 end
 
 local function ReadTrade()
@@ -1124,21 +1141,24 @@ function Economy.Settle()
     local dMoney = money - baseMoney
     local diff = BagDiff(baseBags, bags)
     baseMoney, baseBags = money, bags
-    local kind = Context()
-    if kind == "bank" then kind = nil end
+    local kind, kb = Context()
+    if kind == "bank" then kind, kb = nil, nil end
     if dMoney == 0 and (#diff == 0 or not kind) then return end
     local now = time()
-    local e = { t = now, kind = kind or "other", amount = dMoney, zone = S.Call(GetZoneText), level = Num(S.Call(UnitLevel, "player")),
+    local e = { t = now, kind = kind or "other", kb = kind and kb or "none", amount = dMoney, zone = S.Call(GetZoneText), level = Num(S.Call(UnitLevel, "player")),
         detail = kind and detail[kind] or nil, gained = ItemsOf(diff, 1), lost = ItemsOf(diff, -1) }
     if e.kind == "vendor" and dMoney < 0 and not e.gained and not e.lost then
         e.kind = "repair"
+        -- Repair All pressed just before: your own action; else spending with
+        -- no item at a vendor, read as a repair (a guess).
+        if pendingRepair then e.kb = "action" end
         pendingRepair = nil
     elseif e.kind == "vendor" then
         -- Auto-repair and auto-sell in one go: the repair under Repairs, the rest under Vendor.
         local cost = RepairShare(e, dMoney)
         if cost then
             AddDay(c, now, -cost, "repair", money - dMoney - cost)
-            Record(c, { t = now, kind = "repair", amount = -cost, zone = e.zone, level = e.level, detail = e.detail })
+            Record(c, { t = now, kind = "repair", kb = "action", amount = -cost, zone = e.zone, level = e.level, detail = e.detail })
             dMoney = dMoney + cost
             e.amount = dMoney
         end
@@ -1160,9 +1180,9 @@ function Economy.Settle()
             -- your characters is a transfer; the postage is still a mail cost.
             local sent = detail.mailMoney
             if detail.mailAs == "transfer" and sent and sent > 0 and dMoney < -sent then
-                letters = { { text = detail.mail, as = "transfer", amount = -sent }, { text = detail.mail .. " (postage)" } }
+                letters = { { text = detail.mail, as = "transfer", amount = -sent, sent = true }, { text = detail.mail .. " (postage)", sent = true } }
             else
-                letters = { { text = detail.mail, as = detail.mailAs } }
+                letters = { { text = detail.mail, as = detail.mailAs, sent = true } }
             end
         end
         detail.mail, detail.mailAs, detail.mailInfo, detail.mailMoney = nil, nil, nil, nil
@@ -1175,6 +1195,9 @@ function Economy.Settle()
             le.amount = i == #letters and left or m.amount
             left = left - le.amount
             le.detail = m.text
+            -- A named letter (taken, or sent by your own SendMail) tells it; a
+            -- change with no letter to match keeps the window's guess.
+            le.kb = m.text and (m.sent and "action" or "letter") or e.kb
             if m.as then le.kind = m.as end
             local info = m.info
             local refund
@@ -1202,6 +1225,7 @@ function Economy.Settle()
             -- charges in batches that need not match the items, so the last one can
             -- come in the next settle. It is the same post's (no new listing).
             local post = pendingPost
+            e.kb = "action"
             post.paid = (post.paid or 0) - dMoney
             SpreadDeposit(post)
             local listing = post.made[#post.made]
@@ -1213,6 +1237,7 @@ function Economy.Settle()
             -- several listings: no listing of its own (the items come in another
             -- settle, which makes them); the money is the post's.
             local post = pendingPost
+            e.kb = "action"
             post.paid, post.at = (post.paid or 0) - dMoney, nowT
             SpreadDeposit(post)
             local listing = post.made and post.made[#post.made]
@@ -1220,6 +1245,7 @@ function Economy.Settle()
             e.detail = "deposit for " .. tostring(listing and listing.name or post.name)
         elseif pendingPost and not pendingPost.done and nowT - pendingPost.at < 15 then
             local post = pendingPost
+            e.kb = "action"
             -- Several stacks (classic numStacks) are separate auctions with
             -- their own deposit and their own letter: one listing each. The
             -- server posts them one by one, so a settle may see only some.
@@ -1262,6 +1288,7 @@ function Economy.Settle()
         elseif pendingBuy and nowT - pendingBuy.at < 15 then
             local buy = pendingBuy
             pendingBuy = nil
+            e.kb = "action"
             e.sub = buy.buyout and "bought" or "bid"
             e.detail = (buy.buyout and "Bought " or "Bid on ") .. tostring(buy.name) .. (buy.count and buy.count > 1 and (" x" .. buy.count) or "")
         elseif dMoney < 0 and e.lost then
@@ -1273,6 +1300,7 @@ function Economy.Settle()
         end
     end
     if e.kind == "trade" and trade then
+        e.kb = "trade"
         e.detail = trade.partner
         e.gave, e.got = trade.give, trade.get
         e.gaveMoney, e.gotMoney = trade.giveMoney, trade.getMoney
@@ -1453,20 +1481,109 @@ function Economy.Partner(detail)
     return name or detail
 end
 
+-- "Where did my gold go?" (Gold › Overview, a source clicked): the items
+-- behind one kind's lines. entries: { { e = line } } of that kind; sold: the
+-- auctions sold in the range ({ a = posting }), for the Auction kind.
+-- A line's money belongs to an item only when the item is the line's only
+-- one; lines with several items and lines with none are summed apart, so the
+-- rows add up to the kind's total over the same lines. Returns
+-- { items = { { id, name, gotN, gaveN, lines, money, shared, soldN, received, receivedUnknown } }
+-- (biggest money first), several = { n, money }, none = { n, money }, total }.
+local function LineItems(e)
+    local out = {}
+    local function add(list, sign)
+        for _, it in ipairs(type(list) == "table" and list or {}) do
+            local link, n = it[1] or it.link, it[2] or it.n or 1
+            local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or (type(link) == "number" and link) or nil
+            local key = id or tostring(link)
+            out[#out + 1] = { key = key, id = id, link = link, n = n, sign = sign }
+        end
+    end
+    add(e.gained or e.got, 1)
+    add(e.lost or e.gave, -1)
+    return out
+end
+
+function Economy.Behind(entries, sold)
+    local byKey, items = {}, {}
+    local several, none, total = { n = 0, money = 0 }, { n = 0, money = 0 }, 0
+    local function slot(key, id, link)
+        local x = byKey[key]
+        if not x then
+            local name = type(link) == "string" and (link:match("|h%[(.-)%]|h") or link) or tostring(link)
+            x = { key = key, id = id, name = name, gotN = 0, gaveN = 0, lines = 0, money = 0, shared = 0, soldN = 0, received = 0,
+                receivedUnknown = 0 }
+            byKey[key] = x
+            items[#items + 1] = x
+        end
+        return x
+    end
+    for i, item in ipairs(entries or {}) do
+        if i % 128 == 0 then ns.Data.Step() end
+        local e = item.e
+        local amount = e.amount or 0
+        total = total + amount
+        local list = LineItems(e)
+        local keys, distinct = {}, 0
+        for _, x in ipairs(list) do
+            local s = slot(x.key, x.id, x.link)
+            if x.sign > 0 then s.gotN = s.gotN + x.n else s.gaveN = s.gaveN + x.n end
+            if not keys[x.key] then keys[x.key], distinct = s, distinct + 1 end
+        end
+        if distinct == 0 then
+            none.n, none.money = none.n + 1, none.money + amount
+        elseif distinct == 1 then
+            local _, s = next(keys)
+            s.lines, s.money = s.lines + 1, s.money + amount
+        else
+            several.n, several.money = several.n + 1, several.money + amount
+            for _, s in pairs(keys) do s.shared = s.shared + 1 end
+        end
+    end
+    for _, x in ipairs(sold or {}) do
+        local a = x.a
+        local link = a.name
+        local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+        local s = slot(id or tostring(link), id, link)
+        s.soldN = s.soldN + (a.count or 1)
+        if a.received then s.received = s.received + a.received else s.receivedUnknown = s.receivedUnknown + 1 end
+    end
+    table.sort(items, function(a, b)
+        local va, vb = math.abs(a.money) + a.received, math.abs(b.money) + b.received
+        if va ~= vb then return va > vb end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    return { items = items, several = several, none = none, total = total }
+end
+
+-- The auctions sold in a scope since `since` (by when they closed).
+function Economy.SoldSince(scope, since)
+    local out = {}
+    for key, c in pairs(Economy.Scope(scope)) do
+        for _, a in ipairs(c.auctions or {}) do
+            local at = a.closedAt or a.ended
+            if a.status == "sold" and (not since or (at and at >= since)) then out[#out + 1] = { a = a, char = key } end
+        end
+    end
+    return out
+end
+
 -- Last known gold of every character with economy data, and the total.
 function Economy.AllCharacters()
     local out, total = {}, 0
     local me = ns.Gear and ns.Gear.CharKey()
     for key, c in pairs(db().economy) do
-        local money
+        local money, asOf
         if key == me then money = Money() end
         if not money then
             local lastDay
             for day in pairs(c.days or {}) do if not lastDay or day > lastDay then lastDay = day end end
             money = lastDay and c.days[lastDay].money
+            asOf = lastDay
         end
         if money then
-            out[#out + 1] = { key, money }
+            -- [3]: the day the money was last read (nil: this character, now).
+            out[#out + 1] = { key, money, asOf }
             total = total + money
         end
     end
@@ -1484,12 +1601,13 @@ function Economy.GoldSeries(c, since)
     table.sort(out, function(a, b) return a[1] < b[1] end)
     return out
 end
-function Economy.FormatMoney(copper, signed)
+function Economy.FormatMoney(copper, signed, text)
     if not copper then return "-" end
     local sign = copper < 0 and "-" or (signed and copper > 0 and "+" or "")
     copper = math.abs(copper)
-    -- Inside a tooltip: the game's coins (ns.Money), as every other price there.
-    if ns.InCoins and ns.InCoins() then return sign .. ns.Money(copper, "coins") end
+    -- Inside a tooltip: the game's coins (ns.Money), as every other price
+    -- there, unless `text` asks for the page's own g / s / c.
+    if not text and ns.InCoins and ns.InCoins() then return sign .. ns.Money(copper, "coins") end
     local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
     local parts = {}
     if g > 0 then parts[#parts + 1] = "|cffffd100" .. g .. "g|r" end

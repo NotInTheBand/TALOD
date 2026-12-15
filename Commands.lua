@@ -46,6 +46,7 @@ Cmd.PAGES = {
     { key = "ah", label = "Auction House", section = "ah" },
     { key = "recruit", label = "Recruit", section = "guild" },
     { key = "members", label = "Members", section = "guild" },
+    { key = "endofday", label = "End of day", section = "guild" },
     { key = "audit", label = "Audit", section = "audit" },
     { key = "settings", label = "Settings", section = "general" },
     { key = "data", label = "Data", section = "data" },
@@ -143,7 +144,13 @@ Cmd.LIST = {
         { "find <text>", "search items, bosses, quests and places" },
         { "item <link|name>", "where an item comes from" },
         { "wish add|remove <item>", "add an item to your wishlist, or take it off" },
+        { "bis", "Best in Slot: your best set, your gear's numbers, the planner (short: bis)" },
+        { "sim [gear|bis|stop]", "the simulator: your gear's numbers, run your gear or the Best in Slot search, stop" },
+        { "export", "your character as the simulator sees it, ready to copy" },
     } },
+    -- The short form of /talod loot bis (a page tab, not an alias of the page).
+    { id = "bis", page = "loot", words = { "bis" }, long = "loot bis", open = { page = "loot", tab = "bis", id = "loot", rest = "bis", more = true },
+        help = { { "", "Best in Slot (short for loot bis)" } } },
 
     -- Money and the Auction House (Economy.lua, Prices.lua, AuctionDesk.lua, AHHelper.lua)
     { id = "economy", page = "gold", words = { "economy", "gold" }, path = "gold", help = { { "", "the gold window: money, auctions, trades (all characters)" } } },
@@ -164,6 +171,8 @@ Cmd.LIST = {
         help = { { "", "the recruit list (players without a guild near you)" } } },
     { id = "members", page = "members", words = { "members" }, open = { page = "members", id = "guild", rest = "roster" },
         help = { { "", "the guild roster" } } },
+    { id = "endofday", page = "endofday", words = { "endofday", "eod" }, open = { page = "endofday", id = "guild", rest = "export" },
+        help = { { "", "officers: the End of day page (the export for your guild's bot or website)" } } },
     { id = "guild", page = "members", words = { "guild", "g" }, help = {
         { "[roster|activity|shared|promotions|log|sharing]", "guild window", old = "[roster|activity|members|promote|promotions|log|sharing]" },
         { "[find|invited|results]", "the recruit tabs", path = "recruit", page = "recruit", old = "[recruit|invited|replies|recruiters]" },
@@ -175,7 +184,7 @@ Cmd.LIST = {
         { "key", "set the recruit key: press the key or mouse button for one recruit step", path = "recruit", page = "recruit" },
         { "invite [name]", "whisper + guild invite to one player (or your target); on WoW Forever the whisper only, you type /ginvite", path = "recruit", page = "recruit" },
         { "check", "opens a copyable report of your invites of the last hour: confirmed by the game, answered, unconfirmed", path = "recruit", page = "recruit" },
-        { "export [receipt]", "officers: the End of day tab (groups, guild roster and guild chat for your guild's bot or website); with a receipt, checks it", path = "members", page = "members" },
+        { "export [receipt]", "officers: the End of day page (groups, guild roster and guild chat for your guild's bot or website); with a receipt, checks it", path = "members", page = "endofday" },
     } },
     { id = "audit", page = "audit", words = { "audit" }, help = {
         { "[me|target|guild|flagged|everyone|ledger|history|status]", "statistics ledger: members' gold and activity, flags",
@@ -185,6 +194,7 @@ Cmd.LIST = {
     { id = "settings", page = "settings", words = { "settings", "config", "options" },
         help = { { "[section|words]", "open settings (a section name jumps there, other words search)", old = "" } } },
     { id = "pagesettings", page = "settings", words = {}, path = "<page> settings", help = { { "", "open Settings at that page's section", old = false } } },
+    { id = "intro", page = "settings", words = { "intro", "tour" }, help = { { "", "the settings tour (the switches most players look at first)" } } },
     { id = "reset", page = "settings", words = { "reset" }, path = "settings reset", help = { { "", "reset settings and positions (all your logged data is kept)" } } },
     { id = "minimap", page = "settings", words = { "minimap" }, path = "settings minimap", help = { { "", "show / hide the minimap button" } } },
     { id = "data", page = "data", words = { "data" }, help = { { "[clear]", "saved data: stores by character, tamper seals, set-aside entries (clear deletes those)" } } },
@@ -200,7 +210,8 @@ Cmd.LIST = {
     { id = "debug", page = "debug", words = { "debug" }, help = { { "", "these commands (and Settings > Advanced)" } } },
     { id = "probe", page = "debug", words = { "probe" }, path = "debug probe", help = { { "", "what this client lets addons read (target an enemy player)" } } },
     { id = "errors", page = "debug", words = { "errors", "error" }, path = "debug errors", help = { { "[clear]", "copyable list of " .. ns.NAME .. " errors (for bug reports)" } } },
-    { id = "perf", page = "debug", words = { "perf" }, path = "debug perf", help = { { "[reset]", "copyable list of the slowest " .. ns.NAME .. " work this session (redraws, builds, events)" } } },
+    { id = "perf", page = "debug", words = { "perf" }, path = "debug perf", help = { { "[reset]", "copyable list of the slowest " .. ns.NAME .. " work this session (redraws, builds, events)" },
+        { "frames [seconds | off]", "the worst whole frame lately, " .. ns.NAME .. "'s share of it and the page open (starts watching; nothing saved)" } } },
     { id = "pace", page = "debug", words = { "pace" }, path = "debug pace", help = { { "[reset]", "whisper limit learned from the game's throttle (reset forgets it)" } } },
 
     -- About (Changelog.lua, Credits.lua, Version.lua)
@@ -253,7 +264,8 @@ Cmd.FIRST = {
         journal = Tab("journal", "loot", "journal"), dungeons = { id = "loot", rest = "dungeons" },
         raids = { id = "loot", rest = "raids" }, world = Tab("world", "loot", "world"), rares = Tab("world", "loot", "world"),
         wishlist = Tab("wishlist", "loot", "wishlist"), wish = { id = "loot", rest = "wish" },
-        find = { id = "loot", rest = "find" }, item = { id = "loot", rest = "item" } },
+        find = { id = "loot", rest = "find" }, item = { id = "loot", rest = "item" },
+        bis = Tab("bis", "loot", "bis"), sim = { id = "loot", rest = "sim" }, export = { id = "loot", rest = "export" } },
         other = function(rest) return "loot", rest end },
     gold = { page = "gold", subs = {
         overview = Tab("overview", "economy", "overview"), transactions = Tab("transactions", "economy", "transactions"),
@@ -293,7 +305,7 @@ Cmd.FIRST = {
 -- The documented first words and short forms, in help order.
 Cmd.FIRST_WORDS = { "home", "find", "help", "enemies", "fish", "groups", "gear", "prof", "loot", "gold", "ah", "recruit", "guild",
     "audit", "settings", "data", "debug", "about" }
-Cmd.SHORT_FORMS = { "kos", "avoid", "unlist", "note", "who" }
+Cmd.SHORT_FORMS = { "kos", "avoid", "unlist", "note", "who", "bis" }
 
 -- The page's other word reads the same.
 Cmd.FIRST.drops = Cmd.FIRST.loot

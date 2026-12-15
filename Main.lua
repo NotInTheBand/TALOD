@@ -34,7 +34,8 @@ end
 local function Tick()
     if not initialized then return end
     ns.BeginTickReads()
-    ns.SyncRangeRefusal()
+    -- Core.lua's (a /reload during an update can pair this file with an older Core).
+    if ns.SyncRangeRefusal then ns.SyncRangeRefusal() end
     if db().enabled then ns.SafeCall(ns.Spotter.Tick) end
     local Clock, Time = ns.Data.Clock, ns.Data.Time
     for _, module in ipairs(ns.modules) do
@@ -78,25 +79,77 @@ Main.POSITION_KEYS = { fishHudPos = true, fishHudDock = true, guildNoticePos = t
 
 -- The slowest work this session (Data.Timings), in the copy window so it
 -- can be pasted into a bug report about frame lag.
+-- Whole frames: the worst frame of the last `seconds`, the addon's share of it and the page
+-- that was open (Data.WatchFrames). First call starts watching; nothing is saved.
+local function FrameLines(seconds)
+    local r = ns.Data.FrameReport and ns.Data.FrameReport(seconds)
+    if not r then return nil end
+    local function Page(p) return p and tostring(p) or "no page open" end
+    local lines = { string.format("Whole frames, last %d s (watched %d s):", tonumber(seconds) or 60, math.floor(r.watched + 0.5)) }
+    if not r.worst then
+        lines[#lines + 1] = "  no frame yet."
+        return lines
+    end
+    lines[#lines + 1] = string.format("  worst frame %.1f ms, %s's share %.1f ms, %s, %d s ago", r.worst.ms, ns.NAME, r.worst.share,
+        Page(r.worst.page), math.floor(r.now - r.worst.at))
+    lines[#lines + 1] = string.format("  largest %s share %.1f ms (%d s ago)", ns.NAME, r.mine.maxShare, math.floor(r.now - r.mine.at))
+    lines[#lines + 1] = "  frame ms   share ms  page  (worst second first)"
+    for i = 1, math.min(10, #r.rows) do
+        local x = r.rows[i]
+        lines[#lines + 1] = string.format("  %8.1f %10.1f  %s", x.ms, x.share, Page(x.page))
+    end
+    return lines
+end
+Main.FrameLines = FrameLines
+
+function Main.ShowFrames(rest)
+    local arg = (rest or ""):lower():match("^(%S*)")
+    if not ns.Data.WatchFrames then return end
+    if arg == "off" then
+        ns.Data.WatchFrames(false)
+        ns.Print("whole-frame watch off.")
+        return
+    end
+    if not ns.Data.WatchFrames() then
+        ns.Data.WatchFrames(true)
+        ns.Print("watching whole frames now (nothing is saved): play, then " .. ns.Cmd.Text("perf", "frames") .. " again; "
+            .. ns.Cmd.Text("perf", "frames off") .. " stops.")
+        return
+    end
+    local lines = FrameLines(tonumber(arg) or 60)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "A frame is the game's whole frame (every addon and the game); the share is what " .. ns.NAME
+        .. " timed in it. " .. ns.Cmd.Text("perf", "frames <seconds>") .. " looks further back (up to 300)."
+    if ns.Probe and ns.Probe.ShowText then ns.Probe.ShowText(table.concat(lines, "\n")) end
+end
+
 function Main.ShowTimings(arg)
     if arg == "reset" then
         ns.Data.ResetTimings()
         ns.Print("timings cleared: play a while, then " .. ns.Cmd.Text("perf") .. " again.")
         return
     end
+    local sub, rest = (arg or ""):match("^(%S*)%s*(.-)$")
+    if sub and sub:lower() == "frames" then return Main.ShowFrames(rest) end
     local list = ns.Data.Timings()
-    if #list == 0 then
+    local frames = FrameLines(60)
+    if #list == 0 and not frames then
         ns.Print("no timings yet (this client cannot measure them, or nothing ran).")
         return
     end
     local lines = { ns.NAME .. " " .. tostring(ns.VERSION) .. " timings this session (" .. ns.FLAVOR .. "), slowest first:",
         "  max ms   avg ms    runs  what", "" }
+    if frames then
+        for i, l in ipairs(frames) do table.insert(lines, i, l) end
+        table.insert(lines, #frames + 1, "")
+    end
     for i = 1, math.min(#list, 60) do
         local t = list[i]
         lines[#lines + 1] = string.format("%8.1f %8.1f %7d  %s %s", t.max, t.avg, t.n, t.kind, t.name)
     end
     lines[#lines + 1] = ""
-    lines[#lines + 1] = "build / background: only runs of 1 ms or more are counted. " .. ns.Cmd.Text("perf", "reset") .. " starts over."
+    lines[#lines + 1] = "build / background: only runs of 1 ms or more are counted. " .. ns.Cmd.Text("perf", "reset") .. " starts over. "
+        .. ns.Cmd.Text("perf", "frames") .. " watches whole frames."
     if ns.Probe and ns.Probe.ShowText then ns.Probe.ShowText(table.concat(lines, "\n")) end
 end
 
@@ -120,7 +173,7 @@ function Main.ResetSettings()
     local fresh = ns.SetDB({})
     for key, value in pairs(kept) do fresh[key] = value end
     ns.CopyDefaults(ns.DB(), ns.defaults)
-    ns.DB().welcomeShown, ns.DB().distanceHintShown = true, true
+    ns.DB().welcomeShown, ns.DB().distanceHintShown, ns.DB().introSeen = true, true, true
     if ns.Panel then ns.Panel.RestorePosition() end
     if ns.Safety then ns.Safety.RestorePosition() end
     if ns.FishingUI and ns.FishingUI.ResetHUD then ns.FishingUI.ResetHUD() end
@@ -281,7 +334,9 @@ function Main.Run(command, rest, nav)
     if nav and Go(nav.page, nav.tab) then return end
     if entry and entry.open then
         if rest == "" and Go(entry.open.page, entry.open.tab) then return end
-        return Main.Run(entry.open.id, entry.open.rest or "")
+        -- open.more: the words after a short form go along (/talod bis planner = loot bis planner).
+        local more = (entry.open.more and rest ~= "") and (" " .. rest) or ""
+        return Main.Run(entry.open.id, (entry.open.rest or "") .. more)
     end
 
     if command == nil then
@@ -523,7 +578,9 @@ function Main.OnEvent(self, event, ...)
 end
 
 local function OnEvent(self, event, ...)
+    local spend = ns.Data.SpendBegin and ns.Data.SpendBegin()
     ns.SafeCall(Main.OnEvent, self, event, ...)
+    if spend ~= nil then ns.Data.SpendEnd(spend) end
 end
 frame:SetScript("OnEvent", OnEvent)
 unitFrame:SetScript("OnEvent", OnEvent)
@@ -532,5 +589,7 @@ frame:SetScript("OnUpdate", function(self, elapsed)
     elapsedSinceTick = elapsedSinceTick + elapsed
     if elapsedSinceTick < C.TICK_INTERVAL then return end
     elapsedSinceTick = 0
+    local spend = ns.Data.SpendBegin and ns.Data.SpendBegin()
     ns.SafeCall(Tick)
+    if spend ~= nil then ns.Data.SpendEnd(spend) end
 end)

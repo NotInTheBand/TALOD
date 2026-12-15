@@ -1,4 +1,4 @@
--- Loot page review fixes: item requests (on screen only, paced, never
+-- Loot page fixes: item requests (on screen only, paced, never
 -- repeated, timed out), the pressed-item rule on every pooled button, no
 -- dressing room or chat box from addon code (Try on is the pane's own model),
 -- the search (index in steps on first focus, debounced, top results without
@@ -415,11 +415,11 @@ scenarios.loot_fix_usable = function()
     UI.ShowPage("journal", nil, { instance = 36 })
     local v = UI.Views().instance
     local all = #v.scroll:Entries("drop")
-    click(v.usable)
-    check(UI.UsableOnly(), "Usable by me on")
+    click(UI.Frame().usableBtn)
+    check(UI.UsableOnly(), "Only what I can use on")
     local left = #v.scroll:Entries("drop")
     check(left < all and not find(v.scroll:Entries("drop"), function(e) return e.data.item == hard end), "unusable drops hidden")
-    click(v.usable)
+    click(UI.Frame().usableBtn)
     -- A client that does not answer these spells: nothing counts as unusable.
     IsPlayerSpell = function() return false end
     check(L.Usable(hard) == nil, "Cloth unknown: unknown, never 'not for you'")
@@ -429,10 +429,11 @@ scenarios.loot_fix_usable = function()
     -- Rare cards: "not for you" only on a known false.
     IsPlayerSpell = function(id) return known[id] == true end
     local r = UI.FillDrop and UI.Views().instance.scroll:Used("drop")[1]
-    UI.FillDrop(r, { item = hard, checkUse = true })
-    check(r.notForYou and plain(r.name:GetText()):find("not for you", 1, true), "not for you on a known unusable item")
     UI.FillDrop(r, { item = hard })
-    check(not r.notForYou, "only where asked (rare cards)")
+    check(r.notForYou and r.gain:GetText() == "not for you" and r.gain.tone == "plain", "not for you: a plain tag in the gain's place")
+    IsPlayerSpell = function() return false end
+    UI.FillDrop(r, { item = hard })
+    check(not r.notForYou, "unknown usability: never 'not for you'")
 end
 
 ---------------------------------------------------------------------------
@@ -459,7 +460,8 @@ scenarios.loot_fix_tooltip_preview = function()
     local text = plain(ns.Loot.TooltipPreview())
     check(text:find("Edwin VanCleef", 1, true) and text:find("Classic", 1, true), "preview shows the source line: " .. text)
     check(text:find("Quest reward", 1, true), "and the quest line")
-    TALODDB.lootTipSource, TALODDB.lootTipQuests, TALODDB.lootTipWish = false, false, false
+    check(text:find("Gain for you", 1, true), "and the gain line")
+    TALODDB.lootTipSource, TALODDB.lootTipQuests, TALODDB.lootTipWish, TALODDB.lootTipGain = false, false, false, false
     check(plain(ns.Loot.TooltipPreview()):find("every Loot line is off", 1, true), "all off: says so")
 end
 
@@ -517,7 +519,7 @@ scenarios.loot_fix_item_detail_extra = function()
     end
     check(plain(UI.SourceRows(999999)[1].text):find("No known source", 1, true), "an unknown item: no known source")
     UI.ShowItem(5193)
-    check(plain(UI.Frame().pane.facts:GetText()):find("Worth ~", 1, true), "the pane shows it")
+    check(plain(UI.Frame().pane.facts:GetText()):find("Auction House: ~", 1, true), "the pane shows it")
 end
 
 ---------------------------------------------------------------------------
@@ -634,8 +636,9 @@ scenarios.loot_fix_umbrella_command = function()
     ns.Loot.Slash("loot", "sm")
     check(UI.state.view == "instance" and UI.state.wings and #UI.state.wings == 4, "sm: the first wing, four to pick")
     local v = UI.Views().instance
-    local btns = v.scroll:Used("wing")
-    check(#btns == 4, "a button per wing")
+    local btns = {}
+    for _, c in ipairs(v.chips) do if c:IsShown() then btns[#btns + 1] = c end end
+    check(#btns == 4, "a JUMP TO chip per wing")
     local other = find(btns, function(b) return b.wing ~= UI.state.instance end)
     local want = other.wing
     press(other) click(other)

@@ -192,9 +192,19 @@ ns.defaults = {
     lootWishAlert = true,
     lootRecordDrops = true,
     lootAutoOpen = true,
+    -- Release B: gains (Loot.lua's Gains section) and the simulator's pace (Sim.lua reads lootSimSpeed).
+    lootTipGain = true,
+    lootRollAdvice = true,
+    lootSimSpeed = "smooth",
+    lootSimAuto = true,
+    lootRateBy = "simulator",
     -- Tabs on the Loot page's bar (at least one stays on). Hiding removes a
     -- tab from the bar only: a command or a link still opens it.
+    -- No bis entry: a tab without one is shown (Loot.TabShown), and 0.34.0 saves would gain a key it never reads.
     lootTabs = { foryou = true, journal = true, world = true, wishlist = true },
+    -- The floating progress bar of a Best in Slot search while the page is
+    -- closed (LootBis.lua; Home › On screen has its switch too).
+    lootSimBar = true,
 }
 
 function ns.CopyDefaults(dst, src)

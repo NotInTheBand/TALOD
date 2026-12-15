@@ -211,6 +211,16 @@ local function Collect(out)
     if ns.Loot and ns.Loot.ProbeLines then
         for _, line in ipairs(ns.Loot.ProbeLines()) do out("%s", line) end
     end
+    -- Best in Slot (LootBis.lua, a new file): the paper doll's model calls, dual wield, talent trees.
+    if ns.LootBis and ns.LootBis.ProbeLines then
+        local okBis, bisLines = pcall(ns.LootBis.ProbeLines)
+        for _, line in ipairs(okBis and bisLines or { "bis: probe failed" }) do out("%s", line) end
+    end
+    -- The simulator's game reads (Loot page gains) [VERIFY on Forever].
+    if ns.Sim and ns.Sim.ProbeLines then
+        local okSim, simLines = pcall(ns.Sim.ProbeLines)
+        for _, line in ipairs(okSim and simLines or { "simulator: probe error" }) do out("%s", line) end
+    end
     -- Sell junk sells from MERCHANT_SHOW: whether the game took it ("last" after a vendor visit).
     local J = ns.Market and ns.Market.Junk
     if J then

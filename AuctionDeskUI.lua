@@ -193,7 +193,7 @@ local CARDS = {
     end },
     { key = "deals", title = "Deals", link = "Buy", go = function() Page().ShowPage("buy", "deals") end },
     { key = "waste", title = "Not worth posting", link = "By item", go = function() Page().ShowPage("mine", "by item") end },
-    { key = "crafts", title = "Crafts that pay", link = "Profit", go = function() Page().OpenProfit() end },
+    { key = "crafts", title = "Crafts that pay", link = "Profit", go = function() Page().OpenProfit(true) end },
     { key = "data", title = "Your data", link = "Scan log", go = function() Page().ShowScanLog() end },
 }
 

@@ -195,7 +195,7 @@ def main():
 
     # The private signing key: never in the repository, the stage or the zip (checked again at the end).
     import release_sign
-    key_problems = release_sign.guard_tree()
+    key_problems = release_sign.guard_tree() + release_sign.guard_history()
     if key_problems:
         sys.exit("REFUSED: the private signing key is in the repository:\n  " + "\n  ".join(key_problems[:40]))
 

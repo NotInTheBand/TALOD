@@ -7,11 +7,13 @@ local scenarios, T = ...
 local check, boot, slash = T.check, T.boot, T.slash
 
 local NAME = "TALODMembersWindow"
+-- The export is its own page since 0.44.0 (Guild > End of day).
+local EOD = "TALODEndOfDayWindow"
 
-local function windows()
+local function windows(name)
     local all, shown = {}, {}
     for _, w in ipairs(MOCK.frames) do
-        if w._name == NAME then
+        if w._name == (name or NAME) then
             all[#all + 1] = w
             if w:IsShown() then shown[#shown + 1] = w end
         end
@@ -19,14 +21,20 @@ local function windows()
     return all, shown
 end
 
--- One Members window, shown, the page's own; its tab bar marks only the
+-- One window of the view's page (Members, or End of day for the export),
+-- shown, the page's own, the other one hidden; its tab bar marks only the
 -- view's tab and only that view is shown.
 local function inspect(ns, want, label)
     local UI = ns.GuildUI
-    local all, shown = windows()
-    check(#all == 1, label .. ": one Members window, not " .. #all)
-    check(#shown == 1 and shown[1] == UI.membersFrame, label .. ": the window shown is the page's (" .. #shown .. " shown)")
-    local f = shown[1] or UI.membersFrame
+    local eod = want == "export"
+    local page = eod and "endofday" or "members"
+    local own = eod and UI.endOfDayFrame or UI.membersFrame
+    local all, shown = windows(eod and EOD or NAME)
+    check(#all == 1, label .. ": one " .. page .. " window, not " .. #all)
+    check(#shown == 1 and shown[1] == own, label .. ": the window shown is the page's (" .. #shown .. " shown)")
+    local _, otherShown = windows(eod and NAME or EOD)
+    check(#otherShown == 0, label .. ": the other guild page is closed")
+    local f = shown[1] or own
     if not f then return end
     check(UI.state.view == want, label .. ": view " .. tostring(UI.state.view) .. ", wanted " .. want)
     local tab = UI.TAB_OF[want]
@@ -38,7 +46,7 @@ local function inspect(ns, want, label)
     check(#lines == 1 and lines[1] == tab, label .. ": underlined tabs: " .. table.concat(lines, ","))
     local open = {}
     for key, v in pairs(UI.views) do
-        if UI.PAGE_OF[key] == "members" and v:IsShown() then open[#open + 1] = key end
+        if UI.PAGE_OF[key] == page and v:IsShown() then open[#open + 1] = key end
     end
     table.sort(open)
     check(#open == 1 and open[1] == want, label .. ": views shown: " .. table.concat(open, ","))
@@ -83,10 +91,10 @@ local function commandPath(iface)
     inspect(ns, "export", tag .. ", command mid-build")
     settle(ns)
     inspect(ns, "export", tag .. ", command mid-build, warm-up done")
-    clickTab("log")
-    inspect(ns, "log", tag .. ", then the Log tab")
-    clickTab("export")
-    inspect(ns, "export", tag .. ", back to Export")
+    ns.Nav.Go("members", "log")
+    inspect(ns, "log", tag .. ", then Members > Log")
+    ns.Nav.Go("endofday")
+    inspect(ns, "export", tag .. ", back to End of day")
     debugprofilestop = nil
     local log = TALODDB.errorLog or {}
     check(#log == 0, tag .. ": no error: " .. tostring(log[1] and log[1].message))
@@ -101,9 +109,9 @@ local function railPath(iface)
     inspect(ns, "roster", tag .. ", page list mid-build")
     settle(ns)
     inspect(ns, "roster", tag .. ", page list, warm-up done")
-    clickTab("export")
-    inspect(ns, "export", tag .. ", then the Export tab")
-    _G[NAME]:Hide()
+    ns.Nav.Go("endofday")
+    inspect(ns, "export", tag .. ", then the End of day page")
+    _G[EOD]:Hide()
     slash("members export")
     inspect(ns, "export", tag .. ", closed, then the command")
     debugprofilestop = nil
@@ -124,11 +132,20 @@ scenarios.members_export_command_after_warmup = function()
     settle(ns)
     slash("members export")
     inspect(ns, "export", "command after the warm-up")
-    clickTab("promote")
+    ns.Nav.Go("members", "promotions")
     inspect(ns, "promote", "then Promotions")
     _G[NAME]:Hide()
     ns.Nav.Go("members", "export")
-    inspect(ns, "export", "page list to Export")
+    inspect(ns, "export", "the old route members/export reaches End of day")
+    _G[EOD]:Hide()
+    slash("eod")
+    inspect(ns, "export", "the eod command")
+    _G[EOD]:Hide()
+    ns.Nav.Go("endofday")
+    inspect(ns, "export", "page list to End of day")
+    _G[EOD]:Hide()
+    ns.MembersUI.ShowPage("export")
+    inspect(ns, "export", "an old caller of Members' export tab")
 end
 
 
@@ -167,12 +184,13 @@ scenarios.members_export_over_other_pages = function()
     local ns = officer(16001)
     for _, page in ipairs({ "home", "gold", "enemies", "settings" }) do
         if _G[NAME] then _G[NAME]:Hide() end
+        if _G[EOD] then _G[EOD]:Hide() end
         ns.Nav.Go(page)
         slash("members export")
         inspect(ns, "export", page .. " open, then the command")
     end
     -- Members already open on Roster.
-    clickTab("roster")
+    ns.Nav.Go("members", "roster")
     inspect(ns, "roster", "Members on Roster")
     slash("members export")
     inspect(ns, "export", "Members on Roster, then the command")
@@ -187,7 +205,8 @@ scenarios.members_export_recruit_not_current = function()
     slash("members export")
     inspect(ns, "export", "Recruit shown, not current, then the command")
     recruitHidden("Recruit shown, not current, then the command")
-    -- Shown again behind Members: a tab click still redraws Members.
+    -- Shown again behind End of day, Members opened: a tab click still redraws Members.
+    ns.Nav.Go("members", "roster")
     TALODGuildWindow._shown = true
     clickTab("log")
     check(ns.GuildUI.state.view == "log" and _G[NAME].tabs.selected == "log", "Recruit behind, a tab click redraws Members: "
@@ -228,24 +247,25 @@ scenarios.guild_windows_never_shown_unseen = function()
     for _ = 1, 6000 do
         watch(_G.TALODGuildWindow, "recruit")
         watch(_G[NAME], "members")
-        for _, w in ipairs({ _G.TALODGuildWindow, _G[NAME] }) do
+        watch(_G[EOD], "endofday")
+        for _, w in ipairs({ _G.TALODGuildWindow, _G[NAME], _G[EOD] }) do
             check(not w or not w:IsShown(), "a guild window shown during the warm-up: " .. tostring(w and w._name))
         end
-        if ns.GuildUI.membersFrame and not ns.Data.Busy() then break end
+        if ns.GuildUI.endOfDayFrame and not ns.Data.Busy() then break end
         MOCK.Tick(0.016)
     end
     debugprofilestop = nil
-    check(ns.GuildUI.membersFrame ~= nil, "the warm-up built both windows")
+    check(ns.GuildUI.membersFrame ~= nil and ns.GuildUI.endOfDayFrame ~= nil, "the warm-up built the three windows")
     check(#shownAt == 0, "shown (OnShow) during the warm-up: " .. table.concat(shownAt, ","))
-    for _, w in ipairs({ TALODGuildWindow, _G[NAME] }) do
+    for _, w in ipairs({ TALODGuildWindow, _G[NAME], _G[EOD] }) do
         check(not w:IsShown() and (w:GetAlpha() or 1) == 1 and w:GetParent() == UIParent,
             w._name .. ": hidden, alpha " .. tostring(w:GetAlpha()) .. ", parent UIParent")
     end
     -- The other pages opening and closing leave both hidden.
-    for _, page in ipairs({ "home", "gold", "enemies", "settings", "recruit", "members", "gold" }) do
+    for _, page in ipairs({ "home", "gold", "enemies", "settings", "recruit", "members", "endofday", "gold" }) do
         ns.Nav.Go(page)
     end
-    check(not TALODGuildWindow:IsShown() and not _G[NAME]:IsShown(), "both hidden once another page is open")
+    check(not TALODGuildWindow:IsShown() and not _G[NAME]:IsShown() and not _G[EOD]:IsShown(), "all hidden once another page is open")
 end
 
 
@@ -283,6 +303,7 @@ local function firstOpenNoRealm(open, want, label)
     check(#log == 0, label .. ": no error: " .. tostring(log[1] and log[1].message))
     back()
     _G[NAME]:Hide()
+    if _G[EOD] then _G[EOD]:Hide() end
     for _ = 1, 5 do MOCK.Tick(1.3) end
     local before = asked()
     open(ns)

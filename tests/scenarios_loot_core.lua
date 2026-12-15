@@ -109,7 +109,7 @@ scenarios.loot_core_one_home = function()
     ns.Options.Open()
     local b = ns.Options.Bindings()
     for _, key in ipairs({ "lootTipSource", "lootTipQuests", "lootTipWish", "lootWishAlert", "lootRecordDrops", "lootAutoOpen",
-        "lootTabs.foryou", "lootTabs.journal", "lootTabs.world", "lootTabs.wishlist" }) do
+        "lootTabs.foryou", "lootTabs.journal", "lootTabs.world", "lootTabs.bis", "lootTabs.wishlist" }) do
         local homes = 0
         for where, kind in pairs(b[key] or {}) do
             if kind ~= "quick" then homes = homes + 1 check(where == "settings/loot" and kind == "home", key .. " at " .. where) end
@@ -117,20 +117,40 @@ scenarios.loot_core_one_home = function()
         check(homes == 1, key .. ": one home, got " .. homes)
         check(ns.Options.Row(key) ~= nil, key .. ": a row")
     end
+    -- "Tabs to show": one row of five toggle chips, one setting per chip.
+    local chips = ns.Options.Row("lootTabs.foryou").control
+    check(chips and chips.chips and #chips.chips == 5, "five chips")
+    local x = -1
+    for i, key in ipairs(ns.Loot.TABS) do
+        check(ns.Options.Row("lootTabs." .. key).control == chips, key .. ": its chip in the one row")
+        local c = chips.chips[i]
+        check(c.key == "lootTabs." .. key and c.on, key .. ": on by default")
+        local p = c._points[1]
+        local px, py = p and p[4], p and p[5]
+        if p and type(p[2]) == "number" then px, py = p[2], p[3] end
+        check(p and p[1] == "TOPLEFT" and py == 0 and px > x, key .. ": on the same line, left to right")
+        x = px
+    end
+    chips.chips[2]:Fire("OnClick", "LeftButton")
+    check(TALODDB.lootTabs.journal == false and not chips:IsOn("lootTabs.journal"), "a chip click hides its tab")
+    check(ns.Options.IsChanged("lootTabs.journal"), "and marks it changed")
+    chips.chips[2]:Fire("OnClick", "LeftButton")
+    check(TALODDB.lootTabs.journal == true and chips:IsOn("lootTabs.journal"), "a second click shows it again")
     check(b.accentColor and b.accentColor["settings/general"] == "home", "accent in General")
+    -- Best in Slot's progress bar (LootBis.lua): its one home in Settings › Loot.
+    check(b.lootSimBar and b.lootSimBar["settings/loot"] == "home" and ns.defaults.lootSimBar == true, "lootSimBar in Settings › Loot")
     check(b.cleanLootSeen and b.cleanLootSeen["settings/data"] == "home", "cleanup rule in Data")
     check(TALODDB.cleanLootSeen == false and TALODDB.cleanLootSeenDays == 365, "the rule starts off, 365 days")
-    -- The Release B keys are not here yet.
-    for _, key in ipairs({ "lootSimSpeed", "lootSimAuto", "lootSimBar", "lootRateBy", "lootMapPins" }) do
-        check(TALODDB[key] == nil and ns.defaults[key] == nil, key .. " not added")
-    end
+    -- World-map entrance pins (LootPins.lua, build spec 16): on by default, one home in Settings › Loot.
+    check(b.lootMapPins and b.lootMapPins["settings/loot"] == "home" and TALODDB.lootMapPins == true, "lootMapPins in Settings › Loot, on")
     -- Search finds them; the alert is in "Alerts and chat".
     local found = {}
     for _, r in ipairs(ns.Options.Results("", "notify")) do found[r.key] = true end
     check(found.lootWishAlert, "wishlist alert listed with alerts and chat")
     -- At least one tab stays on.
     local L = ns.Loot
-    check(L.SetTabShown("foryou", false) and L.SetTabShown("journal", false) and L.SetTabShown("world", false), "three off")
+    check(L.SetTabShown("foryou", false) and L.SetTabShown("journal", false) and L.SetTabShown("world", false)
+        and L.SetTabShown("bis", false), "four off")
     check(not L.SetTabShown("wishlist", false) and L.TabShown("wishlist"), "the last one stays on")
     check(TALODDB.lootTabs.foryou == false, "off is saved as off (not dropped back to the default)")
     ns.Options.OpenSection("loot")
@@ -190,11 +210,13 @@ scenarios.loot_core_wish_alert = function()
     T.resetOutput()
     openLoot({ { id = 7719, sources = { corpse(639) } } })
     local text = T.alertText()
-    check(text and text:find("Wishlist", 1, true) and text:find("Raging Berserker", 1, true), "one alert: " .. tostring(text))
+    check(text and text:find("dropped", 1, true) and text:find("Raging Berserker", 1, true), "one alert: " .. tostring(text))
+    check(TALODAlertText.sub and (TALODAlertText.sub:GetText() or ""):find("on your wishlist", 1, true), "line 2: on your wishlist")
     check(#MOCK.sounds == 1 and MOCK.sounds[1] == ns.Alerts.NOTICE_SOUND, "its own sound")
     check(MOCK.sounds[1] ~= ns.ALERT_SOUNDS[1].kit, "not the enemy sound")
     local c = { TALODAlertText.text:GetTextColor() }
-    check(math.abs(c[1] - ns.Alerts.NOTICE_COLOR[1]) < 0.01 and math.abs(c[1] - ns.GetColor("danger")[1]) > 0.1, "its own tone")
+    local acc, d = ns.Style.COLORS.accent, ns.GetColor("danger")
+    check(math.abs(c[2] - acc[2]) < 0.01 and (math.abs(c[2] - d[2]) > 0.1 or math.abs(c[3] - d[3]) > 0.1), "its own tone: the accent")
     check(printed("a wishlist item dropped"), "a chat line")
     closeLoot()
     -- Again at once: rate-limited.
@@ -283,7 +305,9 @@ scenarios.loot_core_seen_record = function()
     closeLoot()
     check(L.Kills(639) == 2, "no source API: nothing recorded")
     local lines = ns.Loot.ProbeLines()
-    check(lines[#lines]:find("0 sources", 1, true) and lines[1]:find("proficiency", 1, true), "probe lines")
+    local window
+    for _, l in ipairs(lines) do if l:find("0 sources", 1, true) then window = true end end
+    check(window and lines[1]:find("proficiency", 1, true), "probe lines")
 end
 
 scenarios.loot_core_seen_cleanup = function()
@@ -345,10 +369,10 @@ scenarios.loot_core_tooltip_sections = function()
     check(trash:find(ns.ColorCode("unknown") .. "?", 1, true), "an unknown chance is ? in the unknown tone")
     check(plain(quest):find("(game)", 1, true) and plain(quest):find("done", 1, true), "quest name and state from the game")
     -- Each line follows its setting.
-    TALODDB.lootTipSource, TALODDB.lootTipQuests, TALODDB.lootTipWish = false, false, false
+    TALODDB.lootTipSource, TALODDB.lootTipQuests, TALODDB.lootTipWish, TALODDB.lootTipGain = false, false, false, false
     rec = Recorder()
     Tip.ItemLines(rec, 7719)
-    check(#rec.lines == 0, "all three off: nothing, not even the header")
+    check(#rec.lines == 0, "all four off: nothing, not even the header")
     TALODDB.lootTipQuests = true
     rec = Recorder()
     Tip.ItemLines(rec, 7719)
@@ -359,9 +383,9 @@ scenarios.loot_core_tooltip_sections = function()
     rec = Recorder()
     Tip.ItemLines(rec, 7719)
     check(#rec.lines == 0, "no data, nothing seen: nothing")
-    -- No gain line in this version; the gain is unknown, never 0.
+    -- The gain line (loot-gain) has its own scenarios (scenarios_loot_gains.lua).
     check(L.Gain(7719) == ns.UNKNOWN and tostring(L.Gain(1)) == "?", "gain is ? (no simulator yet)")
-    check(L.Fingerprint() == nil, "no fingerprint yet")
+    check(L.Fingerprint() == ns.Sim.Fingerprint(), "the fingerprint is the simulator's")
 end
 
 ---------------------------------------------------------------------------
@@ -414,7 +438,7 @@ scenarios.loot_core_item_menu = function()
     DressUpItemLink = function() dressed = dressed + 1 end
     SendChatMessage = function() sent = sent + 1 end
     local menu = L.ItemMenu(nil, 7719)
-    check(menu.title == ITEMS[7719] and #menu.items == 4, "four entries")
+    check(menu.title == ITEMS[7719] and #menu.items == 5, "five entries (Simulate this item in Release B)")
     local by = {}
     for _, it in ipairs(menu.items) do by[it.label] = it end
     by["Link in chat"].pick()
@@ -542,7 +566,8 @@ scenarios.loot_core_commands = function()
     -- The page's place: Character, after Professions.
     local page = ns.Nav.Page("loot")
     check(page and page.group == "Character" and page.module == "LootUI", "Character > Loot")
-    check(#page.tabs == 4 and page.tabs[1].views[2] == "All upgrades" and page.tabs[2].views[2] == "Raids", "tabs and views")
+    check(#page.tabs == 5 and page.tabs[1].views[2] == "All upgrades" and page.tabs[2].views[2] == "Raids"
+        and page.tabs[4].key == "bis" and page.tabs[4].views[3] == "Planner", "tabs and views")
     check(not ns.Nav.Hidden(page), "listed once its module is there")
     -- Help lists the page's commands.
     local lines = Cmd.HelpLines("loot")
@@ -614,7 +639,7 @@ scenarios.loot_core_reload_without_files = function()
         for k, v in pairs(t) do o[k] = copy(v) end
         return o
     end
-    local ns = boot(16001, { db = copy(saved), without = { "Loot.lua", "LootUI.lua", "LootData.lua" } })
+    local ns = boot(16001, { db = copy(saved), without = { "Loot.lua", "LootUI.lua", "LootData.lua", "LootBis.lua" } })
     check(ns.Loot == nil and ns.LootUI == nil, "the new files are not loaded")
     -- Stores untouched, settings kept.
     local d = TALODDB

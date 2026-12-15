@@ -1603,10 +1603,13 @@ local function ReadItemResults(key)
         if unit and (not low or unit < low) then low = unit end
         ladder[#ladder + 1] = { unit, count, owner, own and true or false }
     end
-    local hadBids = Prices.RecordBids(id, bids, "modern")
+    -- Whether the game says the result list is whole: bids from a part of it
+    -- are a part too (the cheapest buyout may be on a row not read yet), so
+    -- their saving is unknown until a complete look (Market.Bids).
+    local full = type(AH.HasFullItemSearchResults) == "function" and S.Call(AH.HasFullItemSearchResults, key)
+    local whole = type(AH.HasFullItemSearchResults) ~= "function" or full ~= false
+    local hadBids = Prices.RecordBids(id, bids, "modern", nil, false, nil, not (whole and known))
     if low then
-        local full = type(AH.HasFullItemSearchResults) == "function" and S.Call(AH.HasFullItemSearchResults, key)
-        local whole = type(AH.HasFullItemSearchResults) ~= "function" or full ~= false
         Prices.Record(id, low, (whole and known) and qty or nil, nil, whole and rows or nil, nil, nil, whole and known)
         Prices.RecordLadder(id, ladder, full == false or not known, nil, true)
         return 1

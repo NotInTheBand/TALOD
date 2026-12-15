@@ -6,6 +6,149 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.46.0", d = "2026-12-14", from = "0.45.0", text = [[
+Needs a game restart (new files).
+
+### Added
+
+- **Guild bank gifts:** Settings › Guild › Roster › "Keep guild bank gifts for the export" keeps a record of the gold and items your guild's members put in the guild bank, for your guild's site to count. It reads the guild bank window's logs while the window is open. Guilds that keep their bank on a character turn on "This character is the guild's bank" on that character: gold and items members mail it (counted when you take them) and trades where it gives nothing back count as gifts. Only members on your roster count, never your own characters, COD letters or returned letters. Off by default, and nothing is sent anywhere.
+
+### Changed
+
+- **Loot, All upgrades:** while Run my gains updates the list, it keeps each row in place and redraws only the rows on screen, so the game stays smoother.]] },
+    { v = "0.45.0", d = "2026-12-13", from = "0.44.0", text = [[
+Needs a full game restart (new files). After a `/reload` without a restart the rest of {name} works as before, but gains
+stay `?`, and Best in Slot and its key binding are missing until you restart the game.
+
+### Added
+
+
+- **Damage simulator.** {name} plays out a fight against a target dummy with your own character (your stats, weapons,
+  talents, the ranks you know, your set bonuses and racials) to work out your damage per second and what an item would
+  change. It runs a little each frame, only when asked, and waits while you are in combat. Settings › Loot › Simulator
+  sets its speed (smooth, fast, turbo).
+- **Every class:** Arms and Fury warriors; Combat, Assassination and Subtlety rogues (with your poisons);
+  Marksmanship, Beast Mastery and Survival hunters (with your pet, or a stand-in of your level when none is out);
+  Fire, Frost and Arcane mages; Affliction, Destruction and Demonology warlocks (your Imp fights too); Shadow priests;
+  Retribution paladins; Enhancement and Elemental shamans; Feral (Cat Form) and Balance druids. Tank and healer specs
+  get a result of their damage, marked "damage only". Casters and paladins spend mana as you would, so Intellect and
+  Spirit show what they are worth for you.
+- **Gains for you everywhere.** Every gear item shows what it gains you: your simulated DPS change as a percentage,
+  with its error. Until an item has its own simulation, the number is estimated from your stat weights and marked ≈.
+  When nothing can tell (a stat the game hides, an item not loaded yet), it shows `?`, never 0. Rings, trinkets and
+  one-hand weapons are compared against the weaker of your pair, and show `?` while one of the pair is unknown.
+- **Set bonuses count.** A gain that breaks or completes a set bonus says so ("breaks your 3-piece bonus"); a bonus
+  the simulator cannot play out says "effect not counted".
+- **Buffs:** results use None (your own gear: your current buffs are taken off), Your current buffs, Raid ready (a
+  typical set for your role and faction) or Custom, with switches for flasks, elixirs, food, weapon oils and stones,
+  scrolls, potions, world buffs, party buffs and target debuffs, under the game's stacking rules. Every result names
+  the buffs it used.
+- **For you ranks by gain.** The banner names the place with the most gain to expect per run, Next upgrades shows the
+  best item per slot with where it drops, All upgrades is sorted by expected gain, and dungeon cards count their
+  upgrades. A status line shows what the simulator is doing, with **Run my gains**. Your gains run by themselves
+  after the login warm-up, out of combat, and again after a gear change, when your gear has none yet (a setting).
+- **Simulate this item** in every item menu: works out that one item's gain and opens Best in Slot › Your gear with it
+  compared against what you wear. Nothing is equipped.
+- **New tab: Loot › Best in Slot** (`{cmd} bis`): your best gear for your level on one paper doll.
+  - **Sheet:** the set with each slot's gain and the total over what you wear; it says how items are rated.
+  - **Your gear:** your DPS and its error, each ability's share, your stat priority, what the simulator read from the
+    game, and the options every run uses (target level, fight length, front or behind, buffs). **Check against your
+    own DPS**: type what a meter showed you, or compare with your last fight where the game's damage meter answers.
+    When the last two checks miss by more than 10%, results are labelled **rough**.
+  - **Planner:** pick any item for any slot, simulate the set and compare Set 1, Set 2, what you wear and Best in Slot
+    side by side, each with its own planned talents.
+  - **Run BiS search:** rates every item from the places the filter allows, simulates the best per slot, then the
+    whole set. It pauses in combat; a small progress bar with Stop shows while the page is closed (a setting).
+- **Gain line in item tooltips**, a Gain column on Auction House › Prices, and a read-only **note beside loot
+  rolls**: whether the item is an upgrade for you and by how much, what it would replace, and a suggestion
+  (Need, Greed, Greed or pass, or Your call; `?` when it cannot tell). It never rolls for you.
+- **Upgrades only** on the Journal, Open world, the Wishlist and search results: drops whose gain is unknown are hidden
+  and counted, never passed as upgrades. The Wishlist has **Add my BiS**.
+- **Journal quests** show their status (in your log, ready to turn in, done, available, or locked and why) and their
+  chain, with **Mark giver**, **Mark turn-in** and **Mark next step**. A boss's model shows beside its heading.
+- **Search results** have a list per category (items, mobs, quests, instances, zones) with its own columns and
+  filters; open-world mobs can be searched.
+- **Gear:** right-click a slot in Gear › Gear for its upgrades; Gear › Ledger shows the gain predicted for an item next
+  to what your sheet really gained.
+- **Dungeon entrances on the world map:** each dungeon and raid entrance gets the game's entrance icon on its zone
+  map. Hover it for the level, what is in it for you and your wishlist; click to open it in Loot › Journal (a shared
+  entrance, like Scarlet Monastery, lists its wings); right-click to mark the entrance. After Mark entrance the pin
+  pulses while the map shows that zone. In combat the map is left alone and only the Loot page opens. On by default:
+  Settings › Loot › Map, or Home › On screen.
+- **Settings › Loot › Rate items by** (simulator or stat weights), with a one-time note on Home.
+- **Commands:** `{cmd} bis [sheet|gear|planner]`, `{cmd} loot sim [gear|bis|stop]`, `{cmd} loot export` (your
+  character as the simulator sees it, to copy). New key binding **Best in Slot**.
+- **`{cmd} probe`** reports what your game answers for the simulator, quests, the boss model and the damage meter.
+
+### Fixed
+
+- **Loot › Journal:** clicking items in a large dungeon (Uldaman, Scholomance) no longer stutters; only the rows that
+  change are redrawn.
+- **Loot › For you:** Run my gains and the Best in Slot search no longer stutter while they run.]] },
+    { v = "0.44.0", d = "2026-12-13", from = "0.43.2", text = [[
+### Added
+
+- **Settings tour:** a short window that opens once after you log in, walking through the switches most players look at first, the private ones first: keeping guild chat for the export (officers, off by default), the update channel, logging every player you pass, your groups' chat and group announcements; then what may appear on your screen and what is recorded about your own play. Each switch says what it does and changes only when you flip it; Skip leaves everything as it is. Settings › General › Take the tour, or {cmd} intro, opens it again.
+- **Guild › End of day:** the officers' export has its own place in the page list, under Guild, instead of the last tab of Members. {cmd} eod opens it; {cmd} members export still works. Members in a rank that cannot export don't see it in the list.]] },
+    { v = "0.43.2", d = "2026-12-13", from = "0.43.1", text = [[
+### Changed
+
+- **Gold page:** the "Totals are being reworked" notice is gone. Each line now says how its kind was told, deposits
+  count once per auction, and a source opens the items behind it.]] },
+    { v = "0.43.1", d = "2026-12-13", from = "0.43.0", text = [[
+### Fixed
+
+- **Professions › Profit › In my bags:** when you can make more than the Auction House listed, the "from your bags" line
+  now says the Auction House price they count at and how many go to a vendor, so the batch sum can be checked. The header is
+  shorter ("+3s 80c a craft") so it is no longer cut off.
+- **Gold › Overview, the items behind a source:** counts read "gave x9" instead of "-9", and the hover shows money as
+  "1s 32c" like the rest of the page.
+- **Auction House › Sell:** the last tip under "Why this price?" is split in two lines so it is no longer cut off.]] },
+    { v = "0.43.0", d = "2026-12-13", from = "0.42.1", text = [[
+### Added
+
+- **Gold › Overview, where it came from:** click a source (Vendor, Auction, Loot...) to see the items behind it: what
+  you got and gave of each, and the money of the lines it was the only item on, adding up to the source's total.
+  Auction sales name their items from your auction letters. Click an item for its prices.]] },
+    { v = "0.42.1", d = "2026-12-13", from = "0.42.0", text = [[
+### Fixed
+
+- **Gold › Transactions:** each line's tooltip says how its kind was told: the trade window, the letter you took it
+  from, your own action, or a guess from the window that was open. The game never says why money moved.
+- **Bids:** bids from a search the game says is not complete no longer show a saving, since the cheapest buyout may
+  be on a part not read yet.
+- **Deposits in Auction House plans:** an item that does not stack pays at least the minimum deposit for every
+  auction, not once for the lot. Posts that paid only the minimum no longer raise the learned deposit share.
+
+### Changed
+
+- **Where a price comes from, and how old it is:** the usual price shows the day of its newest look, and "old" once
+  that is over 14 days (Prices tab, item tooltips). An Auctionator price shows its day. The loot chat line's Auction
+  House price says "usual", "usual, old", "last look" or "Auctionator". Under an Auctionator price the item
+  tooltip's auctions line says it comes from your own looks.
+- **Gold › Overview:** "Gold by character" shows the day each other character's gold was read.
+- **Craft tracker:** mailbox counts say when the mailbox was last read.]] },
+    { v = "0.42.0", d = "2026-12-13", from = "0.41.0", text = [[
+### Added
+
+- **Worth making?** Professions › Profit › In my bags now compares making each recipe and selling it with selling
+  its materials as they are, both after the Auction House cut, with a "Sure?" tag that says how good the prices are.
+  Pick a recipe for a receipt of the two sums, each price with where it came from. A missing price makes the result
+  `?` and names the item to look up; nothing is guessed.
+- **Craft N:** one press on that receipt starts one craft of everything your bags make, like the profession window's
+  Create with a count. Open the profession window first.
+- **Sell it:** once the craft tracker's recipe is made, Sell it opens Auction House › Sell with what you made picked,
+  and a way back to Profit.
+- **Why this price?** Auction House › Sell shows, for the item you pick, the lowest price now, the usual price, what
+  you get after the cut and the deposit, each with where it came from. You still post with the game's own Create
+  Auction.
+- **Plain words:** hover Usual, After the cut, Deposit, Sell chance or Lowest now for a one-sentence explanation.
+
+### Changed
+
+- **Crafts that pay** on Auction House › Today opens Profit with In my bags on.
+- **Auction House › Sell:** clicking an item shows why its price is what it is (and searches it while the Auction
+  House is open); the Prices button opens its graph.]] },
     { v = "0.41.0", d = "2026-12-13", from = "0.40.1", text = [[
 ### Added
 

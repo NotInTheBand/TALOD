@@ -367,6 +367,7 @@ XV.Try = Try
 -- One session: o = { files, db (text), archive (text), version, iface,
 -- windows = true (open every page), settle = true (until the background work is done) }.
 ---------------------------------------------------------------------------
+XV.SETTLE_TICKS = 100   -- 0.1 s each: 10 s more of play, the same in every settled session
 function XV.Session(o)
     MOCK.iface = o.iface or 11509
     MOCK.metadata = { Version = o.version }
@@ -391,6 +392,8 @@ function XV.Session(o)
     if o.blind then GetRealmName = function() return nil end end
     MOCK.SetGuild()
     MOCK.inGuild = true
+    -- o.setup: Lua run before the addon loads (what the character wears and carries).
+    if o.setup then assert(loadstring(o.setup))() end
     local ns = XV.LoadFiles(o.files)
     XV.Fire("ADDON_LOADED", ADDON_NAME)
     Try("tick", MOCK.Tick, 0.3)
@@ -399,13 +402,16 @@ function XV.Session(o)
     Try("timers", MOCK.RunTimers)
     if o.windows then XV.OpenAll(ns) end
     for _ = 1, 4 do Try("tick", MOCK.Tick, 0.5) end
-    -- o.settle: play on until the background work after login is done (packing included).
-    -- Frames without game time: how many frames that takes (each version's slice
-    -- budget) must not change what is saved (time online counted per day).
-    local n = 0
-    while o.settle and ns.Data and ns.Data.Busy and ns.Data.Busy() and n < 3000 do
-        Try("tick", MOCK.Tick, 0)
-        n = n + 1
+    -- o.settle: play on until the background work after login is done (packing
+    -- included), for the same game time in every settled session. What a session
+    -- adds up per second played (guild chat watched: chatWatch) is compared between
+    -- an old and a new session, so a version with more background work after login
+    -- must not play a longer session than the other.
+    if o.settle then
+        for _ = 1, XV.SETTLE_TICKS do Try("tick", MOCK.Tick, 0.1) end
+        if ns.Data and ns.Data.Busy and ns.Data.Busy() then
+            Note("settle", "background work still running after " .. XV.SETTLE_TICKS / 10 .. " s of play")
+        end
     end
     XV.Fire("PLAYER_LOGOUT")
     GetRealmName = realmName
@@ -416,12 +422,19 @@ function XV.Session(o)
     end
     local stores = {}
     for _, def in ipairs(ns.Store and ns.Store.DEFS or {}) do stores[#stores + 1] = def.key end
+    -- The character's gear records: "snapshots,ledger,acquired".
+    local gear
+    if ns.Gear and ns.Gear.Stats then
+        local ok, s, l, a = pcall(ns.Gear.Stats)
+        if ok then gear = s .. "," .. l .. "," .. a end
+    end
     return {
         stores = stores,
         db = XV.SerializeTop(TALODDB),
         archive = XV.Serialize(_G[ADDON_NAME .. "ArchiveDB"]),
         errors = XV.errors,
         windows = XV.opened or {},
+        gear = gear,
     }
 end
 

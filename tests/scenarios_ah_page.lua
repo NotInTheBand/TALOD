@@ -427,7 +427,7 @@ scenarios.ah_page_title_and_status = function()
     check(M.state.view == "mine" and M.state.mineFilter == "listed", "Your listings card -> My auctions, listed")
     -- Status lines: what Today computes.
     local st = M.PageStatus()
-    check(st and st.text:find("1 listed", 1, true) and st.text:find("1 undercut", 1, true) and st.text:find("deals", 1, true)
+    check(st and st.text:find("1 listed", 1, true) and st.text:find("1 undercut", 1, true) and st.text:find("1 deal", 1, true)
         and st.tone == "bad", "Auction House status: " .. tostring(st and st.text))
     local gs = ns.EconomyUI.PageStatus()
     check(gs and gs.text:find("^Today"), "Gold status: " .. tostring(gs and gs.text))

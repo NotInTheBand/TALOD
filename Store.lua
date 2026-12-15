@@ -521,22 +521,27 @@ function Store.FieldPlan(spec, names, raw)
     return plan
 end
 
+-- One shared function under the pcall (no closure made per record: a page's first open unpacks
+-- thousands). nil when a field is missing.
+local find, sub = string.find, string.sub
+local function UnpackInto(s, plan, dict)
+    local rec, pos = {}, 1
+    for i = 1, plan.n do
+        local bar = find(s, "|", pos, true)
+        if not bar then return nil end
+        local p = plan[i]
+        if p then
+            local text = sub(s, pos, bar - 1)
+            if p[2] then rec[p[1]] = text else rec[p[1]] = Field(text, p[3], dict) end
+        end
+        pos = bar + 1
+    end
+    return rec
+end
+
 function Store.UnpackFields(s, plan, dict)
     if type(s) ~= "string" then return nil end
-    local ok, rec = pcall(function()
-        local rec, pos = {}, 1
-        for i = 1, plan.n do
-            local bar = s:find("|", pos, true)
-            if not bar then error("too few fields", 0) end
-            local p = plan[i]
-            if p then
-                local text = s:sub(pos, bar - 1)
-                if p[2] then rec[p[1]] = text else rec[p[1]] = Field(text, p[3], dict) end
-            end
-            pos = bar + 1
-        end
-        return rec
-    end)
+    local ok, rec = pcall(UnpackInto, s, plan, dict)
     if ok then return rec end
     return nil
 end
@@ -551,11 +556,16 @@ end
 -- only (a packed record points at a place in it); the index is rebuilt from
 -- it per session. Returns intern(text) -> place.
 local dictIndex = setmetatable({}, { __mode = "k" })
-local function DictIndex(list)
+-- step (optional): called every 128 texts (a background packing job: Data.Step), so a
+-- dictionary of a thousand links is not one stretch. The index is kept only once whole.
+local function DictIndex(list, step)
     local index = dictIndex[list]
     if not index then
         index = {}
-        for i, text in ipairs(list) do if type(text) == "string" and index[text] == nil then index[text] = i end end
+        for i, text in ipairs(list) do
+            if type(text) == "string" and index[text] == nil then index[text] = i end
+            if step and i % 128 == 0 then step() end
+        end
         dictIndex[list] = index
     end
     return index
@@ -571,8 +581,8 @@ function Store.FieldToken(v, list)
     return Token(v, nil, 0)
 end
 
-function Store.Interner(list)
-    local index = DictIndex(list)
+function Store.Interner(list, step)
+    local index = DictIndex(list, step)
     return function(text)
         local i = index[text]
         if not i then
@@ -1779,6 +1789,24 @@ Store.DEFS = {
                 for _, s in pairs(list) do add(tonumber((s:match("|n(%d+)$"))), 1) end
             end
         end },
+    -- The simulator's results (Sim.lua), per character: packed strings per gear
+    -- fingerprint, each naming the model version that made it. v1; never
+    -- migrated: a format change raises `floor` and the results are made again.
+    { key = "lootSim", scope = "char", label = "Simulator results", version = 1, floor = 1,
+        check = function(d)
+            d = Map("lootSim", "lootSim", d, Tab, "not a character's results")
+            for name, c in pairs(d or {}) do
+                local p = "lootSim." .. name
+                for _, k in ipairs({ "runs", "gains", "weights", "bis" }) do
+                    c[k] = Map("lootSim", p .. "." .. k, c[k], Str, "not a packed result")
+                end
+                c.checks = List("lootSim", p .. ".checks", c.checks, Str, "not a check")
+                c.order = List("lootSim", p .. ".order", c.order, Str, "not a fingerprint")
+            end
+            return d
+        end,
+        count = function(d) local n = 0 for _, c in pairs(d) do n = n + CountMap(c.runs) + CountMap(c.gains) end return n end,
+        byChar = function(d, add) ByName(d, add) end },
 }
 
 local BY_KEY = {}

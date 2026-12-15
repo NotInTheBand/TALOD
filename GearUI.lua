@@ -169,7 +169,7 @@ local function BuildSnapshots(parent)
     v.itemsCard:SetWidth(330)
     v.items = List(v.itemsCard.content, { labelWidth = 64, colWidths = { 34 }, onClick = function(item)
         if item.slot and ns.Enhance then ns.Enhance.ShowSlot(item.slot) end
-    end })
+    end, menu = function(item, row) return UI.SlotMenu(item, row) end })
 
     v.statsCard = Card(v, "Character stats")
     v.statsCard:SetPoint("TOPLEFT", v.itemsCard, "TOPRIGHT", 10, 0)
@@ -235,10 +235,10 @@ local function BuildSnapshots(parent)
                 local ilvl = ItemLevel(link)
                 if link then filled = filled + 1 end
                 if ilvl and id ~= 4 and id ~= 19 then ilvlSum, ilvlCount = ilvlSum + ilvl, ilvlCount + 1 end
-                local changed = b and b.items[id] ~= link
+                local changed = b and not ns.SameItem(b.items[id], link)
                 items[#items + 1] = {
                     slot = id, label = slotName, link = link, icon = link and (icon or 134400) or EmptySlotIcon(id), iconEmpty = not link,
-                    text = link or (HEX.dim .. "empty|r"),
+                    text = Gear.LinkText(link) or (HEX.dim .. "empty|r"),
                     cols = { ilvl and (HEX.muted .. ilvl .. "|r") or "" },
                     accent = changed and COLORS.compare or nil,
                     tooltip = function(owner)
@@ -296,7 +296,7 @@ local function LedgerChangeRow(ch)
     local src = Gear.SourceText(ch.src)
     return {
         label = Gear.SLOT_NAMES[ch.slot] or tostring(ch.slot), link = ch.new, icon = icon or 134400, iconEmpty = ch.new == nil,
-        text = (ch.new or (HEX.dim .. "removed|r")) .. (ch.old and ("  " .. HEX.muted .. "replaced|r " .. ch.old) or ""),
+        text = (Gear.LinkText(ch.new) or (HEX.dim .. "removed|r")) .. (ch.old and ("  " .. HEX.muted .. "replaced|r " .. Gear.LinkText(ch.old)) or ""),
         tooltip = function(owner)
             if ch.new then ShowItemTooltip(owner, ch.new, src and { { "Got it: " .. src, "source" } } or nil)
             elseif ch.old then ShowItemTooltip(owner, ch.old) end
@@ -366,6 +366,7 @@ local function BuildLedger(parent)
     v.card:SetAllPoints()
     v.card.sub:SetText("Measured: your character sheet right before and after.  Tooltips: the items' own stats (buffs do not change these).")
     v.list = List(v.card.content, { labelWidth = 70, search = true, time = true, hint = "Search items, slots, sources...",
+        onClick = function(item) if item.link then UI.OpenLedgerItem(item.link) end end,
         menu = function(item, row) return item.link and ns.Utils.LootMenu(row, item.link) or nil end })
 
     function v:Footer() return "Hover an item for its tooltip and where it came from; hover Measured for every stat." end
@@ -386,7 +387,7 @@ local function BuildLedger(parent)
                 return { count = #ledger }
             end,
         })
-        self.card.title:SetText("Ledger  " .. HEX.muted .. (data.count and (data.count .. " entries") or "…") .. "|r")
+        self.card.title:SetText("Ledger  " .. HEX.muted .. (data.count and ns.Plural(data.count, "entry", "entries") or "…") .. "|r")
     end
     return v
 end
@@ -741,8 +742,8 @@ local function BuildProgress(parent)
         end
         grid:SetHeight(math.max(1, y))
         self.overview.title:SetText("All stats  " .. HEX.muted .. "level " .. tostring(last.level or "?") .. "|r")
-        self.overview.sub:SetText(string.format("%d snapshots since %s  ·  change since the first one  ·  click a stat for its chart",
-            #snaps, date("%b %d", first.t)))
+        self.overview.sub:SetText(string.format("%s since %s  ·  change since the first one  ·  click a stat for its chart",
+            ns.Plural(#snaps, "snapshot"), date("%b %d", first.t)))
     end
 
     function v:Footer()
@@ -755,7 +756,8 @@ local function BuildProgress(parent)
     function v:Refresh()
         -- Every snapshot decoded (up to 500): in the background when not yet.
         local c = CharData()
-        if c and not Gear.ListKept(c, "snapshots", function() if UI.IsShown() and state.view == "progress" then UI.Refresh() end end) then
+        -- The redraw for the decoded list: in a frame of its own, not the one of the job's last slice.
+        if c and not Gear.ListKept(c, "snapshots", function() if UI.IsShown() and state.view == "progress" then (UI.RefreshNext or UI.Refresh)() end end) then
             self.overview:Show()
             self.detail:Hide()
             for _, t in ipairs(self.tiles) do t:Hide() end
@@ -963,7 +965,7 @@ local function BuildProgress(parent)
         local e = c and EntryFor(c, s)
         if e then
             for _, ch in ipairs(e.changes or {}) do
-                lines[#lines + 1] = (Gear.SLOT_NAMES[ch.slot] or "?") .. ": " .. (ch.new or "removed") .. (ch.old and ("  replaced " .. ch.old) or "")
+                lines[#lines + 1] = (Gear.SLOT_NAMES[ch.slot] or "?") .. ": " .. (Gear.LinkText(ch.new) or "removed") .. (ch.old and ("  replaced " .. Gear.LinkText(ch.old)) or "")
             end
             if e.talentsAfter then lines[#lines + 1] = "Talents " .. (e.talentsBefore or "?") .. " -> " .. e.talentsAfter end
             if e.delta then lines[#lines + 1] = Gear.DeltaText(e.delta, 6) end
@@ -997,6 +999,27 @@ local function SourceRow(a)
         tooltip = function(owner) ShowItemTooltip(owner, a.link, src and { { "Got it: " .. src, "source" } } or nil) end }
 end
 
+-- Gear's links into the Loot page (guarded: the page may not be loaded yet).
+-- A slot: Loot › For you › All upgrades for it; a new item: its detail with
+-- the gain the simulator predicted against what this ledger measured.
+function UI.SlotMenu(item, row)
+    if not item.slot then return nil end
+    local spec = item.link and ns.Utils.LootMenu(row, item.link) or nil
+    local L = ns.Loot
+    if not (L and L.Open and ns.LootUI) then return spec end
+    spec = spec or { title = item.label or "Slot", items = {} }
+    table.insert(spec.items, 1, { label = "Upgrades for this slot", pick = function() L.Open("foryou", "All upgrades", { slot = item.slot }) end,
+        tooltip = { "Upgrades for this slot", "Loot › For you › All upgrades, filtered to " .. tostring(item.label or "this slot") .. "." } })
+    return spec
+end
+
+function UI.OpenLedgerItem(link)
+    local L = ns.Loot
+    local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+    if not (id and L and L.Open and ns.LootUI) then return false end
+    return L.Open(nil, nil, { item = id, ledger = true })
+end
+
 local function BuildSources(parent)
     local v = CreateFrame("Frame", nil, parent)
     v:SetAllPoints()
@@ -1004,8 +1027,11 @@ local function BuildSources(parent)
     v.card:SetAllPoints()
     v.card.sub:SetText("New gear in your bags, with the window you had open when it arrived.")
     v.list = List(v.card.content, { labelWidth = 92, colWidths = { 330 }, search = true, time = true, hint = "Search items, sources...",
+        onClick = function(item) if item.link then UI.OpenLedgerItem(item.link) end end,
         menu = function(item, row) return item.link and ns.Utils.LootMenu(row, item.link) or nil end })
-    function v:Footer() return "Items you already had when the ledger started are not listed." end
+    function v:Footer()
+        return "Items you already had when the ledger started are not listed." .. (ns.LootUI and "  Click: its gain, predicted against measured." or "")
+    end
     function v:Refresh()
         local data = ns.Data.List(self.list, {
             name = "gear:sources", sources = { "gear" }, key = state.char, row = SourceRow, empty = "Nothing yet.", soon = true,
@@ -1016,7 +1042,7 @@ local function BuildSources(parent)
                 return { count = #acquired }
             end,
         })
-        self.card.title:SetText("Sources  " .. HEX.muted .. (data.count and (data.count .. " items") or "…") .. "|r")
+        self.card.title:SetText("Sources  " .. HEX.muted .. (data.count and ns.Plural(data.count, "item") or "…") .. "|r")
     end
     return v
 end
@@ -1089,79 +1115,112 @@ local function NewPage(M, P)
         state.tabView[tabOf[key]] = key
     end
 
-    local function Build()
-        local navKey = P.key
-        if P.oldNav and not (ns.Nav and ns.Nav.Page and ns.Nav.Page(P.key)) then navKey = P.oldNav end
-        frame = Style.Window(ns.FRAME .. P.frame, P.title, nil, nil,
-            { nav = navKey, settings = P.settings, section = "Character", hidden = true })
-        local top = Style.M.titleBar or 38
-
-        frame.charButton = Button(frame, "", 200, function(_, button)
-            local chars = Characters()
-            if #chars == 0 then return end
-            local i = 1
-            for n, key in ipairs(chars) do if key == state.char then i = n end end
-            i = i + (button == "RightButton" and -1 or 1)
-            if i > #chars then i = 1 elseif i < 1 then i = #chars end
-            state.char = chars[i]
-            if P.onChar then P.onChar() end
-            M.Refresh()
-        end, "Your characters with saved data. Left-click: next. Right-click: previous.")
-        Style.AttachDropdown(frame.charButton, function()
-            local list = {}
-            for _, key in ipairs(Characters()) do list[#list + 1] = { key = key, label = key } end
-            return Style.ChoiceItems(list, state.char, function(key)
-                state.char = key
-                if P.onChar then P.onChar() end
-                M.Refresh()
-            end)
-        end)
-        frame.header:Add(frame.charButton)
-        if P.header then P.header(frame, M) end
-
-        local tabHolder = CreateFrame("Frame", nil, frame)
-        tabHolder:SetPoint("TOPLEFT", PAD, -(top + 6))
-        tabHolder:SetPoint("TOPRIGHT", -PAD, -(top + 6))
-        tabHolder:SetHeight(26)
-        local defs = {}
-        for _, tab in ipairs(P.tabs) do defs[#defs + 1] = { key = tab.key, label = tab.label } end
-        frame.tabs = Style.Tabs(tabHolder, defs, function(key)
-            Select(state.tabView[key] or firstOf[key])
-            M.Refresh()
-        end)
-        frame.viewSwitch = {}
-        for _, tab in ipairs(P.tabs) do
-            if tab.views then
-                local sw = Style.Views(tabHolder, tab.views, function(key) Select(key) M.Refresh() end)
-                sw:SetPoint("TOPRIGHT", 0, -3)
-                sw:Hide()
-                frame.viewSwitch[tab.key] = sw
+    -- The views, each built once. The prebuild after login steps between them (one
+    -- view a slice); a window opened before it is through builds the rest at once.
+    -- After the window itself: the page's header extras, then the views.
+    local headerDone
+    local function BuildViews(stepped)
+        if ns.Nav and ns.Nav.EnsureRail and frame and not frame.navRail then
+            ns.Nav.EnsureRail(frame)
+            if stepped then ns.Data.Step() end
+        end
+        if not headerDone then
+            headerDone = true
+            if P.header then P.header(frame, M) end
+            if stepped then ns.Data.Step() end
+        end
+        -- A pause before each view (Data.Step's expect: a view starts a slice of its own).
+        for _, def in ipairs(builders) do
+            if not views[def.key] then
+                if stepped then ns.Data.Step(ns.Data.VIEW_MS) end
+                views[def.key] = def.build(frame.body)
             end
         end
-        local tabLine = Style.HLine(frame)
-        tabLine:SetPoint("TOPLEFT", PAD, -(top + 32))
-        tabLine:SetPoint("TOPRIGHT", -PAD, -(top + 32))
+    end
 
-        local body = CreateFrame("Frame", nil, frame)
-        body:SetPoint("TOPLEFT", PAD, -(top + 42))
-        body:SetPoint("BOTTOMRIGHT", -PAD, 40)
-        frame.body = body
-        -- Built after login a view at a time (Data.Step pauses only between views in
-        -- the prebuild job; the window's Show runs the rest first if it opens meanwhile).
-        for _, def in ipairs(builders) do
-            ns.Data.Step(ns.Data.VIEW_MS)
-            views[def.key] = def.build(body)
-        end
+    -- The window in pieces, each built once: the prebuild after login steps between them; a window
+    -- opened before it is through builds the rest at once (Build() again: the done pieces are skipped).
+    local pieces = {}
+    local function Piece(key, fn, stepped)
+        if pieces[key] then return end
+        pieces[key] = true
+        fn()
+        if stepped then ns.Data.Step() end
+    end
+    local function Build(stepped)
+        local top = Style.M.titleBar or 38
+        Piece("window", function()
+            local navKey = P.key
+            if P.oldNav and not (ns.Nav and ns.Nav.Page and ns.Nav.Page(P.key)) then navKey = P.oldNav end
+            frame = Style.Window(ns.FRAME .. P.frame, P.title, nil, nil,
+                { nav = navKey, settings = P.settings, section = "Character", hidden = true })
+        end, stepped)
+        Piece("char", function()
 
-        frame.footer = Text(frame, "GameFontDisableSmall")
-        frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 15)
-        frame.footer:SetPoint("RIGHT", -170, 0)
-        frame.action = Button(frame, "", 140, function()
-            local view = views[state.view]
-            if view and view.FooterAction then view:FooterAction() end
-        end)
-        frame.action:SetPoint("BOTTOMRIGHT", -PAD, 10)
-        frame:HookScript("OnShow", function() M.Refresh() end)
+            frame.charButton = Button(frame, "", 200, function(_, button)
+                local chars = Characters()
+                if #chars == 0 then return end
+                local i = 1
+                for n, key in ipairs(chars) do if key == state.char then i = n end end
+                i = i + (button == "RightButton" and -1 or 1)
+                if i > #chars then i = 1 elseif i < 1 then i = #chars end
+                state.char = chars[i]
+                if P.onChar then P.onChar() end
+                M.Refresh()
+            end, "Your characters with saved data. Left-click: next. Right-click: previous.")
+            Style.AttachDropdown(frame.charButton, function()
+                local list = {}
+                for _, key in ipairs(Characters()) do list[#list + 1] = { key = key, label = key } end
+                return Style.ChoiceItems(list, state.char, function(key)
+                    state.char = key
+                    if P.onChar then P.onChar() end
+                    M.Refresh()
+                end)
+            end)
+            frame.header:Add(frame.charButton)
+        end, stepped)
+        Piece("tabs", function()
+            local tabHolder = CreateFrame("Frame", nil, frame)
+            tabHolder:SetPoint("TOPLEFT", PAD, -(top + 6))
+            tabHolder:SetPoint("TOPRIGHT", -PAD, -(top + 6))
+            tabHolder:SetHeight(26)
+            local defs = {}
+            for _, tab in ipairs(P.tabs) do defs[#defs + 1] = { key = tab.key, label = tab.label } end
+            frame.tabs = Style.Tabs(tabHolder, defs, function(key)
+                Select(state.tabView[key] or firstOf[key])
+                M.Refresh()
+            end)
+            frame.viewSwitch = {}
+            for _, tab in ipairs(P.tabs) do
+                if tab.views then
+                    local sw = Style.Views(tabHolder, tab.views, function(key) Select(key) M.Refresh() end)
+                    sw:SetPoint("TOPRIGHT", 0, -3)
+                    sw:Hide()
+                    frame.viewSwitch[tab.key] = sw
+                end
+            end
+            local tabLine = Style.HLine(frame)
+            tabLine:SetPoint("TOPLEFT", PAD, -(top + 32))
+            tabLine:SetPoint("TOPRIGHT", -PAD, -(top + 32))
+
+        end, stepped)
+        Piece("body", function()
+            local body = CreateFrame("Frame", nil, frame)
+            body:SetPoint("TOPLEFT", PAD, -(top + 42))
+            body:SetPoint("BOTTOMRIGHT", -PAD, 40)
+            frame.body = body
+
+            frame.footer = Text(frame, "GameFontDisableSmall")
+            frame.footer:SetPoint("BOTTOMLEFT", PAD + 2, 15)
+            frame.footer:SetPoint("RIGHT", -170, 0)
+            frame.action = Button(frame, "", 140, function()
+                local view = views[state.view]
+                if view and view.FooterAction then view:FooterAction() end
+            end)
+            frame.action:SetPoint("BOTTOMRIGHT", -PAD, 10)
+            frame:HookScript("OnShow", function() M.Refresh() end)
+        end, stepped)
+        BuildViews(stepped)
     end
 
     function M.Refresh()
@@ -1191,7 +1250,7 @@ local function NewPage(M, P)
 
     -- view: a tab key, a builder key or an old view key to open on.
     function M.Show(view, viewKey)
-        if not frame then Build() end
+        Build()
         Select(M.Resolve(view, viewKey))
         frame:Show()
         M.Refresh()
@@ -1206,7 +1265,7 @@ local function NewPage(M, P)
     -- The page list's entry point: tab and view as `ui_map` names them (the
     -- part after the slash, or the label), arg what the page selects in it.
     function M.ShowPage(tabKey, viewKey, arg)
-        if not frame then Build() end
+        Build()
         local key = tabKey and M.Resolve(tabKey, viewKey) or state.view
         Select(key)
         if arg ~= nil and P.arg then P.arg(state.view, arg) end
@@ -1224,7 +1283,7 @@ local function NewPage(M, P)
 
     ns.Data.Window(M, P.sources, {
         shows = P.shows,
-        prebuild = function() if not frame then Build() end end,
+        prebuild = function() Build(true) end,
         warm = function() for _, fn in ipairs(warmers) do fn() end end,
     })
     return M
@@ -1307,7 +1366,7 @@ function UI.PageStatus()
         n, last = #list, list[#list]
     end
     if type(last) ~= "table" then return nil end
-    return { text = string.format("Level %s  ·  %d snapshots  ·  last %s", tostring(last.level or "?"), n, Date(last.t)), tone = "plain" }
+    return { text = string.format("Level %s  ·  %s  ·  last %s", tostring(last.level or "?"), ns.Plural(n, "snapshot"), Date(last.t)), tone = "plain" }
 end
 
 ---------------------------------------------------------------------------

@@ -294,7 +294,7 @@ scenarios.audit_slash = function()
     check(ns.Cmd.Resolve("irs") == nil, "no irs alias")
 end
 
--- Auditor (guild-trust-3 leftover): sudden-gold jumps compare only looks you
+-- Sudden-gold jumps compare only looks you
 -- took (inspects, your own), never a member's shared looks, so shared looks
 -- in between cannot hide a jump; and shared looks have a cap of their own,
 -- so many of them never push your inspects out.

@@ -36,6 +36,13 @@ scenarios.perf1_loot_open_reads_names_only = function()
     end
     ns.Nav.Go("loot")
     for _ = 1, 50 do MOCK.Tick(0.016) end
+    -- The rebuilt page lists quests on the Journal's places (an instance's quests): every
+    -- instance's page once.
+    for _, inst in ipairs(L.Instances and L.Instances() or {}) do
+        ns.LootUI.ShowInstance(inst.id)
+        for _ = 1, 20 do MOCK.Tick(0.016) end
+        for _ = 1, 400 do if not ns.Data.Busy() then break end MOCK.Tick(0.016) end
+    end
     L.Quest, L.Creature, L.QuestInfo = quest, creature, info
     check(quests > 50, "the first open lists quests (the case this guards): " .. quests)
     check(forTitle == 0, "no quest decoded whole for a row's title (it reads only the name): " .. forTitle)

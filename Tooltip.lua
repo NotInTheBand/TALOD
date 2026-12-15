@@ -72,10 +72,12 @@ end
 local Unwrap
 function Tip.Open(owner, anchor)
     Unwrap()
-    local onRow = anchor == nil and type(owner) == "table" and owner.tipRow == true
+    -- anchor "ROW": a list row's tooltip whatever its owner says (the Loot page's item rows).
+    local onRow = anchor == "ROW" or (anchor == nil and type(owner) == "table" and owner.tipRow == true)
     GameTooltip:SetOwner(owner, onRow and "ANCHOR_NONE" or anchor or "ANCHOR_RIGHT")
     local t = Bind(GameTooltip, true)
     t.rowOwner = onRow and owner or nil
+    t.gainId = nil   -- set by the item tooltip's gain section when it writes the gain
     return t
 end
 
@@ -454,7 +456,13 @@ function Tip.HookItems()
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
             local id = type(data) == "table" and ns.Secret.Value(data.id) or nil
-            if tooltip == GameTooltip or tooltip == ItemRefTooltip then pcall(Tip.ItemLines, tooltip, id) end
+            if tooltip == GameTooltip or tooltip == ItemRefTooltip then
+                -- Counted in the addon's share of the frame (/talod perf frames).
+                local D = ns.Data
+                local spend = D and D.SpendBegin and D.SpendBegin()
+                pcall(Tip.ItemLines, tooltip, id)
+                if spend ~= nil then D.SpendEnd(spend) end
+            end
         end)
         return
     end
@@ -462,12 +470,54 @@ function Tip.HookItems()
     for _, tip in ipairs({ GameTooltip, ItemRefTooltip }) do
         if tip and tip.HookScript then
             tip:HookScript("OnTooltipSetItem", function(self)
+                local D = ns.Data
+                local spend = D and D.SpendBegin and D.SpendBegin()
                 local _, link = self:GetItem()
                 local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
                 pcall(Tip.ItemLines, self, id)
+                if spend ~= nil then D.SpendEnd(spend) end
             end)
         end
     end
+end
+
+---------------------------------------------------------------------------
+-- Reading an item's lines without showing anything: a hidden tooltip of our
+-- own (never shown, never hooked), for a client with no C_TooltipInfo (the
+-- simulator's "Equip:" lines on Classic Era). { { leftText, rightText }, ... },
+-- nil when it cannot be read, nil + true when a line was secret.
+---------------------------------------------------------------------------
+local scanner
+function Tip.ScanItemLines(itemId)
+    if type(CreateFrame) ~= "function" or not WorldFrame or not itemId then return nil end
+    local name = ns.FRAME .. "ScanTooltip"
+    if not scanner then
+        local ok, frame = pcall(CreateFrame, "GameTooltip", name, nil, "GameTooltipTemplate")
+        if not ok or type(frame) ~= "table" or not frame.SetHyperlink or not frame.NumLines then return nil end
+        scanner = frame
+    end
+    local ok = pcall(function()
+        scanner:SetOwner(WorldFrame, "ANCHOR_NONE")
+        scanner:ClearLines()
+        scanner:SetHyperlink("item:" .. itemId)
+    end)
+    if not ok then return nil end
+    local S = ns.Secret
+    local okN, n = pcall(scanner.NumLines, scanner)
+    n = okN and type(n) == "number" and n or 0
+    local lines = {}
+    for i = 1, n do
+        local l, r = _G[name .. "TextLeft" .. i], _G[name .. "TextRight" .. i]
+        local lt = l and l.GetText and l:GetText()
+        local rt = r and r.GetText and r:GetText()
+        if S and (S.IsSecret(lt) or S.IsSecret(rt)) then
+            scanner:Hide()
+            return nil, true
+        end
+        lines[i] = { leftText = lt, rightText = rt }
+    end
+    scanner:Hide()
+    return lines
 end
 
 ns.RegisterModule("Tooltip", {

@@ -7,8 +7,9 @@ private key can make a signature, and it never leaves this machine.
     python tools/release_sign.py keygen    # once: new key pair; public half into Release.lua
     python tools/release_sign.py sign-package   # BY HAND ONLY (SIGN_RELEASE.cmd): sign the built zip for upload
     python tools/release_sign.py verify [zip]   # check a signed zip (default: this version's) as the addon would
-    python tools/release_sign.py guard     # scan the repository for the private key (also --staged, --push)
-    python tools/release_sign.py install-hooks   # git pre-commit / commit-msg / pre-push hooks (with the guard)
+    python tools/release_sign.py guard     # scan the repository for the private key; also that the hooks are installed
+    python tools/release_sign.py guard --history [remote]   # every local commit the public remote (origin) lacks
+    python tools/release_sign.py install-hooks   # git hooks: pre-commit, commit-msg, pre-push, pre-merge-commit, pre-applypatch
 
 The private key: the file named by the environment variable <NAME>_SIGNING_KEY,
 else ~/.<name>/<NAME>_PRIVATE_SIGNING_KEY.json. It must stay outside the game
@@ -16,7 +17,11 @@ folder (the tool refuses a path inside it) and never be committed, packed or
 uploaded: .gitignore, .gitattributes and .pkgmeta name its patterns, the git
 hooks refuse a commit or push that carries it, and build_release.py refuses a
 package with it. The guard finds it by file name, by the marker inside it and
-by its numbers, so a renamed copy is caught too.
+by its numbers, so a renamed copy is caught too, also re-encoded (UTF-16, base64, PEM / DER / JWK) or packed
+(zip, gzip, bzip2, xz); what it can't open (an encrypted zip member, a 7z or RAR archive, a decompression bomb)
+is refused. tests/run.py and build_release.py also refuse while the hooks are missing, out of date or bypassed
+by core.hooksPath, and check every local commit the public remote does not have (guard --history), so a commit
+or push made with --no-verify is still caught.
 
 The guard never opens the private key and stores nothing about it. It
 recognizes the key's numbers from the public key alone: a number is one of
@@ -54,6 +59,18 @@ import posixpath
 import re
 import secrets
 import sys
+
+
+def _file_hash():
+    import hashlib
+    try:
+        source = pathlib.Path(__file__).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return None
+    return hashlib.sha256(source).hexdigest()[:16]
+
+
+_LOADED_HASH = _file_hash()      # the code that is running, hashed first thing at import (see guard_code_hash)
 
 if sys.version_info < (3, 11):      # the key guard's patterns need possessive quantifiers
     sys.exit(f"tools/release_sign.py needs Python 3.11 or newer (this is {sys.version.split()[0]}); "
@@ -103,7 +120,7 @@ def old_fingerprint_marker():
 
 KEY_NAME = re.compile(r"signing.?key|release.?key|key.?finger.?print|\.pem$|\.key$|\.p12$|\.pfx$|id_rsa", re.I)
 # A big secret number in a field named d / p / q (how keys are written down).
-KEY_FIELD = re.compile(r"""["']?\b(d|p|q)\b["']?\s*[:=]\s*["']?(\d{120,}|[0-9a-fA-F]{120,})""")
+KEY_FIELD = re.compile(r"""["']?\b(d|p|q)\b["']?\s*[:=]\s*["']?(\d{120,}|[0-9a-fA-F]{120,})""", re.I)
 
 
 # --- Recognizing the key's numbers from the public key alone -----------------
@@ -120,8 +137,11 @@ KEY_FIELD = re.compile(r"""["']?\b(d|p|q)\b["']?\s*[:=]\s*["']?(\d{120,}|[0-9a-f
 # the working tree, the index and HEAD (and, on a push, every pushed commit). A key line that is not
 # pinned, or a key line that goes away, is refused unless <NAME>_ALLOW_KEY_CHANGE=1; so editing or
 # rewriting Release.lua can't blind the guard. The private key is never opened.
-SEGMENT = re.compile(rb"[0-9A-Fa-f]+")
-SEPARATOR = re.compile(rb"(?:[\s\"'`,+&_]|\\[nrt]|\\\r?\n|\.\.)++")
+# Separators also take ":", "-", ".", "/" and "|" (openssl's "00:c4:..." listing, dashed, dotted or slashed groups)
+# and markup tags (<l>c4f1</l><l>9a..), which TOKEN reads whole so a tag's own letters are never digits.
+MARKUP_TAG = rb"<(?:/?[A-Za-z][^<>\r\n]{0,40})>"
+TOKEN = re.compile(MARKUP_TAG + rb"|([0-9A-Fa-f]+)")
+SEPARATOR = re.compile(rb"(?:[\s\"'`,+&_:./|\-]|\\[nrt]|\\\r?\n|" + MARKUP_TAG + rb")++")
 LINE_PREFIX = re.compile(rb"^[ \t]*(?:\d{1,6}[ \t]*[.:|)\]][ \t]*)?(?:[-#/;>*|!%]+[ \t]*)*", re.M)
 KEY_LINE_N = re.compile(r'^\s*ns\.RELEASE_KEY\s*=\s*\{\s*bytes\s*=\s*\d+\s*,\s*n\s*=\s*"(\w+)"', re.M)
 
@@ -143,12 +163,293 @@ def strip_prefixes(data):
     return bytes(out)
 
 
+def is_binary(data):
+    """Not plain UTF-8 text: raw integers may sit in it."""
+    if b"\0" in data:
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+MARK_GAP = rb"(?:[\s\"'`+,.\\]{0,8}[-_][\s\"'`+,.\\n\-_]{0,8})?"
+
+
+def marker_pattern(raw):
+    """A marker such as NAME-PRIVATE-SIGNING-KEY in any case, its words joined directly or by a dash or an
+    underscore, also with spaces, quotes or a line break around it (split over lines or concatenated). Words
+    joined by spaces alone (ordinary prose) are not the marker."""
+    words = [w for w in re.split(rb"[-_]", raw) if w]
+    return re.compile(MARK_GAP.join(re.escape(w) for w in words), re.I)
+
+
+# --- Decoded views: what a file holds once its encoding or packing is undone ----------------------------------
+# The matcher reads ASCII digits, so every common re-encoding of the key file is undone first and the result
+# scanned as well: UTF-16 / UTF-32 text (NULs removed), base64 and base64url runs (PEM, JWK fields, a pasted
+# blob; joined across line breaks, quotes and commas), and zip (every member, any offset), gzip, bzip2 and xz
+# streams, recursively. Member and stream names are checked as file names. Never skipped: a stream larger than
+# DECODE_STREAM_CAP, more than DECODE_TOTAL_CAP decoded from one file, nesting deeper than DECODE_DEPTH, an
+# encrypted zip member, a zip method this can't read, or a 7z / RAR archive is refused as "can't check".
+DECODE_DEPTH = 4
+DECODE_STREAM_CAP = 32 << 20
+DECODE_TOTAL_CAP = 128 << 20
+DECODE_MEMBERS = 10000
+B64_SEG = re.compile(rb"[A-Za-z0-9+/_-]{16,}={0,2}")
+B64_GAP = re.compile(rb"(?:\\[nr]?|[\s\"',+.])*+")     # "\n" written out: its "n" may start the next piece; Lua ".."
+# Short base64 lines (under 16 characters each), one token per line, at least 4 lines.
+B64_BLOCK = re.compile(rb"(?:^[ \t\"']*[A-Za-z0-9+/_-]{4,}={0,2}[\"',+. \t]*\r?\n){4,}", re.M)
+# UTF-16 text inside other data (little- and big-endian), at least 24 characters.
+UTF16_LE = re.compile(rb"(?:[\t\n\r\x20-\x7e]\x00){24,}")
+UTF16_BE = re.compile(rb"(?:\x00[\t\n\r\x20-\x7e]){24,}")
+# Bytes written out as text: xxd / hexdump lines, plain hex lines (xxd -p), 0x.. or \x.. byte lists, decimal
+# byte arrays (JSON, Node Buffer, C), Python bytes literals.
+HEXDUMP_LINE = re.compile(rb"^[ \t]*[0-9a-fA-F]{4,8}:?[ \t]+((?:[0-9a-fA-F]{2,4}[ \t]){3,}[0-9a-fA-F]{0,4})", re.M)
+HEX_LINES = re.compile(rb"(?:^[ \t]*[0-9a-fA-F]{16,}[ \t]*\r?\n?){2,}", re.M)
+BYTE_LIST = re.compile(rb"(?:(?:0[xX]|\\x)[0-9a-fA-F]{2}[\s,;\[\]{}()]*){24,}")
+BYTE_HEX = re.compile(rb"(?:0[xX]|\\x)([0-9a-fA-F]{2})")
+# Each byte list's last number needs no separator after it.
+DEC_BYTES = re.compile(rb"(?:(?<![\d.])(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])[ \t]*[,;][\s\[\]{}()]*){23,}"
+                       rb"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])")
+# Two-digit hex bytes without a prefix, separated by ";" "," spaces or brackets: "c4;1f;..", "[c4][1f]..".
+HEX_PAIRS = re.compile(rb"(?:(?<![0-9a-fA-F])[0-9a-fA-F]{2}(?![0-9a-fA-F])[\s,;\[\]{}()]+){23,}"
+                       rb"[0-9a-fA-F]{2}(?![0-9a-fA-F])")
+# Possessive and non-overlapping (an escape, or one plain character): linear, never backtracks.
+PY_BYTES = re.compile(rb"\bb(['\"])((?:\\.|(?!\1)[^\\\r\n])++)\1")
+# Integers written in limbs: 24-bit (Signature.lua's) or 32-bit words, decimal or 0x hex, 15 or more in a row.
+LIMB_RUN = re.compile(rb"(?:(?<![\w.])(?:0[xX][0-9a-fA-F]{1,8}|\d{1,10})(?![\w.])[ \t]*[,;][\s\[\]{}()]*){14,}"
+                      rb"(?:0[xX][0-9a-fA-F]{1,8}|\d{1,10})(?![\w.])")
+LIMB_NUM = re.compile(rb"0[xX][0-9a-fA-F]{1,8}|\d{1,10}")
+B64_MIN = 80
+B64_DROP = re.compile(rb"[^A-Za-z0-9+/_-]")
+UNREADABLE = ((b"7z\xbc\xaf\x27\x1c", "a 7z archive"), (b"Rar!\x1a\x07", "a RAR archive"),
+              (b"\x28\xb5\x2f\xfd", "a zstd stream"), (b"\x04\x22\x4d\x18", "an LZ4 frame"),
+              (b"\x02\x21\x4c\x18", "an LZ4 legacy frame"), (b"MSCF\x00\x00\x00\x00", "a CAB archive"))
+ZIP_METHODS = {0: "stored", 8: "deflate", 9: "deflate64", 12: "bzip2", 14: "lzma", 93: "zstd", 95: "xz"}
+
+
+class DecodeLimit(Exception):
+    pass
+
+
+def _inflate(make, data, budget, what):
+    """Decompress with a size cap; a damaged stream gives what came out before the damage."""
+    obj, out = make(), bytearray()
+    try:
+        chunk = obj.decompress(data, DECODE_STREAM_CAP + 1 - len(out))
+        out += chunk
+    except Exception:
+        pass
+    if len(out) > DECODE_STREAM_CAP:
+        raise DecodeLimit(f"{what} decompresses to over {DECODE_STREAM_CAP >> 20} MB")
+    budget[0] -= len(out)
+    if budget[0] < 0:
+        raise DecodeLimit(f"over {DECODE_TOTAL_CAP >> 20} MB decoded from one file")
+    return bytes(out)
+
+
+def _children(data, budget):
+    """(how, bytes, names) one decoding step down."""
+    import bz2
+    import lzma
+    import struct
+    import zlib
+    out = []
+    zeros = data.count(b"\0")
+    if zeros and (zeros * 10 >= len(data) or data[:2] in (b"\xff\xfe", b"\xfe\xff")):
+        text = data.replace(b"\0", b"")
+        printable = sum(1 for b in text[:4096] if 32 <= b < 127 or b in (9, 10, 13))
+        if text and printable * 10 >= min(len(text), 4096) * 9 - 30:
+            out.append(("UTF-16/32 text", text, []))
+    if zeros:                                         # UTF-16 stretches inside other data
+        for regex, start, how in ((UTF16_LE, 0, "UTF-16 text inside"), (UTF16_BE, 1, "UTF-16BE text inside")):
+            runs = [m.group()[start::2] for m in regex.finditer(data)]
+            if runs:
+                out.append((how, b"\n".join(runs), []))
+    out += _byte_views(data)
+    chain, total = [], 0
+    for m in B64_SEG.finditer(data):
+        if chain and not B64_GAP.fullmatch(data, chain[-1][1], m.start()) or chain and m.start() - chain[-1][1] > 16:
+            if total >= B64_MIN:
+                out.append(_b64(data, chain))
+            chain, total = [], 0
+        chain.append(m.span())
+        total += m.end() - m.start()
+    if total >= B64_MIN:
+        out.append(_b64(data, chain))
+    for m in B64_BLOCK.finditer(data):
+        if len(B64_DROP.sub(b"", m.group())) >= B64_MIN:
+            out.append(_b64(data, [m.span()]))
+    for magic, what in UNREADABLE:   # within the first 4 KB (a stub or header may come first); never in a .pyc
+        at = data.find(magic, 0, 4096 + len(magic))
+        if at >= 0 and not (at > 0 and data[2:4] == b"\r\n"):
+            raise DecodeLimit(f"{what}, which can't be opened to check")
+    if len(data) > 2 and data[0] == 0x78 and (data[0] * 256 + data[1]) % 31 == 0:
+        got = _inflate(zlib.decompressobj, data, budget, "zlib stream")
+        if got:
+            out.append(("zlib", got, []))
+    for m in re.finditer(rb"stream\r?\n", data):      # PDF streams (FlateDecode)
+        got = _inflate(zlib.decompressobj, data[m.end():], budget, "PDF stream")
+        if got:
+            out.append(("PDF stream", got, []))
+    if data[:1] == b"\x5d" and len(data) > 13:        # .lzma (LZMA alone)
+        got = _inflate(lambda: lzma.LZMADecompressor(lzma.FORMAT_ALONE), data, budget, "lzma stream")
+        if got:
+            out.append(("lzma", got, []))
+    members, at = 0, data.find(b"PK\x03\x04")
+    while at >= 0 and at + 30 <= len(data):
+        version, flags, method, csize, _, nlen, xlen = struct.unpack_from("<4xHHH8xIIHH", data, at)
+        name_bytes = data[at + 30:at + 30 + nlen]
+        body = at + 30 + nlen + xlen
+        name_text = name_bytes.decode("utf-8", errors="replace")
+        if (version & 0xFF) > 63 or not 0 < nlen <= 1024 or not name_text.isprintable():
+            # Not a plausible member header (stray bytes in binary data): still inflated when it says deflate.
+            if method == 8:
+                got = _inflate(lambda: zlib.decompressobj(-15), data[body:body + csize if csize else None], budget,
+                               "deflate")
+                if got:
+                    out.append(("deflate after PK", got, []))
+            at = data.find(b"PK\x03\x04", at + 4)
+            continue
+        members += 1
+        if members > DECODE_MEMBERS:
+            raise DecodeLimit(f"a zip with over {DECODE_MEMBERS} members")
+        if flags & 1:
+            raise DecodeLimit(f"zip member {name_text}: encrypted, can't be checked")
+        end = len(data) if flags & 8 or csize == 0xFFFFFFFF else min(len(data), body + csize)
+        if method == 0:
+            out.append((f"zip member {name_text}", data[body:end], [name_text]))
+        elif method == 8:
+            out.append((f"zip member {name_text}",
+                        _inflate(lambda: zlib.decompressobj(-15), data[body:end], budget, f"zip member {name_text}"),
+                        [name_text]))
+        elif method == 12:
+            out.append((f"zip member {name_text}", _inflate(bz2.BZ2Decompressor, data[body:end], budget, name_text),
+                        [name_text]))
+        elif method in (14, 95):
+            raw = data[body:end]
+            make = lzma.LZMADecompressor if method == 95 else (
+                lambda: lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[_zip_lzma_filter(raw)]))
+            try:
+                payload = raw if method == 95 else raw[4 + int.from_bytes(raw[2:4], "little"):]
+                out.append((f"zip member {name_text}", _inflate(make, payload, budget, name_text), [name_text]))
+            except (ValueError, lzma.LZMAError, IndexError):
+                raise DecodeLimit(f"zip member {name_text}: lzma data that can't be read") from None
+        else:
+            raise DecodeLimit(f"zip member {name_text}: compression method {method}, which can't be read")
+        at = data.find(b"PK\x03\x04", at + 4)
+    at = data.find(b"\x1f\x8b\x08")
+    while at >= 0:
+        flg, names = data[at + 3] if at + 3 < len(data) else 0, []
+        if flg & 8:                                   # the original file name, NUL-terminated
+            p = at + 10 + (2 + int.from_bytes(data[at + 10:at + 12], "little") if flg & 4 else 0)
+            z = data.find(b"\0", p, p + 1024)
+            names.append(data[p:z if z >= 0 else p + 255].decode("latin-1"))
+        got = _inflate(lambda: zlib.decompressobj(31), data[at:], budget, "gzip stream")
+        if got:
+            out.append(("gzip", got, names))
+        at = data.find(b"\x1f\x8b\x08", at + 3)
+    for magic, make, what in ((re.compile(rb"BZh[1-9]1AY&SY"), bz2.BZ2Decompressor, "bzip2"),
+                              (re.compile(rb"\xfd7zXZ\x00"), lzma.LZMADecompressor, "xz")):
+        for m in magic.finditer(data):
+            got = _inflate(make, data[m.start():], budget, f"{what} stream")
+            if got:
+                out.append((what, got, []))
+    return out
+
+
+def _byte_views(data):
+    """Bytes written out as text: hex dumps, plain hex lines, 0x / \\x byte lists, decimal byte arrays, Python
+    bytes literals. Each becomes the bytes it lists (then scanned as data, raw numbers included)."""
+    import codecs
+    import warnings
+    out = []
+    lines = [re.sub(rb"[ \t]", b"", m.group(1)) for m in HEXDUMP_LINE.finditer(data)]
+    if len(lines) >= 2:
+        joined = b"".join(x if len(x) % 2 == 0 else x[:-1] for x in lines)
+        out.append(("hex dump", bytes.fromhex(joined.decode()), []))
+    for m in HEX_LINES.finditer(data):
+        digits = re.sub(rb"\s", b"", m.group())
+        if len(digits) >= 64:
+            out.append(("hex lines", bytes.fromhex(digits[:len(digits) // 2 * 2].decode()), []))
+    for m in BYTE_LIST.finditer(data):
+        out.append(("byte list", bytes(int(x, 16) for x in BYTE_HEX.findall(m.group())), []))
+    for m in DEC_BYTES.finditer(data):
+        out.append(("decimal byte array", bytes(int(x) for x in re.findall(rb"\d+", m.group())), []))
+    for m in HEX_PAIRS.finditer(data):
+        out.append(("hex byte pairs", bytes.fromhex(re.sub(rb"[^0-9a-fA-F]", b"", m.group()).decode()), []))
+    for m in LIMB_RUN.finditer(data):
+        limbs = [int(x, 0) if x[:2] in (b"0x", b"0X") else int(x) for x in LIMB_NUM.findall(m.group())]
+        for width in (24, 32):
+            if all(x < 1 << width for x in limbs):
+                size = width // 8
+                for order, seq in (("", limbs), (", reversed", limbs[::-1])):
+                    out.append((f"{width}-bit limbs{order}", b"".join(x.to_bytes(size, "big") for x in seq), []))
+    for m in PY_BYTES.finditer(data):
+        if len(m.group(2)) < 24:
+            continue
+        try:
+            with warnings.catch_warnings():           # an unknown escape is kept as it is, without a warning
+                warnings.simplefilter("ignore")
+                out.append(("bytes literal", codecs.escape_decode(m.group(2))[0], []))
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return out
+
+
+def _zip_lzma_filter(raw):
+    import lzma
+    props = raw[4:4 + int.from_bytes(raw[2:4], "little")]
+    return lzma._decode_filter_properties(lzma.FILTER_LZMA1, props)
+
+
+def _b64(data, chain):
+    import binascii
+    text = B64_DROP.sub(b"", data[chain[0][0]:chain[-1][1]].replace(b"\\n", b"").replace(b"\\r", b""))
+    text = text.replace(b"-", b"+").replace(b"_", b"/")
+    text = text[:len(text) - len(text) % 4] if len(text) % 4 == 1 else text + b"=" * (-len(text) % 4)
+    try:
+        return ("base64", binascii.a2b_base64(text), [])
+    except binascii.Error:
+        return ("base64", b"", [])
+
+
+def decoded_views(data):
+    """([(where, bytes, names)], problems): every decoded form of data (not data itself), down to DECODE_DEPTH."""
+    views, problems, budget = [], [], [DECODE_TOTAL_CAP]
+    todo = [("", data, 0)]
+    while todo:
+        where, blob, depth = todo.pop()
+        try:
+            kids = _children(blob, budget)
+        except DecodeLimit as e:
+            problems.append(f"{(where + ': ') if where else ''}{e}")
+            continue
+        for how, kid, names in kids:
+            label = f"{where} > {how}" if where else how
+            if not kid and not names:
+                continue
+            if depth + 1 > DECODE_DEPTH:
+                problems.append(f"{label}: nested deeper than {DECODE_DEPTH} encodings, can't be checked")
+                continue
+            views.append((label, kid, names))
+            todo.append((label, kid, depth + 1))
+    return views, problems
+
+
+LEAD = 12                     # digits of d looked up before d is parsed whole
+
+
 class KeyMatcher:
     """Recognizes the private key in a file's bytes: its marker, plus its numbers, from the public keys
     alone (nothing private is read)."""
 
     def __init__(self, raw=(), ns=(), e=E):
         self.raw = [r for r in raw if r]
+        # The key file's marker (the first needle) in any case or spacing; the others (the withdrawn fingerprint
+        # file's marker) exactly as written, as before.
+        self.marks = [marker_pattern(self.raw[0])] if self.raw else []
         self.e = e
         self.exact_tests = 0
         self.unusable = None      # why the key can't be checked at all (then every scan is refused)
@@ -159,6 +460,12 @@ class KeyMatcher:
                  # d > phi / e, so it is at most 5 decimal / 4 hex digits shorter than n
                  "d_hex": set(range(hx - 4, hx + 1)), "d_dec": set(range(dc - 5, dc + 1)),
                  "f_hex": set(range(hx // 2 - 1, hx // 2 + 2)), "f_dec": set(range(dc // 2 - 1, dc // 2 + 3))}
+            nb = (n.bit_length() + 7) // 8
+            # As raw bytes (DER, PKCS#8, a JWK or PEM once decoded, a dump): d is 2-0 bytes shorter than n, p and
+            # q half of n with the top bit set (prime() sets the top two).
+            k["d_bytes"], k["f_bytes"] = [nb - 2, nb - 1, nb], nb // 2
+            for kind in ("d_hex", "d_dec", "f_hex", "f_dec"):
+                k[kind + "s"] = sorted(k[kind], reverse=True)
             self.keys.append(k)
             sizes |= k["d_hex"] | k["d_dec"] | k["f_hex"] | k["f_dec"]
         self.n = self.keys[0]["n"] if self.keys else None
@@ -166,34 +473,50 @@ class KeyMatcher:
         if sizes:
             self.lo, self.hi = min(sizes), max(sizes)
 
-    def is_key_number(self, text):
-        """True when this run of digits is p, q or d of a key behind one of the public keys."""
-        size, digits = len(text), text.isdigit()
+    def window_hits(self, w, suffix=False):
+        """True when the window w starts (suffix: ends) with p, q or d of a key behind one of the public keys,
+        at any of the sizes they can have. p and q: the largest size is parsed once and the smaller ones made by
+        dropping digits; d: tested whole only when its first LEAD digits are one d can have (_leads)."""
+        size = len(w)
+        run10 = size - len(w.rstrip(b"0123456789") if suffix else w.lstrip(b"0123456789"))
         for k in self.keys:
-            n = k["n"]
-            for kind, base in (("f", 10), ("d", 10), ("f", 16), ("d", 16)):
-                if base == 10 and not digits or size not in k[kind + ("_dec" if base == 10 else "_hex")]:
-                    continue
-                x = int(text, base)
-                if not 1 < x < n:
-                    continue
-                if kind == "f":
-                    if n % x == 0:
+            n, leads = k["n"], self._leads(k)
+            for base, fs, ds, run in ((16, k["f_hexs"], k["d_hexs"], size), (10, k["f_decs"], k["d_decs"], run10)):
+                fit = [s for s in fs if s <= run]
+                if fit:
+                    top = fit[0]
+                    x = int(w[size - top:] if suffix else w[:top], base)
+                    for s in fit:
+                        xs = x % base ** s if suffix else x // base ** (top - s)
+                        if 1 < xs < n and n % xs == 0:
+                            return True
+                for s in ds:
+                    if s > run:
+                        continue
+                    t = w[size - s:] if suffix else w[:s]
+                    if int(t[:LEAD], base) in leads.get((base, s), ()) and self.is_d(k, int(t, base)):
                         return True
-                    continue
-                m = (x * self.e + n // 2) // n
-                if not 1 <= m < self.e or abs(x * self.e - m * n) > m * k["slack"]:
-                    continue
-                self.exact_tests += 1
-                if all(pow(c, x, n) == b for b, c in k["probes"]):
-                    return True
         return False
 
+    def _leads(self, k):
+        """{(base, digits): first LEAD digits} of every d this key's n and e allow: d e = m n + (tiny) for one
+        m < e, so d's first digits are those of m n / e, give or take one (built once, about 0.5 s)."""
+        if "leads" not in k:
+            n, e, leads = k["n"], self.e, {}
+            for m in range(1, e):
+                v = m * n // e
+                for base, text, sizes in ((16, format(v, "x"), k["d_hex"]), (10, str(v), k["d_dec"])):
+                    if len(text) in sizes:
+                        lead = int(text[:LEAD], base)
+                        leads.setdefault((base, len(text)), set()).update((lead - 1, lead, lead + 1))
+            k["leads"] = leads
+        return k["leads"]
+
     def candidates(self, data):
-        """Strings worth testing, from the text as it is and again with line prefixes dropped: every window
-        of a target size inside one run, and every target-size stretch of joined pieces (wrapped / padded /
-        spaced / quoted / prefixed lines) that starts where a piece starts or ends where one ends. Linear in
-        the data, with bounded memory."""
+        """(window, suffix) pairs worth testing, from the text as it is and again with line prefixes dropped: a
+        window at every position inside one run, and every stretch of joined pieces (wrapped / padded / spaced /
+        quoted / prefixed / split lines) that starts where a piece starts (suffix False) or ends where one ends
+        (suffix True); window_hits tries every size in it. Linear in the data, with bounded memory."""
         yield from self._candidates(data)
         stripped = strip_prefixes(data)
         if stripped is not None:
@@ -201,10 +524,13 @@ class KeyMatcher:
 
     def _candidates(self, data):
         chain, total, inside_done = [], 0, 0
-        for m in SEGMENT.finditer(data):
+        for m in TOKEN.finditer(data):
             s, e = m.span()
+            if data[s] == 60:                              # "<": a markup tag, part of a separator, never digits
+                continue
             if chain and not SEPARATOR.fullmatch(data, chain[-1][1], s):
-                yield from self._chain(data, chain, inside_done)
+                if total >= self.lo:                       # (most chains are a short word or number)
+                    yield from self._chain(data, chain, inside_done)
                 inside_done, chain, total = chain[-1][1], [], 0
             chain.append((s, e))
             total += e - s
@@ -231,9 +557,8 @@ class KeyMatcher:
         for s, e in chain:                                 # inside one piece (also a number glued to others)
             if s >= inside_done and e - s >= self.lo:
                 seg = data[s:e]
-                for size in self.sizes:
-                    for i in range(len(seg) - size + 1):
-                        yield seg[i:i + size]
+                for i in range(len(seg) - self.lo + 1):
+                    yield seg[i:i + self.hi], False
         if len(chain) < 2:
             return
         segs = [data[s:e] for s, e in chain]
@@ -242,20 +567,85 @@ class KeyMatcher:
             starts.append(at)
             at += len(seg)
         ends = starts[1:] + [len(whole)]
-        for size in self.sizes:
-            for x in starts:
-                if x + size <= len(whole):
-                    yield whole[x:x + size]
-            for x in ends:
-                if x - size >= 0:
-                    yield whole[x - size:x]
+        for x in starts:
+            if x + self.lo <= len(whole):
+                yield whole[x:x + self.hi], False
+        for x in ends:
+            if x >= self.lo:
+                yield whole[max(0, x - self.hi):x], True
+
+    def marked(self, data):
+        """The marker, in any case, spaced or split with dashes / underscores, quotes or line breaks."""
+        return any(r in data for r in self.raw) or any(m.search(data) for m in self.marks)
 
     def hits(self, data):
-        if any(r in data for r in self.raw):
+        if self.marked(data):
             return True
         if not self.keys:
             return False
-        return any(self.is_key_number(c.decode("ascii")) for c in self.candidates(data))
+        if any(self.window_hits(w, suffix) for w, suffix in self.candidates(data)):
+            return True
+        return is_binary(data) and self.binary_hits(data)
+
+    def binary_hits(self, data):
+        """d, p or q written as raw bytes, big- or little-endian, at any offset (DER / PKCS#1 / PKCS#8, a JWK or
+        PEM once decoded, a CryptoAPI blob, a plain dump). Linear in the data, in C: d's first 8 bytes must be
+        one of the few values floor(m n / (e 256^(size-8))) +-1 (m < e: d e - m n is tiny next to n), so every
+        8-byte word of the data is looked up in that set at once; p and q are tried only where the top two bits
+        are set (prime() sets them) and the end is odd."""
+        import struct
+        for buf in (data, data[::-1]):
+            size = len(buf)
+            for k in self.keys:
+                n, fb = k["n"], k["f_bytes"]
+                if size >= fb:
+                    if "f_re" not in k:
+                        odd = b"".join(re.escape(bytes([b])) for b in range(1, 256, 2))
+                        # prime() sets a prime's top two bits: its first byte is 0xc0 or more
+                        k["f_re"] = re.compile(rb"(?=[\xc0-\xff][\x00-\xff]{%d}[%s])" % (fb - 2, odd), re.S)
+                    for m in k["f_re"].finditer(buf):
+                        i = m.start()
+                        if n % int.from_bytes(buf[i:i + fb], "big") == 0:
+                            return True
+                if size < min(k["d_bytes"]):
+                    continue
+                tops = self._d_tops(k)
+                for phase in range(8):
+                    count = (size - phase) // 8
+                    if count <= 0:
+                        continue
+                    words = struct.unpack_from(f">{count}Q", buf, phase)
+                    for top in set(words) & tops.keys():
+                        for j in [j for j, w in enumerate(words) if w == top]:
+                            i = phase + 8 * j
+                            for db in tops[top]:
+                                if i + db <= size and self.is_d(k, int.from_bytes(buf[i:i + db], "big")):
+                                    return True
+        return False
+
+    def _d_tops(self, k):
+        """{first 8 bytes as a number: [byte sizes]} for every d this key's e and n allow (built once)."""
+        if "d_tops" not in k:
+            n, e, tops = k["n"], self.e, {}
+            for db in k["d_bytes"]:
+                unit = e << (8 * (db - 8))
+                for m in range(1, e):
+                    v = m * n // unit
+                    for t in (v - 1, v, v + 1):
+                        if 0 <= t < 1 << 64:
+                            tops.setdefault(t, []).append(db)
+            k["d_tops"] = tops
+        return k["d_tops"]
+
+    def is_d(self, k, x):
+        n = k["n"]
+        if not 1 < x < n:
+            return False
+        m = (x * self.e + n // 2) // n
+        if not 1 <= m < self.e or abs(x * self.e - m * n) > m * k["slack"]:
+            return False
+        self.exact_tests += 1
+        return all(pow(c, x, n) == b for b, c in k["probes"])
 
 
 def release_ns(text):
@@ -641,23 +1031,42 @@ def needles(extra_ns=(), pinned=None):
 
 def scan(label, data, found=None):
     """Problems in one file: its name looks like a key, or its bytes carry one."""
-    problems = []
-    base = label.replace("\\", "/").rsplit("/", 1)[-1]
-    if KEY_NAME.search(base):
-        problems.append(f"{label}: file name looks like a signing key")
     found = found if found is not None else needles()
+    return list(dict.fromkeys(_name_problems(label, label, found) + scan_content(label, data, found)))
+
+
+def scan_content(label, data, found):
+    """scan() without the file's own name: what its bytes carry, in every decoded view."""
+    problems = []
     if found.unusable:
-        problems.append(f"{label}: can't check for the signing key: {found.unusable}")
-    elif found.hits(data):
-        problems.append(f"{label}: contains the private signing key")
-    elif KEY_FIELD.search(data.decode("utf-8", errors="replace")):
-        problems.append(f"{label}: contains what looks like a private key number")
-    return problems
+        return [f"{label}: can't check for the signing key: {found.unusable}"]
+    views, limits = decoded_views(data)
+    problems += [f"{label}: can't check for the signing key: {x}" for x in limits]
+    for where, blob, names in [("", data, [])] + views:
+        here = f"{label} ({where})" if where else label
+        for member in names:
+            problems += _name_problems(f"{label} ({where})", member, found)
+        if found.hits(blob):
+            problems.append(f"{here}: contains the private signing key")
+        elif KEY_FIELD.search(blob.decode("utf-8", errors="replace")):
+            problems.append(f"{here}: contains what looks like a private key number")
+    return list(dict.fromkeys(problems))
+
+
+def _name_problems(label, path, found):
+    base = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if KEY_NAME.search(base) or found.marked(base.encode("utf-8", errors="replace")):
+        return [f"{label}: file name looks like a signing key" + ("" if path == label else f" ({base!r} inside)")]
+    return []
+
+
+GIT_ENV = {"GIT_NO_REPLACE_OBJECTS": "1"}     # git replace can't show the guard another commit's content
 
 
 def git(*args):
     import subprocess
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, check=True,
+                          env=dict(os.environ, **GIT_ENV)).stdout
 
 
 def split0(out):
@@ -665,9 +1074,10 @@ def split0(out):
 
 
 def guard_tree():
-    """Every file git could commit or a package could take: tracked plus untracked-not-ignored."""
+    """Every file git could commit or a package could take: tracked plus untracked-not-ignored; and the hooks
+    that run the guard on every commit and push are installed, current and not bypassed by core.hooksPath."""
     pinned = pins()
-    problems = pin_problems()
+    problems = pin_problems() + hooks_problems()
     working = RELEASE.read_text(encoding="utf-8") if RELEASE.exists() else None
     for text, where in ((working, "working tree"), (_git_text(":Release.lua"), "index"),
                         (_git_text("HEAD:Release.lua"), "HEAD")):
@@ -725,12 +1135,81 @@ def _scan_object(label, obj, found):
     return out
 
 
-def guard_push(lines):
+# Asking a remote never opens a window or waits for a password: no prompts, no credential helper UI, ssh in batch mode.
+QUIET_REMOTE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_ASKPASS": "",
+                    "SSH_ASKPASS": "", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+
+
+def rewritten_by_insteadof(url):
+    """True when a url.<x>.insteadOf rule would make git ls-remote ask somewhere other than url."""
+    import subprocess
+    r = subprocess.run(["git", "-C", str(ROOT), "config", "--get-regexp", r"^url\..*\.insteadof$"], capture_output=True,
+                       env=dict(os.environ, **GIT_ENV))
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split(" ", 1)
+        if len(parts) == 2 and parts[1] and url.startswith(parts[1]):
+            return True
+    return False
+
+
+def remote_tips(dest):
+    """The commits the push destination really has at its refs (git ls-remote <the URL being pushed to>), as far
+    as this repository has them too; None when there is no destination or it can't be asked quietly (then the
+    push is refused). The URL is asked as given: an insteadOf rule that would send ls-remote elsewhere counts as
+    can't be asked. Never prompts, never opens a window, gives up after 60 s."""
+    import subprocess
+    if not dest or rewritten_by_insteadof(dest):
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "-c", "credential.interactive=false", "ls-remote", dest],
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, **GIT_ENV, **QUIET_REMOTE_ENV))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    shas = list(dict.fromkeys(line.split()[0] for line in r.stdout.decode("utf-8", "replace").splitlines() if line.strip()))
+    return _local_commits(shas)
+
+
+def _local_commits(shas):
+    """The commits these ids name (tags peeled), for those this repository has."""
+    import subprocess
+    if not shas:
+        return []
+    check = subprocess.run(["git", "-C", str(ROOT), "cat-file", "--batch-check"], capture_output=True,
+                           input="".join(x + "^{commit}\n" for x in shas).encode(), env=dict(os.environ, **GIT_ENV))
+    return [line.split()[0] for line in check.stdout.decode().splitlines() if line.split()[1:2] == ["commit"]]
+
+
+def _rev_list(include, exclude=()):
+    """git rev-list with the commits on stdin (any number of refs, no command-line limit)."""
+    import subprocess
+    lines = list(include) + ["^" + x for x in exclude]
+    r = subprocess.run(["git", "-C", str(ROOT), "rev-list", "--stdin"], input=("\n".join(lines) + "\n").encode(),
+                       capture_output=True, check=True, env=dict(os.environ, **GIT_ENV))
+    return r.stdout.decode().split()
+
+
+def guard_push(lines, remote_name=None, url=None):
     """pre-push: every file added or changed in the commits about to leave (a merge: against its first
     parent), their messages, any pushed tag's message and any pushed blob or tree; checked against the
     pinned public keys and those of every pushed commit; a commit whose key line is not pinned, or that drops
-    the key line its parent had, is refused."""
+    the key line its parent had, is refused. A new branch is checked back to what the remote being pushed to
+    really has (asked with git ls-remote, never taken from local remote-tracking refs, which can be stale,
+    fetched from elsewhere or made by hand); when the remote can't be asked, the push is refused (with no
+    remote name at all, an old hook: back to the root). The destination asked is the URL git is pushing to ($2
+    of pre-push), never the remote's fetch URL. Each commit is
+    scanned whole (message, author, every header)."""
     problems, zero, commits, tags, objects = [], "0" * 40, [], [], []
+    if remote_name and not url:                      # a pre-push hook older than version 4: never guess the URL
+        return [f"guard --push was given the remote {remote_name} but not the URL being pushed to (a pre-push hook "
+                f"older than version {HOOKS_VERSION}), so what it already has can't be asked: run "
+                "python tools/release_sign.py install-hooks"]
+    dest = url
+    tips = remote_tips(dest)
+    if dest and tips is None:                        # fail closed: never fall back to local refs
+        return [f"can't ask {dest} (git ls-remote) what it already has, so nothing can be checked against it"]
     for line in lines:
         parts = line.split()
         if len(parts) != 4 or parts[1] == zero:
@@ -743,8 +1222,10 @@ def guard_push(lines):
         if git("cat-file", "-t", obj).strip() != b"commit":
             objects.append((parts[0], obj))
             continue
-        rng = [obj, "--not", "--remotes"] if remote == zero else [f"{remote}..{obj}"]
-        commits += git("rev-list", *rng).decode().split()
+        if remote == zero or not _local_commits([remote]):   # new, or forced over a tip this repository lacks
+            commits += _rev_list([obj], tips or [])
+        else:
+            commits += _rev_list([obj], [remote])
     commits = list(dict.fromkeys(commits))
     pinned = pins()
     problems += pin_problems()
@@ -758,7 +1239,7 @@ def guard_push(lines):
     for ref, obj in objects:
         problems += _scan_object(ref, obj, found)
     for commit in commits:
-        problems += [f"{commit[:8]} {p}" for p in scan("message", git("log", "-1", "--format=%B", commit), found)]
+        problems += [f"{commit[:8]} {p}" for p in scan("commit object", git("cat-file", "commit", commit), found)]
         if len(git("rev-list", "--parents", "-n", "1", commit).split()) > 2:
             out = git("diff-tree", "-r", "-z", "--diff-filter=ACMRT", "--name-only", commit + "^1", commit)
         else:
@@ -773,25 +1254,260 @@ def guard_push(lines):
     return problems
 
 
+class _Batch:
+    """One `git cat-file --batch` for many reads (history mode reads thousands of objects)."""
+
+    def __init__(self):
+        import subprocess
+        self.proc = subprocess.Popen(["git", "-C", str(ROOT), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, env=dict(os.environ, **GIT_ENV))
+
+    def read(self, spec):
+        """The object's bytes, or None when there is none."""
+        self.proc.stdin.write(spec.encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+        head = self.proc.stdout.readline().split()
+        if len(head) != 3 or head[1] not in (b"blob", b"tree", b"commit", b"tag"):
+            return None
+        data = self.proc.stdout.read(int(head[2]))
+        self.proc.stdout.read(1)
+        return data
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait()
+
+
+HISTORY_VERSION = "3"      # bump when what history mode reads changes
+MATCHER_VERSION = "3"      # bump whenever scan() can find something it could not before: everything is read again
+
+
+HISTORY_CACHES_KEPT = 4
+
+
+def guard_code_hash():
+    """A hash of this file (line endings aside) as it was when this code was loaded: any edit to the guard,
+    bumped versions or not, gets a cache of its own, so a weakened or half-finished matcher in one worktree can
+    never mark a leak clean for the others. The file on disk is hashed again before a cache is written; if it
+    changed while this ran (a checkout, stash or undo), nothing is written."""
+    return _LOADED_HASH or "unknown"
+
+
+def _runtime_tag():
+    """The interpreter and the decoders it brings (lzma and bz2 have no version of their own here; they come
+    with the Python build): a cache is only trusted by the same ones."""
+    import importlib.util
+    import zlib
+    have = " ".join(m for m in ("lzma", "bz2") if importlib.util.find_spec(m))
+    return f"py {sys.version.split()[0]} {sys.implementation.name} zlib {zlib.ZLIB_RUNTIME_VERSION} with {have}"
+
+
+def history_cache_path():
+    """One cache per guard version and guard code, so worktrees on different code never share or evict one."""
+    return pin_path().with_name(
+        f"{name().lower()}-guard-history-h{HISTORY_VERSION}-m{MATCHER_VERSION}-{guard_code_hash()}.txt")
+
+
+def _prune_history_caches(keep):
+    """Only the newest few caches stay (any code version); the one in use is never removed."""
+    try:
+        caches = sorted(keep.parent.glob(f"{name().lower()}-guard-history*.txt"), key=lambda p: p.stat().st_mtime,
+                        reverse=True)
+        for old in [p for p in caches if p != keep][HISTORY_CACHES_KEPT - 1:]:
+            old.unlink()
+    except OSError:
+        pass
+
+
+# Archive refs (old imports kept for reference, never pushed): what they reach
+# is reported as a warning, never a refusal. The pre-push guard still refuses a
+# push of anything they hold. Coordinator decision 2026-12-13 (D-1627).
+ARCHIVE_REFS = ("refs/import/",)
+
+
+def guard_history(public="origin", warn=None):
+    """guard_history_scan over every ref but the archive ones (ARCHIVE_REFS); what only archive refs reach is
+    reported through warn (default: printed to stderr as a WARNING), never as a problem."""
+    problems = guard_history_scan(public, skip=ARCHIVE_REFS)
+    archived = [r for r in git("for-each-ref", "--format=%(refname)").decode("utf-8").splitlines()
+                if r.startswith(ARCHIVE_REFS)]
+    if archived:
+        seen = set(problems)
+        notes = [p for p in guard_history_scan(public, only=ARCHIVE_REFS) if p not in seen]
+        if notes:
+            say = warn or (lambda line: print(line, file=sys.stderr))
+            say(f"WARNING (key guard): {len(notes)} finding(s) only in archive refs ({', '.join(ARCHIVE_REFS)}*), "
+                "which are never published; a push of them is still refused:")
+            for line in notes[:40]:
+                say("  " + line)
+    return problems
+
+
+def guard_history_scan(public="origin", skip=(), only=None):
+    """Every commit, tag and tagged object reachable from any ref: branches, tags, notes, replace refs, every
+    stash entry (the stash reflog), and remote-tracking refs too (never taken as proof of anything, only as
+    more to read), as pre-push would check it: files added or changed (a merge: against its first parent), the
+    whole commit object (message, author, every header), tag objects, and Release.lua's key line. Nothing is
+    skipped for being on a remote, so a commit made or pushed with --no-verify, or from a clone without hooks,
+    is reported by tests/run.py and build_release.py on every run until it is gone; a hit reachable from a
+    remote-tracking ref of the public remote is marked as probably published. Never contacts a remote.
+    Clean commits and clean file contents (by blob id) are remembered in .git, in one file per HISTORY_VERSION
+    and MATCHER_VERSION under a header naming the public keys; a commit with a problem is never remembered."""
+    import hashlib
+    import subprocess
+    pinned = pins()
+    problems = pin_problems()
+    refs, published_tips = [], []
+    for line in git("for-each-ref", "--format=%(objectname) %(objecttype) %(refname)").decode("utf-8").splitlines():
+        sha, kind, ref = line.split(" ", 2)
+        if (skip and ref.startswith(tuple(skip))) or (only and not ref.startswith(tuple(only))):
+            continue
+        refs.append((sha, kind.encode(), ref))
+        if ref.startswith(f"refs/remotes/{public}/"):
+            published_tips.append(sha)
+    stash = subprocess.run(["git", "-C", str(ROOT), "log", "-g", "--format=%H", "refs/stash"], capture_output=True,
+                           env=dict(os.environ, **GIT_ENV))
+    for sha in stash.stdout.decode().split() if stash.returncode == 0 and not only else []:
+        refs.append((sha, b"commit", "refs/stash (an older entry)"))
+    batch = _Batch()
+    try:
+        tips, tags, objects = [], [], []
+        for sha, kind, ref in refs:
+            obj = sha
+            for _ in range(64):                            # peel tags; every tag object is scanned
+                if kind != b"tag":
+                    break
+                tags.append(obj)
+                head = dict(x.split(b" ", 1) for x in (batch.read(obj) or b"").split(b"\n\n", 1)[0].split(b"\n")
+                            if b" " in x)
+                obj, kind = head[b"object"].decode(), head[b"type"]
+            if kind == b"commit":
+                tips.append(obj)
+            else:
+                objects.append((ref, obj))
+        commits = _rev_list(dict.fromkeys(tips)) if tips else []
+        texts = {c: _text_or_none(batch.read(f"{c}:Release.lua")) for c in commits}
+        parents = {c: _text_or_none(batch.read(f"{c}^:Release.lua")) for c in commits}
+        ns = sorted({n for t in list(texts.values()) + list(parents.values()) for n in release_ns(t) if usable_n(n)}
+                    | set(pinned))
+        header = ("keys " + hashlib.sha256(" ".join(f"{n:x}" for n in ns).encode()).hexdigest() + " "
+                  + _runtime_tag())
+        cache = history_cache_path()
+        done, blobs_done = set(), set()
+        try:
+            lines = cache.read_text(encoding="utf-8").splitlines()
+            if lines[:1] == [header]:
+                for line in lines[1:]:
+                    kind, _, sha = line.partition(" ")
+                    if kind == "c":
+                        done.add(sha)
+                    elif kind == "b":
+                        blobs_done.add(sha)
+        except (OSError, UnicodeDecodeError):
+            pass
+        todo = [c for c in commits if c not in done]
+        for commit in todo:
+            problems += key_line_check(texts[commit], commit[:8], pinned, had_key=bool(release_ns(parents[commit])))
+        found = needles(ns, pinned)
+        for tag in dict.fromkeys(tags):
+            problems += [f"tag {tag[:8]} {p}" for p in scan("tag object", batch.read(tag) or b"", found)]
+        for ref, obj in objects:
+            problems += _scan_object(ref, obj, found)
+        feed = []
+        for commit in todo:
+            raw = batch.read(commit) or b""
+            parent_lines = [x.split()[1].decode() for x in raw.split(b"\n\n", 1)[0].split(b"\n") if x.startswith(b"parent ")]
+            feed.append(f"{commit} {parent_lines[0]}" if len(parent_lines) > 1 else commit)
+        out = subprocess.run(["git", "-C", str(ROOT), "diff-tree", "--stdin", "-r", "-z", "--root", "--raw", "--no-renames",
+                              "--diff-filter=ACMRT"], input=("\n".join(feed) + "\n").encode(), capture_output=True,
+                             check=True, env=dict(os.environ, **GIT_ENV)).stdout if feed else b""
+        changed, queue, current, tokens = {c: [] for c in todo}, list(todo), None, split0(out)
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token.startswith(":") and i + 1 < len(tokens) and current is not None:
+                changed[current].append((tokens[i + 1], token.split()[3]))     # (path, new blob id)
+                i += 2
+                continue
+            if queue and token in queue:
+                while queue and queue[0] != token:
+                    queue.pop(0)
+                current = queue.pop(0) if queue else token
+            i += 1
+        clean, clean_blobs = [], set()
+        for commit in todo:
+            here = [f"{commit[:8]} {p}" for p in scan("commit object", batch.read(commit) or b"", found)]
+            for rel, blob in changed[commit]:
+                here += [f"{commit[:8]} {p}" for p in _name_problems(rel, rel, found)]
+                if blob in blobs_done or blob in clean_blobs:
+                    continue
+                data = batch.read(blob)
+                if data is None:
+                    continue
+                got = scan_content(rel, data, found)
+                if got:
+                    here += [f"{commit[:8]} {p}" for p in got]
+                else:
+                    clean_blobs.add(blob)
+            problems += here
+            if not here and not any(p.startswith(commit[:8]) for p in problems):
+                clean.append(commit)
+    finally:
+        batch.close()
+    keep_commits = (done & set(commits)) | set(clean)
+    if (clean or clean_blobs or not cache.exists()) and _LOADED_HASH and _file_hash() == _LOADED_HASH:
+        tmp = cache.with_name(cache.name + ".tmp")
+        try:
+            tmp.write_text(header + "\n" + "".join(f"c {c}\n" for c in sorted(keep_commits))
+                           + "".join(f"b {b}\n" for b in sorted(blobs_done | clean_blobs)), encoding="utf-8", newline="\n")
+            os.replace(tmp, cache)
+            _prune_history_caches(cache)
+        except OSError:
+            pass
+    if problems and published_tips:
+        out_there = {c[:8] for c in _rev_list(published_tips)}
+        problems = [p + (f"  [reachable from a refs/remotes/{public} ref: probably published, treat the key as leaked "
+                         "and rotate it]" if p[:8] in out_there else "") for p in problems]
+    return problems
+
+
+def _text_or_none(data):
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 # The git hooks, as install-hooks writes them. Every check lives in the hook itself (shell), so a worktree
 # holding an older copy of this file still gets all of them; only the key guard calls back into this file.
-#   pre-commit: no file matching .git/info/exclude in the index; then the key guard on staged files.
+#   pre-commit: no file matching .git/info/exclude and no local-only name (HOOK_LOCAL) in the index; then the
+#               key guard on staged files.
 #   commit-msg: no attribution trailer naming a tool (local merges and messages are otherwise free).
-#   pre-push:   in what is about to leave: no local-only file, no commit message or remote branch name
-#               naming a tool or a local-only file; then the key guard on every pushed file.
-# Tool names are assembled from pieces so this file does not contain them itself.
+#   pre-push:   in what is about to leave (a new branch: back to what the remote being pushed to really has,
+#               asked with git ls-remote, never local remote-tracking refs): no local-only file (by .git/info/exclude or by name), no commit message or
+#               remote branch name naming a tool or a local-only file; then the key guard on every pushed file.
+#   pre-merge-commit, pre-applypatch: the key guard on what a merge or git am is about to commit.
+# Every hook names HOOKS_VERSION; tests/run.py and build_release.py refuse while one is missing or older.
+# The name check does not depend on .git/info/exclude, so a fresh clone (or a tool folder nobody has excluded
+# yet) is covered too. Tool names are assembled from pieces so this file does not contain them itself.
 _P = "".join
+# Folders and files that coding tools write into a checkout (their logs, settings and chat history).
+HOOK_TOOL_DIRS = [_P(["cla", "ude"]), _P(["ser", "ena"]), _P(["play", "wright"]), _P(["cur", "sor"]),
+                  _P(["ai", "der"]), _P(["co", "dex"]), _P(["gem", "ini"]), _P(["wind", "surf"]),
+                  _P(["contin", "ue/"])]   # with its slash: "x.continue" is ordinary prose and code
 HOOK_TOOLS = "|".join([
     _P(["cla", "ude"]), _P(["anthr", "opic"]), _P(["open", "ai"]), _P(["chat", "gpt"]), _P(["cop", "ilot"]),
     _P(["gem", "ini"]), _P(["wind", "surf"]), _P([r"\bLL", r"Ms?\b"]), _P(["language mo", "del"]),
 ])
 HOOK_LOCAL = "|".join([
     _P(["CLA", r"UDE\.md"]), _P(["AGE", r"NTS?\.md"]), _P(["AGENT", "_Map"]), _P(["GEM", r"INI\.md"]),
-    _P(["docs/PL", r"AN\.md"]), _P(["con", r"cept\.md"]), "mockups/", _P([r"\.cla", "ude/"]), _P([r"\.ser", "ena"]),
-    "HOW_TO_SIGN", "side-session-notes",
-])
+    _P(["docs/PL", r"AN\.md"]), _P(["con", r"cept\.md"]), "mockups/", "HOW_TO_SIGN", "side-session-notes",
+] + [r"\." + d for d in HOOK_TOOL_DIRS])
+HOOKS_VERSION = 4        # in every hook's second line; bump whenever a hook's text changes
 HOOK_HEAD = """#!/bin/sh
-# Installed by tools/release_sign.py install-hooks.
+# Installed by tools/release_sign.py install-hooks (hooks version @VERSION@).
 """
 HOOK_EXCLUDE = """root="$(git rev-parse --show-toplevel)"
 excl="$(git rev-parse --git-common-dir)/info/exclude"
@@ -803,8 +1519,8 @@ echo "no python found: cannot check for the signing key, refusing" >&2
 exit 1
 """
 HOOKS = {
-    "pre-commit": HOOK_HEAD + """# Refuses a commit that carries a file matching .git/info/exclude (local-only files),
-# then a commit that would carry the release signing key (tools/release_sign.py guard).
+    "pre-commit": HOOK_HEAD + """# Refuses a commit that carries a file matching .git/info/exclude or with a local-only name (agent and
+# tool files), then a commit that would carry the release signing key (tools/release_sign.py guard).
 """ + HOOK_EXCLUDE + """if [ -f "$excl" ]; then
     bad="$(git ls-files --cached -i --exclude-from="$excl")"
     if [ -n "$bad" ]; then
@@ -813,6 +1529,13 @@ HOOKS = {
         echo "unstage them with: git rm --cached <file>" >&2
         exit 1
     fi
+fi
+bad="$(git ls-files --cached | grep -iE '@LOCAL@')"
+if [ -n "$bad" ]; then
+    echo "refused: these files have local-only names (agent and tool files) and must never be committed:" >&2
+    echo "$bad" | sed 's/^/  /' >&2
+    echo "unstage them with: git rm --cached <file>, and add their folder to .git/info/exclude" >&2
+    exit 1
 fi
 """ + HOOK_GUARD.replace("@RUN@", 'exec "$py" "$root/tools/release_sign.py" guard --staged'),
 
@@ -832,6 +1555,26 @@ exit 0
 # commit messages or remote branch names name a tool or a local-only file, then a push that would
 # carry the release signing key (tools/release_sign.py guard). Only what is about to leave is checked.
 """ + HOOK_EXCLUDE + """input="$(cat)"
+remote="$1"
+dest="${2:-$1}"                                   # the URL being pushed to (pushurl, pushInsteadOf already applied)
+export GIT_NO_REPLACE_OBJECTS=1
+# What the destination really has (never local remote-tracking refs, never the fetch URL): its tips that exist
+# here, as ^<commit>. Asked quietly (no prompt, no sign-in window); one that can't be asked, or that an insteadOf
+# rule would send elsewhere, refuses the push (fail closed).
+if git config --get-regexp '^url[.].*[.]insteadof$' 2>/dev/null | while read -r k v; do
+       case "$dest" in "$v"*) echo hit ;; esac; done | grep -q hit; then
+    echo "refused: an insteadOf rule rewrites $dest, so what it already has can't be asked" >&2
+    exit 1
+fi
+if ! listed="$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS= SSH_ASKPASS= \
+        GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -c credential.interactive=false ls-remote "$dest" </dev/null 2>/dev/null)"; then
+    echo "refused: can't ask $dest (git ls-remote) what it already has, so nothing can be checked against it" >&2
+    exit 1
+fi
+tips="$(echo "$listed" | while read -r s r; do
+    [ -n "$s" ] || continue
+    c="$(git rev-parse -q --verify "$s^{commit}" 2>/dev/null)" && echo "^$c"
+done | sort -u)"
 zero=0000000000000000000000000000000000000000
 words='@TOOLS@|@LOCAL@'
 tmp="$(mktemp)"
@@ -839,19 +1582,25 @@ echo "$input" | while read -r lref lsha rref rsha; do
     [ -z "$lsha" ] && continue
     [ "$lsha" = "$zero" ] && continue
     echo "${rref#refs/heads/}" | grep -iqE "$words" && echo "branch name $rref" >> "$tmp.msg"
-    if [ "$rsha" = "$zero" ]; then range="$lsha --not --remotes"; else range="$rsha..$lsha"; fi
-    for c in $(git rev-list $range); do
+    if [ "$rsha" = "$zero" ] || ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
+        # new, or forced over a tip this repository lacks: back to what the destination really has, else the root
+        commits="$(printf '%s\n%s\n' "$lsha" "$tips" | git rev-list --stdin)"
+    else
+        commits="$(git rev-list "$rsha..$lsha")"
+    fi
+    for c in $commits; do
         if [ -f "$excl" ]; then
             GIT_INDEX_FILE="$tmp.idx" git read-tree "$c" &&
             GIT_INDEX_FILE="$tmp.idx" git ls-files --cached -i --exclude-from="$excl" | sed "s|^|$c: |" >> "$tmp"
         fi
+        git ls-tree -r --name-only "$c" | grep -iE '@LOCAL@' | sed "s|^|$c: |" >> "$tmp"
         git log -1 --format=%B "$c" | grep -inE "$words" | sed "s|^|commit $c message line |" >> "$tmp.msg"
     done
 done
 rm -f "$tmp.idx"
 status=0
 if [ -s "$tmp" ]; then
-    echo "refused: commits in this push carry local-only files (.git/info/exclude):" >&2
+    echo "refused: commits in this push carry local-only files (.git/info/exclude, or agent and tool files by name):" >&2
     sort -u "$tmp" | sed 's/^/  /' >&2
     status=1
 fi
@@ -862,19 +1611,102 @@ if [ -s "$tmp.msg" ]; then
 fi
 rm -f "$tmp" "$tmp.msg"
 [ "$status" = 0 ] || exit 1
-""" + HOOK_GUARD.replace("@RUN@", 'echo "$input" | "$py" "$root/tools/release_sign.py" guard --push; exit $?'),
+""" + HOOK_GUARD.replace("@RUN@", 'echo "$input" | "$py" "$root/tools/release_sign.py" guard --push "$1" "$dest"; exit $?'),
+
+    # A merge commit and git am skip pre-commit: the same key check on what they are about to commit, as an
+    # early warning (pre-push refuses them anyway).
+    "pre-merge-commit": HOOK_HEAD + """# Refuses a merge commit that would carry the release signing key (tools/release_sign.py guard).
+""" + HOOK_EXCLUDE + HOOK_GUARD.replace("@RUN@", 'exec "$py" "$root/tools/release_sign.py" guard --staged'),
+
+    "pre-applypatch": HOOK_HEAD + """# Refuses a patch (git am) that would carry the release signing key (tools/release_sign.py guard).
+""" + HOOK_EXCLUDE + HOOK_GUARD.replace("@RUN@", 'exec "$py" "$root/tools/release_sign.py" guard --staged'),
 }
 
 
 def hook_text(hook):
-    return HOOKS[hook].replace("@TOOLS@", HOOK_TOOLS).replace("@LOCAL@", HOOK_LOCAL)
+    return (HOOKS[hook].replace("@TOOLS@", HOOK_TOOLS).replace("@LOCAL@", HOOK_LOCAL)
+            .replace("@VERSION@", str(HOOKS_VERSION)))
+
+
+HOOK_VERSION_LINE = re.compile(r"^# Installed by tools/release_sign\.py install-hooks \(hooks version (\d+)\)\.$", re.M)
+
+
+def hooks_dir():
+    common = pathlib.Path(git("rev-parse", "--git-common-dir").decode().strip())
+    return ((common if common.is_absolute() else ROOT / common) / "hooks").resolve()
+
+
+def hooks_path_setting(where=None):
+    """The last core.hooksPath git would use in the checkout `where` (default this one): every config level,
+    includeIf, per-worktree config, -c and GIT_CONFIG_* in this process; None when unset. When set, git runs
+    the hooks from there instead."""
+    values = hooks_path_settings(where)
+    return values[-1] if values else None
+
+
+def hooks_path_settings(where=None):
+    import subprocess
+    r = subprocess.run(["git", "-C", str(where or ROOT), "config", "--get-all", "core.hooksPath"], capture_output=True,
+                       env=dict(os.environ, **GIT_ENV))
+    return [v for v in r.stdout.decode("utf-8", errors="replace").splitlines() if v.strip()]
+
+
+def worktree_roots():
+    """Every checkout of this repository (git worktree list), this one first."""
+    out = [ROOT]
+    for line in git("worktree", "list", "--porcelain").decode("utf-8", errors="replace").splitlines():
+        if line.startswith("worktree "):
+            path = pathlib.Path(line[9:])
+            if path.is_dir() and path.resolve() != ROOT.resolve():
+                out.append(path)
+    return out
+
+
+def hooks_problems():
+    """Why the key guard's hooks would not run: core.hooksPath sends git elsewhere, or a hook is missing or older
+    than this checkout's. A hook from a newer checkout (higher hooks version) is accepted."""
+    problems, fix = [], "run: python tools/release_sign.py install-hooks"
+    for tree in worktree_roots():                      # each checkout can have its own (worktree config, includeIf)
+        for setting in hooks_path_settings(tree):
+            where = pathlib.Path(os.path.expanduser(setting))
+            where = (where if where.is_absolute() else tree / where).resolve()
+            if where != hooks_dir():
+                problems.append(f"git hooks: core.hooksPath is set to {setting!r} (in {tree}), so git runs hooks "
+                                f"from there and the key guard's hooks in {hooks_dir()} never run; remove it "
+                                f"(git -C \"{tree}\" config --show-origin --get-all core.hooksPath shows where), "
+                                f"then {fix}")
+    for hook in HOOKS:
+        path = hooks_dir() / hook
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            problems.append(f"git hooks: {hook} is not installed in {hooks_dir()}; {fix}")
+            continue
+        if text == hook_text(hook):
+            continue
+        m = HOOK_VERSION_LINE.search(text)
+        # A newer checkout's hook is accepted only while it still runs the key guard as this one's does (every
+        # line of ours that calls release_sign.py is in it). A hook can still be forged: this is a tripwire.
+        ours = [line for line in hook_text(hook).splitlines() if "release_sign.py" in line and "Installed by" not in line]
+        if m and int(m.group(1)) > HOOKS_VERSION and all(line in text.splitlines() for line in ours):
+            continue
+        problems.append(f"git hooks: {hook} is " + ("older than this checkout's" if not m or int(m.group(1)) < HOOKS_VERSION
+                                                    else "changed by hand") + f"; {fix}")
+    return problems
 
 
 def install_hooks():
-    """Writes all three hooks into the repository's shared hooks folder (worktrees use it too).
+    """Writes every hook into the repository's shared hooks folder (worktrees use it too); refuses while
+    core.hooksPath sends git somewhere else.
     A hook that differs is kept first as <hook>.bak-<date>; a hook that is not ours is left alone."""
-    common = pathlib.Path(git("rev-parse", "--git-common-dir").decode().strip())
-    hooks = (common if common.is_absolute() else ROOT / common) / "hooks"
+    setting = hooks_path_setting()
+    if setting is not None:
+        where = pathlib.Path(os.path.expanduser(setting))
+        if (where if where.is_absolute() else ROOT / where).resolve() != hooks_dir():
+            sys.exit(f"core.hooksPath is set to {setting!r}: git would run hooks from there, never these. Remove it "
+                     "(git config --show-origin --get core.hooksPath shows where it is set), then run install-hooks again")
+    hooks = hooks_dir()
+    hooks.mkdir(exist_ok=True)
     stamp = datetime.date.today().strftime("%Y%m%d")
     for hook in HOOKS:
         path, text = hooks / hook, hook_text(hook)
@@ -1248,11 +2080,16 @@ def main(argv):
         if "--staged" in argv:
             problems = guard_staged()
         elif "--push" in argv:
-            problems = guard_push(sys.stdin.read().splitlines())
+            rest = argv[argv.index("--push") + 1:]
+            problems = guard_push(sys.stdin.read().splitlines(), rest[0] if rest else None,
+                                  rest[1] if len(rest) > 1 else None)
+        elif "--history" in argv:
+            rest = argv[argv.index("--history") + 1:]
+            problems = guard_history(rest[0] if rest else "origin")
         else:
             problems = guard_tree()
         if problems:
-            print("REFUSED: the private signing key must never leave this machine:", file=sys.stderr)
+            print("REFUSED by the key guard (the private signing key must never leave this machine):", file=sys.stderr)
             for line in problems[:40]:
                 print("  " + line, file=sys.stderr)
             sys.exit(1)

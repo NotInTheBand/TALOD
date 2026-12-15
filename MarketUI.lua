@@ -101,10 +101,15 @@ local function DetailRows(id, extra)
                 .. "Left out of the usual; selling counts the usual price instead.", Market.OUTLIER_FACTOR) or nil }) end }
     out[#out + 1] = { label = "Supply", text = Supply(s.n, s.a), cols = { Change(s.supplyTrend, s.looks) },
         tooltip = function(o) ns.Tooltip.Text(o, { "Auctions and units listed at your last look.",
-            s.avgN and string.format("Usually %d units. Right: now against that.", math.floor(s.avgN + 0.5))
+            s.avgN and string.format("Usually %s. Right: now against that.", ns.Plural(math.floor(s.avgN + 0.5), "unit"))
                 or (s.looks > 1 and "Too few looks with a unit count for a usual supply." or "One look so far.") }) end }
+    -- The usual price's own age: its newest look, "old" past the 14 days the
+    -- profit rule trusts it (a months-old usual is not this week's market).
+    local ut = s.usualT
+    local usualAge = ut and (HEX.muted .. "  ·  newest " .. AgeText(ut)
+        .. ((time() - ut > Market.USUAL_MAX_AGE) and (HEX.gold .. "  old|r") or "") .. "|r") or ""
     out[#out + 1] = { label = "Usual", text = string.format("%s  ·  low %s  ·  high %s  ·  %d %s", Money(s.usual and math.floor(s.usual + 0.5)),
-        Money(s.low), Money(s.high), s.looks, s.looks == 1 and "look" or "looks"),
+        Money(s.low), Money(s.high), s.looks, s.looks == 1 and "look" or "looks") .. usualAge,
         tooltip = function(o) ns.Tooltip.Text(o, { "Usual price", string.format("The middle (median) of your looks, leaving out the overpriced "
             .. "ones (over %dx the middle; marked red in the graph and under Every look) and the thin cheap ones (under half of it "
             .. "with one auction or few units). Low and high: of the looks kept.", Market.OUTLIER_FACTOR) }) end }
@@ -165,8 +170,10 @@ local function DetailRows(id, extra)
     out[#out + 1] = { header = true, text = "Other prices" }
     local api = Auctionator and Auctionator.API and Auctionator.API.v1
     if api and api.GetAuctionPriceByItemID then
-        local ok, ap = pcall(api.GetAuctionPriceByItemID, ADDON_NAME, id)
-        out[#out + 1] = { label = "Auctionator", text = (ok and type(ap) == "number") and Money(ap) or (HEX.muted .. "no price|r") }
+        -- With the day of its scan: a price of unknown age is said to be so.
+        local ap, at = Prices.FromAuctionator(id)
+        out[#out + 1] = { label = "Auctionator", text = ap and (Money(ap) .. HEX.muted .. "  " .. (at and Prices.Age(at, "auctionator") or "age unknown") .. "|r")
+            or (HEX.muted .. "no price|r") }
     end
     local d = ns.ProfessionData and ns.ProfessionData.items[id]
     if d and d.ah then out[#out + 1] = { label = "Wowhead", text = Money(d.ah) .. HEX.muted .. "  Classic Era average (not this server)|r" } end
@@ -185,7 +192,7 @@ local function DetailRows(id, extra)
         end
     end
     if #used > 0 then
-        out[#out + 1] = { header = true, text = "Used in  " .. HEX.muted .. "(" .. #used .. " recipes)|r" }
+        out[#out + 1] = { header = true, text = "Used in  " .. HEX.muted .. "(" .. ns.Plural(#used, "recipe") .. ")|r" }
         for i, r in ipairs(used) do
             if i > 10 then out[#out + 1] = { label = "", text = HEX.muted .. "and " .. (#used - 10) .. " more|r" } break end
             out[#out + 1] = { label = r.prof:sub(1, 12), text = r.name .. HEX.muted .. "  " .. r.skill .. "|r" }
@@ -215,14 +222,53 @@ local function CraftTag(id, lowest)
 end
 
 -- One row of the Prices tab (built when drawn: Data.List).
+-- Gear rows: the gain for you (Loot.Gain, the number the Loot page and the
+-- tooltip show); other rows leave the column empty.
+-- Whether an item is gear, kept per id once the game named it (a full scan's thousands of items are
+-- asked on every gains pass and redraw; each answer was a guarded game call).
+local isGear = {}
+local function IsGear(id)
+    local v = isGear[id]
+    if v ~= nil then return v end
+    local L = ns.Loot
+    if not (L and L.GainSlots) then return false end
+    if not L.GainSlotsKept then return L.GainSlots(id) ~= nil end
+    local slots, keep = L.GainSlotsKept(id)
+    v = slots ~= nil
+    if keep then isGear[id] = v end
+    return v
+end
+
+local function GainCol(id)
+    local L = ns.Loot
+    if not (L and L.GainCell and IsGear(id)) then return "" end
+    return L.GainCell(id)
+end
+
+-- A gear row's tooltip: the item's own, whose gain section (Loot.GainSection) writes the
+-- gain once: the figure, an uncounted effect's mark and why, what it was measured against.
+-- When that section wrote nothing (switched off, the item still loading) the row adds the
+-- long line itself (Loot.TipGainLine).
+local function GainTip(id)
+    return function(owner)
+        local t = ns.Tooltip.Open(owner)
+        t:Item("item:" .. id)
+        ns.Loot.TipGainLine(t, id)
+        t:Show()
+    end
+end
+UI.GainTip = GainTip
+
 local function PriceRow(it)
     local _, icon = Market.ItemInfo(it.id)
+    local gain = GainCol(it.id)
     return {
         icon = icon,
         text = Market.ItemText(it.id) .. (Prices.Ladder(it.id) and (HEX.muted .. "  · ladder|r") or "")
             .. HEX.muted .. "  " .. Supply(it.e.n, it.e.a) .. "|r" .. CraftTag(it.id, it.e.p),
-        cols = { AgeText(it.e.t), it.s.overNow and (HEX.bad .. "over|r") or Pct(it.s.trend), HEX.white .. Money(it.e.p) .. "|r" },
+        cols = { AgeText(it.e.t), it.s.overNow and (HEX.bad .. "over|r") or Pct(it.s.trend), HEX.white .. Money(it.e.p) .. "|r", gain },
         sort = { it.e.t, it.s.trend, it.e.p },
+        tooltip = gain ~= "" and GainTip(it.id) or nil,
     }
 end
 
@@ -249,6 +295,22 @@ local function LadderCountKept()
     return v and v.n
 end
 
+local priceGainKey -- the gain key the Prices rows were last built with
+local priceGen = { v = 0 }  -- moved on with a new gain key: every row formats again (Data.Row gen)
+local warmedGainKey         -- the gain key whose gains were last read ahead (job:market:gains)
+
+-- The gains of the gear rows, read ahead in a background job (each one is a
+-- small computation; the rows on screen were a few ms in one frame), the
+-- first `upTo` rows or all of them.
+local function WarmGains(items, upTo)
+    local L = ns.Loot
+    if not (L and L.Gain and L.GainSlots) then return end
+    for i, it in ipairs(items) do
+        if upTo and i > upTo then break end
+        if IsGear(it.id) then L.Gain(it.id) end
+        ns.Data.Step()
+    end
+end
 local PRICE_JOB, PRICE_AGE = "job:market:prices", 300
 local function PriceKey()
     return ns.Data.Key("prices") .. "|" .. tostring(Prices.RealmKey()) .. "|" .. state.search
@@ -261,10 +323,13 @@ local function PriceItemsNow()
         for id, e in pairs(Prices.All()) do
             local name = Market.ItemInfo(id)
             if search == "" or name:lower():find(search, 1, true) then
+                -- A pause point before the item's statistics too: the item's name and its
+                -- statistics are each their own stretch.
+                ns.Data.Step()
                 local it = { id = id, e = e, name = name, s = Market.Stats(id), time = e.t }
                 -- Each row's age, late name and tags are formatted again
                 -- when drawn a minute later (the list itself is kept).
-                out[#out + 1] = ns.Data.Row(PriceRow, it, it, 60)
+                out[#out + 1] = ns.Data.Row(PriceRow, it, it, 60, priceGen)
             end
             ns.Data.Step()
         end
@@ -288,6 +353,7 @@ local function PriceItems()
             local items = PriceItemsNow()
             -- The first screenful formatted here: thirty rows' names, supply
             -- and recipe tags were 3-5 ms in the frame that showed them.
+            WarmGains(items, 60)
             for i = 1, math.min(40, #items) do
                 Style.ReadyRow(items[i])
                 D.Step()
@@ -296,17 +362,16 @@ local function PriceItems()
             Prices.Count()
             LadderCount()
             if Market.WarmUsedIn then Market.WarmUsedIn() end
-            if C_Timer and C_Timer.After then
-                C_Timer.After(0, function() if UI.IsShown and UI.IsShown() and state.view == "prices" then UI.Refresh() end end)
-            end
+            -- The redraw that shows them: in a frame of its own, not the one of this job's last slice.
+            if UI.RefreshNext and UI.IsShown and UI.IsShown() and state.view == "prices" then UI.RefreshNext() end
         end, nil, { budget = D.UI_BUDGET })
     end
     return D.Peek("market:prices") or EMPTY, true
 end
 
-local PRICE_COLUMNS = { name = "Item", "Seen", "Trend", "Price" }
+local PRICE_COLUMNS = { name = "Item", "Seen", "Trend", "Price", "Gain" }
 local CONTROL_COLUMNS = { name = "Item", "Own it all", "Best reset", "Top seller" }
-local PRICE_WIDTHS, CONTROL_WIDTHS = { 58, 46, 64 }, { 84, 80, 60 }
+local PRICE_WIDTHS, CONTROL_WIDTHS = { 58, 46, 64, 50 }, { 84, 80, 60 }
 
 -- The send button on the detail card: one search per click, only while the
 -- Auction House is open.
@@ -421,14 +486,37 @@ local function BuildPrices(parent)
                 if not shown then state.selected = nil end
             end
             if not state.selected and items[1] then state.selected = items[1].id end
-            ns.Data.List(self.list, {
-                name = "market:pricerows", key = { tostring(items) }, maxAge = 60,
-                empty = loading and "Reading prices…" or state.search ~= "" and "Nothing matches."
-                    or "Nothing yet: browse or search the Auction House and prices appear here.",
-                build = function(_, raw)
-                    for _, it in ipairs(items) do raw(it) end
-                end,
-            })
+            -- The items are the list's rows (lazy Data.Row each, formatted when
+            -- drawn and again a minute later): handed over as they are, no
+            -- second list of thousands made in the redraw.
+            local gainKey = ns.Loot and ns.Loot.GainKey and ns.Loot.GainKey() or ""
+            if #items == 0 then
+                local empty = loading and "Reading prices…" or state.search ~= "" and "Nothing matches."
+                    or "Nothing yet: browse or search the Auction House and prices appear here."
+                self.list:SetItems({ { text = HEX.muted .. empty .. "|r" } })
+            elseif gainKey ~= priceGainKey and (warmedGainKey == gainKey or not (ns.Data.Clock and ns.Data.Clock())) then
+                -- A new gain key, its gains read: each row is formatted again
+                -- before it is next sorted, searched or drawn (its Gain column),
+                -- on screen or not, and the list sorted again (in the
+                -- background when big).
+                priceGainKey = gainKey
+                priceGen.v = priceGen.v + 1
+                self.list.all = items
+                self.list:Resort()
+            elseif gainKey ~= priceGainKey then
+                -- The gains are read first in the background; the rows keep the
+                -- last ones until then.
+                if not ns.Data.JobState("job:market:gains") then
+                    ns.Data.Background("job:market:gains", function()
+                        WarmGains(items)
+                        warmedGainKey = gainKey
+                        if UI.RefreshNext and UI.IsShown() and state.view == "prices" then UI.RefreshNext() end
+                    end, nil, { budget = ns.Data.UI_BUDGET })
+                end
+                self.list:SetItems(items)
+            else
+                self.list:SetItems(items)
+            end
             self.left.sub:SetText(string.format("%s items  ·  %s  ·  newest look %s", n and tostring(n) or "?",
                 Prices.RealmKey() or "?", newest and Prices.Age(newest) or "-"))
         end
@@ -482,20 +570,110 @@ local function Verdict(key)
     return HEX.dim .. "no value|r"
 end
 
+-- "Why this price?": the right card of Sell for the picked item, every
+-- number with where it came from (lowest now, usual, what you get after
+-- the cut, the deposit). Nothing is posted for you: the game's own Create
+-- Auction does that.
+local function DayShape(t) return date("%a ", t) .. tonumber(date("%d", t)) .. date(" %b", t) end
+local function TermTip(key)
+    local t = Market.TERMS and Market.TERMS[key]
+    return t and function(o) ns.Tooltip.Text(o, { t[1], t[2] }) end or nil
+end
+local function WhyRows(id)
+    local out = {}
+    if not id then
+        out[1] = { text = HEX.muted .. "Click an item in your bags to see where its price comes from.|r" }
+        return out
+    end
+    local e = Prices.Entry(id)
+    local cut = math.floor(Market.CUT * 100 + 0.5)
+    if e and type(e.p) == "number" and type(e.t) == "number" then
+        local supply = {}
+        if type(e.a) == "number" and e.a > 0 then supply[#supply + 1] = e.a .. (e.a == 1 and " auction" or " auctions") end
+        if type(e.n) == "number" and e.n > 0 then supply[#supply + 1] = e.n .. " units" end
+        out[#out + 1] = { label = "Lowest now", text = HEX.white .. Money(e.p) .. "|r" .. HEX.muted .. " each|r", tooltip = TermTip("lowestNow") }
+        out[#out + 1] = { label = "", text = HEX.muted .. Market.LookWord(id, e.t) .. (#supply > 0 and ("  ·  " .. table.concat(supply, ", ")) or "") .. "|r" }
+    else
+        out[#out + 1] = { label = "Lowest now", text = ns.UnknownText("?") .. HEX.muted .. "  (never seen on the Auction House)|r", tooltip = TermTip("lowestNow") }
+    end
+    local u, ut, st = Market.UsualPrice(id)
+    if u then
+        out[#out + 1] = { label = "Usual", text = HEX.white .. Money(math.floor(u + 0.5)) .. "|r" .. HEX.muted .. " each|r", tooltip = TermTip("usual") }
+        out[#out + 1] = { label = "", text = HEX.muted .. ((st and st.few and st.looks) and ("usual from " .. st.looks .. (st.looks == 1 and " look" or " looks"))
+            or ((st and st.looks or 0) .. " looks over 14 days")) .. (ut and (", last " .. DayShape(ut)) or "") .. "|r" }
+    else
+        out[#out + 1] = { label = "Usual", text = ns.UnknownText("?") .. HEX.muted .. "  ("
+            .. (ut and ("last seen " .. DayShape(ut) .. ": older than 14 days") or "not enough looks yet") .. ")|r", tooltip = TermTip("usual") }
+    end
+    if e and type(e.p) == "number" then
+        out[#out + 1] = { label = "You get", text = HEX.white .. Money(Market.NetTotal(e.p)) .. "|r" .. HEX.muted .. " each at lowest now|r", tooltip = TermTip("cut") }
+        out[#out + 1] = { label = "", text = HEX.muted .. "after the " .. cut .. "% Auction House cut|r" }
+    end
+    local dep = ns.AuctionDesk and ns.AuctionDesk.Deposit and ns.AuctionDesk.Deposit(id, 1)
+    if dep then
+        local _, learned = ns.AuctionDesk.DepositRate()
+        out[#out + 1] = { label = "Deposit", text = HEX.white .. Money(dep) .. "|r" .. HEX.muted .. " each|r", tooltip = TermTip("deposit") }
+        out[#out + 1] = { label = "", text = HEX.muted .. "kept if it doesn't sell  ·  " .. ((learned or 0) > 0 and "from your posts" or "a guess: none of your posts read yet") .. "|r" }
+    else
+        out[#out + 1] = { label = "Deposit", text = ns.UnknownText("?") .. HEX.muted .. "  (no vendor price to base it on)|r", tooltip = TermTip("deposit") }
+    end
+    out[#out + 1] = { label = "", text = HEX.muted .. "Under the lowest by a copper sells first.|r" }
+    out[#out + 1] = { label = "", text = HEX.muted .. "Far under the usual price gives gold away.|r" }
+    return out
+end
+UI.WhyRows = WhyRows
+
 local function BuildSell(parent)
     local v = CreateFrame("Frame", nil, parent)
     v:SetAllPoints()
     v.card = Style.Card(v, "Your bags")
-    v.card:SetAllPoints()
+    v.card:SetPoint("TOPLEFT")
+    v.card:SetPoint("BOTTOMLEFT")
+    v.card:SetWidth(470)
     v.list = Style.List(v.card.content, { colWidths = { 110, 90, 90 }, search = true, hint = "Search your bags...", onClick = function(item)
+        if item.back then
+            state.sellFrom = nil
+            if ns.ProfessionsUI and ns.ProfessionsUI.OpenProfitBags then ns.ProfessionsUI.OpenProfitBags(item.back) end
+            return
+        end
+        if not item.id then return end
+        -- One search per click on an open Auction House; the item's price
+        -- story shows in the right card.
+        state.sellPick = item.id
         ShowOnAH(item.id)
-        if item.id and Prices.Entry(item.id) then OpenPrices(item.id) end
-    end, menu = function(item) return Market.Junk and Market.Junk.ItemMenu(item.id) end })
+        UI.Refresh()
+    end, menu = function(item) return item.id and Market.Junk and Market.Junk.ItemMenu(item.id) or nil end })
+
+    -- Built on the first refresh of Sell, not at login: a login makes no
+    -- new strings for a card nobody opened (frame_warmup_strings caps).
+    function v:BuildWhy()
+        if self.why then return end
+        local v = self
+        v.why = Style.Card(v, "Why this price?")
+        v.why:SetPoint("TOPLEFT", v.card, "TOPRIGHT", 10, 0)
+        v.why:SetPoint("BOTTOMRIGHT")
+        local whyHolder = CreateFrame("Frame", nil, v.why.content)
+        whyHolder:SetPoint("TOPLEFT")
+        whyHolder:SetPoint("BOTTOMRIGHT", 0, 52)
+        v.whyList = Style.List(whyHolder, { labelWidth = 74 })
+        v.again = Style.Button(v.why.content, "Search again", 100, function()
+            if state.sellPick then ShowOnAH(state.sellPick) end
+        end, "One search for this item on the open Auction House.", { title = "Search again", kind = "send" })
+        v.again:SetPoint("BOTTOMLEFT", 4, 26)
+        v.prices = Style.Button(v.why.content, "Prices", 70, function()
+            if state.sellPick then OpenPrices(state.sellPick) end
+        end, "Its prices and graph.", { title = "Prices" })
+        v.prices:SetPoint("LEFT", v.again, "RIGHT", 6, 0)
+        v.postNote = Style.Text(v.why.content, "GameFontDisableSmall")
+        v.postNote:SetPoint("BOTTOMLEFT", 4, 6)
+        v.postNote:SetPoint("RIGHT", -4, 0)
+        v.postNote:SetText("You post with the game's own Create Auction. Nothing is posted for you.")
+    end
 
     function v:Footer()
         return "AH = the lowest price at your last look, after the " .. math.floor(Market.CUT * 100)
             .. "% cut; with your sell rate known, the unsold share at the vendor price and the deposit count too. "
-            .. "Click an item seen on the AH for its detail."
+            .. "Click an item: why its price is what it is (and one search on an open Auction House)."
     end
 
     function v:Refresh()
@@ -562,9 +740,28 @@ local function BuildSell(parent)
             }
         end
         if #rows == 0 then rows[1] = { text = HEX.muted .. "Your bags are empty (or could not be read).|r" } end
+        -- Come from the craft tracker: a notice naming it, and the way back.
+        local from = state.sellFrom
+        if from then
+            table.insert(rows, 1, { back = from.r or true, text = "You just made " .. from.n .. " " .. Market.ItemText(from.id)
+                .. HEX.muted .. ". From the craft tracker.  |r" .. HEX.accent .. "< Back to Profit|r",
+                tooltip = function(o) ns.Tooltip.Text(o, { "Back to Profit", "Professions, Profit, with In my bags on." }) end })
+        end
         self.list:SetItems(rows)
-        self.card.sub:SetText(string.format("Auction House about %s after the cut%s  ·  vendor %s  ·  %d items not seen on the AH",
-            Money(totalAH), old > 0 and string.format(" (%d from old prices)", old) or "", Money(totalVendor), unseen))
+        -- The picked item: the one you came with, else the first for the AH.
+        local pick = state.sellPick
+        if not pick then
+            for _, e in ipairs(list) do if e.verdict == "ah" then pick = e.id break end end
+        end
+        state.sellPick = pick
+        self:BuildWhy()
+        self.why.title:SetText(pick and ("Why this price?  " .. Market.ItemText(pick)) or "Why this price?")
+        self.whyList:SetItems(WhyRows(pick))
+        local open = ns.AHHelper and ns.AHHelper.IsOpen and ns.AHHelper.IsOpen()
+        self.again:SetEnabled((pick and open) and true or false, not pick and "Pick an item first." or "Open the Auction House first: one search per press.")
+        self.prices:SetEnabled((pick and Prices.Entry(pick)) and true or false, "Not seen on the Auction House yet.")
+        self.card.sub:SetText(string.format("Auction House about %s after the cut%s  ·  vendor %s  ·  %s not seen on the AH",
+            Money(totalAH), old > 0 and string.format(" (%d from old prices)", old) or "", Money(totalVendor), ns.Plural(unseen, "item")))
     end
     return v
 end
@@ -582,7 +779,8 @@ local function IdOfLink(link) return tonumber(tostring(link or ""):match("item:(
 -- "[Name]" of an item link as plain coloured text (the row's own colour code kept).
 local function LinkText(link)
     if type(link) ~= "string" then return nil end
-    return (link:gsub("|H.-|h%[(.-)%]|h", "%1"))
+    -- A link without its name (a cold item cache): the name the game has for its id.
+    return (link:gsub("|H.-|h%[(.-)%]|h", function(n) return n ~= "" and n or (ns.LinkItemName(link) or ns.UnknownText("?")) end))
 end
 
 local SOLD_COLUMNS = { name = "Item", "Coins", "Count", "Sold at" }
@@ -969,8 +1167,11 @@ local function BuildJunkMarks(parent, which)
     end
 
     function v:Refresh()
+        -- soon: a change of the list (an add by name, a removal) rebuilds it in background
+        -- steps, the rows shown stay meanwhile: the walk and sort of a thousand marks were most
+        -- of the click's frame.
         local data = ns.Data.List(self.list, {
-            name = "market:junk" .. which, sources = { "junk" }, row = MarkRow,
+            name = "market:junk" .. which, sources = { "junk" }, row = MarkRow, soon = true,
             empty = which == "always"
                 and "Nothing on Always sell. Drop an item here, Shift-click one into the box, or right-click it on Sold or Sell."
                 or "Nothing on Never sell. Drop an item here, Shift-click one into the box, or right-click it on Sold or Sell.",
@@ -978,7 +1179,9 @@ local function BuildJunkMarks(parent, which)
                 local list = NewestFirst(Junk.MarkList(which))
                 -- Rows kept per item while its date stays (and its name was loaded).
                 local old, now = markRows[which], {}
-                for _, e in ipairs(list) do
+                for i, e in ipairs(list) do
+                    -- A pause point every 64 (raw rows do not step by themselves).
+                    if i % 64 == 0 then ns.Data.Step() end
                     local r = old[e.id]
                     if not r or r.at ~= e.at or r.loaded == false then
                         e.which = which
@@ -1056,13 +1259,13 @@ local function DealRow(d)
             local t = ns.Tooltip.Open(owner)
             t:Title(Market.ItemText(d.id))
             t:Pair("Now", Money(each) .. " each")
-            t:Pair("Usual", Money(usual) .. string.format(" (%d looks)", d.s.looks or 0))
+            t:Pair("Usual", Money(usual) .. " (" .. ns.Plural(d.s.looks or 0, "look") .. ")")
             t:Line(string.format("Each resold at the usual price brings %s after the cut: +%s.", Money(Market.Net(d.usual)), Money(d.gain)))
             if d.units and d.totalGain then
-                t:Line(string.format("%d units at the deal price cost %s; expected with your sell rate: %s.", d.units, Money(d.cost),
+                t:Line(string.format("%s at the deal price cost %s; expected with your sell rate: %s.", ns.Plural(d.units, "unit"), Money(d.cost),
                     Desk and Desk.Signed(d.totalGain) or Money(d.totalGain)))
             elseif d.units then
-                t:Line(string.format("%d units at the deal price cost %s; if all resold: %s (no sell rate of yours yet).", d.units,
+                t:Line(string.format("%s at the deal price cost %s; if all resold: %s (no sell rate of yours yet).", ns.Plural(d.units, "unit"),
                     Money(d.cost), Desk and Desk.Signed(d.gainIfAll or 0) or Money(d.gainIfAll)))
             else
                 t:Line("How many are listed at that price: search it on the Auction House (a full look).", "muted")
@@ -1211,7 +1414,7 @@ local function BuildBids(parent)
                 return { count = n, unpriced = #unpriced }
             end,
         })
-        self.card.sub:SetText(string.format("%d auctions under the price%s  ·  click one to search it in the AH", data.count,
+        self.card.sub:SetText(string.format("%s under the price%s  ·  click one to search it in the AH", ns.Plural(data.count, "auction"),
             data.unpriced > 0 and string.format(", %d without a price", data.unpriced) or ""))
     end
     return v
@@ -1400,7 +1603,17 @@ end
 -- Window
 ---------------------------------------------------------------------------
 -- Profit for crafts moved to Professions.
-function UI.OpenProfit()
+-- bags: with In my bags on ("Worth making?"), as from AH › Today's "Crafts that pay".
+-- AH › Sell with one item picked (the craft tracker's "Sell it"): from =
+-- { id, n, r } names where you came from, with a way back to Profit.
+function UI.OpenSell(id, from)
+    state.sellPick = id
+    state.sellFrom = from
+    return UI.ShowPage("sell")
+end
+
+function UI.OpenProfit(bags)
+    if bags and ns.ProfessionsUI and ns.ProfessionsUI.OpenProfitBags then return ns.ProfessionsUI.OpenProfitBags() end
     if ns.Nav and ns.Nav.Go and ns.Nav.Go("prof", "profit") then return true end
     if ns.ProfessionsUI and ns.ProfessionsUI.ShowPage then
         ns.ProfessionsUI.ShowPage("profit")
@@ -1583,8 +1796,8 @@ function UI.PageStatus()
     local opps, deals = ns.Data.Peek("desk:opportunities"), ns.Data.Peek("desk:deals")
     local _, newest = Prices.CountKept()
     local text = string.format("%d listed · %d undercut", sum.listed, sum.undercut)
-        .. (opps and string.format(" · %d resets", #opps) or "")
-        .. (deals and string.format(" · %d deals", #deals) or "")
+        .. (opps and (" · " .. ns.Plural(#opps, "reset")) or "")
+        .. (deals and (" · " .. ns.Plural(#deals, "deal")) or "")
         .. (newest and (" · look " .. Prices.Age(newest)) or " · no look yet")
     return { text = text, tone = sum.undercut > 0 and "bad" or nil, undercut = sum.undercut }
 end
@@ -1604,19 +1817,31 @@ ns.Data.Window(UI, { "prices", "economy", "skills", "crafts", "bags", "junk" }, 
     -- save, in 1 ms slices (Data.Window).
     warmBudget = 1,
     prebuild = function() if not frame then Build() end end,
+    -- A pause point between the pieces: each is its own stretch (one piece's end and the
+    -- next one's setup were a single stretch of a few ms on a big save).
     warm = function()
+        local Step = ns.Data.Step
         PriceItems()
+        Step()
         -- The names the Sell junk lists' add box searches, and their rows.
         if Market.Junk and Market.Junk.NameIndex then Market.Junk.NameIndex() end
+        Step()
         FormatAll()
+        Step()
         local Desk = ns.AuctionDesk
         if not Desk then return end
         Desk.Summary()
+        Step()
         Desk.Opportunities()
+        Step()
         Desk.Markets("profit", state.search)
+        Step()
         Desk.Deals()
+        Step()
         Desk.NotWorthIt()
+        Step()
         Desk.DepositRate()
+        Step()
         Market.CraftList(ns.Gear.CharKey(), "known")
     end,
 })

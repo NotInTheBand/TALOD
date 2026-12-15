@@ -21,6 +21,17 @@ local S = ns.Secret
 local Utils = {}
 ns.Utils = Utils
 
+-- A count and its noun: "0 recipes", "1 recipe", "2 recipes" (many: the plural
+-- when it is not the noun and "s"; shown: the count as written, e.g. 1,234).
+-- PluralWord: the noun alone, for a count printed elsewhere (string.format).
+function Utils.PluralWord(n, one, many) return n == 1 and one or (many or (one .. "s")) end
+-- A count that is not a number (nil, a hidden value) reads as the unknown mark: "? recipes".
+function Utils.Plural(n, one, many, shown)
+    if shown == nil and type(n) ~= "number" then return tostring(ns.UNKNOWN or "?") .. " " .. (many or (one .. "s")) end
+    return tostring(shown or n) .. " " .. Utils.PluralWord(n, one, many)
+end
+ns.Plural, ns.PluralWord = Utils.Plural, Utils.PluralWord
+
 StaticPopupDialogs[ns.POPUP .. "COPY"] = {
     -- The second %s: Utils.Copy's optional lines under it ("" without).
     text = "Ctrl+C copies the %s, Escape closes.%s",
@@ -390,6 +401,8 @@ function Utils.ScanBags(which)
         if not e then
             e = { n = 0, link = link, slots = {} }
             out[id] = e
+        elseif not ns.LinkNamed(e.link) and ns.LinkNamed(link) then
+            e.link = link   -- a named link to show when one slot has it (a cold cache reads some without)
         end
         e.n = e.n + n
         e.slots[#e.slots + 1] = { bag = bag, slot = slot, n = n }

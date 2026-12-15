@@ -81,6 +81,7 @@ end
 function Desk.BuildDepositRate()
     local all = { ratios = {}, perHour = {}, hours = {}, kinds = {}, nKinds = 0 }
     local over = { ratios = {}, perHour = {}, hours = {}, kinds = {}, nKinds = 0 }
+    local share = { ratios = {}, perHour = {}, hours = {}, kinds = {}, nKinds = 0 }
     local lowest, posts = nil, 0
     local floor = Desk.MinDeposit()
     local function Paid(a)
@@ -115,6 +116,9 @@ function Desk.BuildDepositRate()
                 if type(sell) == "number" and sell > 0 then
                     local r, h = dep / (sell * (a.count or 1)), DurationHours(a.duration)
                     Add(all, r, h)
+                    -- A post that paid only the minimum deposit says nothing about
+                    -- the share: plans leave it out (when any other post is known).
+                    if dep > floor + 1 then Add(share, r, h) end
                     -- A post whose length is unknown is not taken as the usual length.
                     if dep > lowest + 1 and dep > floor + 1 and h then Add(over, r, h) end
                 end
@@ -129,7 +133,7 @@ function Desk.BuildDepositRate()
         local hourly, usualHours = Mid(set.perHour), Mid(set.hours)
         return (hourly and usualHours) and hourly * usualHours or Mid(set.ratios) or Desk.DEPOSIT_FALLBACK, hourly, usualHours
     end
-    local rate, hourly, usualHours = Rate(all)
+    local rate, hourly, usualHours = Rate(#share.ratios > 0 and share or all)
     local jRate, jHourly = Rate(over)
     return { rate, #all.ratios, hourly, usualHours, all.nKinds > 1, lowest, posts, jRate, #over.ratios, jHourly }
 end
@@ -303,10 +307,23 @@ function Desk.Detail(id, base)
 end
 
 -- Desk.Deposit with the vendor price and the rate already read (a plan asks for each step).
-local function DepositFor(sell, units, rate)
-    if type(sell) ~= "number" or sell <= 0 then return nil end
-    return math.max(Desk.MinDeposit(), math.floor(sell * units * rate + 0.5))
+-- The deposit for relisting `units`: the minimum is per auction. An item
+-- that does not stack is one auction per unit, so each pays at least the
+-- minimum; a stacking item goes up as one post (one minimum).
+local function MaxStackOf(id)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local v = type(fn) == "function" and id and select(8, ns.Secret.CallMulti(8, fn, id)) or nil
+    return type(v) == "number" and v >= 1 and math.floor(v) or nil
 end
+local function DepositFor(sell, units, rate, id)
+    if type(sell) ~= "number" or sell <= 0 then return nil end
+    local floor = Desk.MinDeposit()
+    if MaxStackOf(id) == 1 and units > 1 then
+        return units * math.max(floor, math.floor(sell * rate + 0.5))
+    end
+    return math.max(floor, math.floor(sell * units * rate + 0.5))
+end
+Desk.DepositFor = DepositFor
 
 local ladderCols = { u = {}, q = {}, m = {} }
 local walls, wallK = {}, {}
@@ -373,7 +390,7 @@ function Desk.BuildPlan(id, full, ctx)
         local relist = wall and Market.Undercut(wall, wallK[k])
         -- A tier of only your units adds nothing to buy: no step of its own.
         if wall and q > 0 and relist > U[k] + 1e-6 then
-            local deposit = DepositFor(sell, units, depositRate)
+            local deposit = DepositFor(sell, units, depositRate, id)
             local value = usual and math.min(relist, usual) or nil
             local netUnit = value and value * cut or nil
             local revenue, ifAll = Desk.PostValue(netUnit, units, rate, sell, deposit)
@@ -407,7 +424,7 @@ function Desk.BuildPlan(id, full, ctx)
     end
     plan.best = best
     -- Everything, relisted at the usual price.
-    local deposit = DepositFor(sell, units, depositRate)
+    local deposit = DepositFor(sell, units, depositRate, id)
     local netUnit = usual and usual * cut or nil
     local revenue, ifAll = Desk.PostValue(netUnit, units, rate, sell, deposit)
     local profit = revenue and revenue - cost or nil

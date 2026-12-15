@@ -34,6 +34,12 @@ old version and some of the new while they are being copied. So:
       the dates beside them in the store sellJunkMarkedAt): each old version
       (BASE and OLD_ALSO) loads them with every page open and keeps both as
       they were; the new version again reads them unchanged.
+  (l) gear records keyed by links with the link level of their day (every
+      version before 0.35.0 saved them so): the old version records a
+      character's gear and bags at link level 19, the new one loads that file
+      with the same items read at level 20: no new ledger change, no new
+      acquired record (the old version on the same file does record them: the
+      case is a real one).
   (j) whisper delivery marks (a recruit's sentOk, a chat line's ok; the cold
       string's field appended last): the old version (BASE, and each of
       OLD_ALSO) loads them with every page open and keeps them, a cold string
@@ -48,8 +54,9 @@ reads them on its own); the update's own notes in store (v3, legacy lines)
 are left out of the comparisons. A store parked whole by the old version
 (packed, or at a newer version: groups) is compared in (d) and (h), not (c).
 (a) to (d) run on both clients (Era, Forever). The old version is read from
-git (`git archive BASE`); without git or the commit (a release package) the
-check says SKIP. Update BASE (and the two versions) at each release.
+git (`git archive BASE`, then BASE_PATCH applied to it when set); without git
+or the commit (a release package) the check says SKIP. Update BASE (and the two
+versions) at each release.
 """
 import io
 import pathlib
@@ -65,9 +72,10 @@ TESTS = pathlib.Path(__file__).resolve().parent
 REPO = TESTS.parent
 # The version players run before this update (what a /reload replaces).
 BASE = "07ad8be"
+BASE_PATCH = None   # alpha's base needs no patch (int2's cross_version_base.patch was for its own base)
 OLD_VERSION, NEW_VERSION = "0.34.4", "0.34.10"
 # Other old versions that must read what this one saves ((j) only): commit, version.
-OLD_ALSO = [("e49c5ed", "0.33.1"), ("a2d5314", "0.34.1"), ("b812bdf", "0.34.2"), ("d95d5dc", "0.34.2"), ("d379cd0", "0.34.3")]
+OLD_ALSO = [("07ad8be", "0.34.4"), ("d379cd0", "0.34.3"), ("0bb8351", "0.34.0"), ("e49c5ed", "0.33.1"), ("a2d5314", "0.34.1"), ("b812bdf", "0.34.2"), ("d95d5dc", "0.34.2")]
 FIXED_NOW = 1790000000
 VERBOSE = "-v" in sys.argv
 
@@ -79,8 +87,13 @@ VERBOSE = "-v" in sys.argv
 # 0.34.9 and 0.34.10 add none. The next version adds the Overview settings
 # (Core.lua); its two tables hold edits and the selected tab, so any value.
 # 0.36.0 adds guildChatRecord (GuildChat.lua, off by default). 0.41.0 adds
-# ahMineGroup (AuctionDesk.lua, off) and alertCrowd (Core.lua, on).
-NEW_KEYS = {"ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
+# ahMineGroup (AuctionDesk.lua, off) and alertCrowd (Core.lua, on). 0.44.0 adds
+# introSeen (Options.lua, the settings tour: false until it is closed once).
+# Loot release B adds the gains, simulator and Best in Slot settings and the dungeon entrance
+# pins (LootPins.lua). The guild bank gifts add guildBankRecord (GuildBank.lua, off by default).
+NEW_KEYS = {"introSeen": "false", "lootTipGain": "true", "lootRollAdvice": "true", "lootSimSpeed": '"smooth"', "lootSimAuto": "true",
+            "lootRateBy": '"simulator"', "lootSimBar": "true", "lootMapPins": "true",
+            "ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "false", "guildBankRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
             "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
             "groupsAnnounceInstance": "true",
             "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",
@@ -89,11 +102,11 @@ NEW_KEYS = {"ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "fa
 # Stores the new version adds (Store.DEFS; an unversioned store is written as
 # version 2): their version line in store.v is the only trace they leave until
 # something is written to them. 0.34.5 adds none; 0.36.0 adds guildChat
-# (written only while an officer keeps guild chat).
-NEW_STORES = ("guildChat",)
+# (written only while an officer keeps guild chat); the Loot simulator adds lootSim (its runs).
+NEW_STORES = ("guildChat", "lootSim")
 
 # Stores whose packed form is newer than the old version reads (it parks them
-# whole). 0.34.0 already reads economy and gear packed (store v3): none now.
+# whole). 0.34.1 already reads economy and gear packed (store v3): none now.
 PACKED = ()
 
 # Stores at a version newer than the old version reads, not packed: it parks
@@ -157,6 +170,31 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, check=True).stdout
 
 
+def apply_patch(root, patch):
+    """A plain `git diff` applied to an extracted tree: each hunk's old lines must be
+    found exactly once (line endings aside), or the check stops."""
+    for part in re.split(r"(?m)^diff --git ", patch.read_bytes().decode("utf-8").replace("\r\n", "\n"))[1:]:
+        name = re.search(r"(?m)^\+\+\+ b/(\S+)", part).group(1)
+        path = root / name
+        raw = path.read_bytes().decode("utf-8")
+        eol = "\r\n" if "\r\n" in raw else "\n"
+        text = raw.replace("\r\n", "\n")
+        for hunk in re.split(r"(?m)^@@[^\n]*\n", part)[1:]:
+            old, new = [], []
+            for line in hunk.split("\n"):
+                if not line or line[0] not in " +-":
+                    continue
+                if line[0] in " -":
+                    old.append(line[1:])
+                if line[0] in " +":
+                    new.append(line[1:])
+            a, b = "\n".join(old) + "\n", "\n".join(new) + "\n"
+            if text.count(a) != 1:
+                raise RuntimeError("%s: a hunk for %s does not apply" % (patch.name, name))
+            text = text.replace(a, b)
+        path.write_bytes(text.replace("\n", eol).encode("utf-8"))
+
+
 def old_tree(dest, base=BASE):
     """The old version's files under dest/<addon folder>; None when git or the commit is missing."""
     try:
@@ -169,6 +207,8 @@ def old_tree(dest, base=BASE):
     root.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extractall(root, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    if base == BASE and BASE_PATCH:
+        apply_patch(root, BASE_PATCH)
     return root
 
 
@@ -221,6 +261,7 @@ class Run:
         self.errors = list(r.errors.values())
         self.windows = list(r.windows.values())
         self.stores = list(r.stores.values())
+        self.gear = r.gear
 
     def problems(self, label):
         return [f"{label}: {e}" for e in self.errors[:6]] + \
@@ -242,16 +283,16 @@ def module_views(files):
 
 
 def session(files, db, archive, version, windows=True, media=True, iface=11509, name=None, surname=None, settle=False,
-            blind=False, guid=None):
+            blind=False, guid=None, setup=None):
     """files: [(name, path)] in load order; iface: the client (11509 Era, 16001 Forever);
-    name / surname: the player (default Tester, no surname)."""
+    name / surname: the player (default Tester, no surname); setup: Lua run before the addon loads."""
     lua = runtime(pathlib.Path(files[0][1]).parent.as_posix())
     lt = lua.table_from([lua.table_from({"name": n, "path": p}) for n, p in files])
     views = lua.table_from({m: lua.table_from(k) for m, k in module_views(files).items()})
     o = lua.table_from({"files": lt, "db": db_text(db), "archive": archive or "nil", "views": views,
                         "version": version, "windows": windows, "noMedia": not media,
                         "iface": iface, "playerName": name, "surname": surname, "settle": settle,
-                        "blind": blind, "guid": guid})
+                        "blind": blind, "guid": guid, "setup": setup})
     return Run(lua.globals().XV.Session(o))
 
 
@@ -398,7 +439,12 @@ def diff(xv, a, b, skip=(), limit=6, session_log=False):
         if k not in a or k not in b:
             out.append(f"{k}: {'added' if k not in a else 'gone'}")
             continue
-        out.append(f"{k}: " + "; ".join(xv.Diff(a[k], b[k], limit).values()))
+        parts = list(xv.Diff(a[k], b[k], limit).values())
+        if k == "store":
+            parts = [x for x in parts if not any(x.startswith(f".v.{n}:") for n in NEW_STORES)]
+            if not parts:
+                continue
+        out.append(f"{k}: " + "; ".join(parts))
     return out
 
 
@@ -444,6 +490,7 @@ def run_checks(old_root, new_root, also=(), split=None):
                                                             + [(file_set(r), v) for r, v in also], new_files))
     result("cross_version_k_junk_lists", junk_lists(A, [(old_files, OLD_VERSION)]
                                                     + [(file_set(r), v) for r, v in also if v.startswith("0.34")], new_files))
+    result("cross_version_m_link_levels", link_levels(A, old_files, new_files))
     if split:
         result("cross_version_l_split_join", split_join(xv, file_set(split), new_files))
     return results
@@ -518,6 +565,46 @@ def split_join(xv, old_files, new_files):
     eco = xv.Unpack("economy", N2.db.get("economy", "nil"))
     if '["amount"]=7' not in eco or '["amount"]=5' not in eco:
         p.append("new again: an economy entry lost")
+    return p
+
+
+# What the character wears and carries, every link at link level `level` (field 9 of the item string).
+GEAR_SETUP = """
+local level = %d
+local function link(id, name) return "|cff1eff00|Hitem:" .. id .. "::::::::" .. level .. ":::::|h[" .. name .. "]|h|r" end
+MOCK.items[990801] = { equipLoc = "INVTYPE_HEAD", stats = { ITEM_MOD_STAMINA_SHORT = 1 } }
+MOCK.items[990802] = { equipLoc = "INVTYPE_FEET", stats = { ITEM_MOD_STAMINA_SHORT = 2 } }
+MOCK.items[990803] = { equipLoc = "INVTYPE_HAND", stats = { ITEM_MOD_STAMINA_SHORT = 3 } }
+MOCK.equipped[1], MOCK.equipped[8] = link(990801, "Level Cap"), link(990802, "Level Boots")
+MOCK.bags[0][1] = link(990803, "Level Gloves")
+"""
+
+
+def link_levels(A, old_files, new_files):
+    """(l) Gear records saved with the link level of their day (every version before
+    0.35.0): the new version, reading the same items at the next link level, records no
+    ledger change and no acquired item; the old version on the same file does."""
+    p = []
+    for iface in (11509, 16001):
+        def run(files, r, version, level):
+            return session(files, r.db, r.archive, version, windows=False, iface=iface, setup=GEAR_SETUP % level)
+        H = Run.__new__(Run)
+        H.db, H.archive = dict(A.db), A.archive
+        S = run(old_files, H, OLD_VERSION, 19)
+        N = run(new_files, S, NEW_VERSION, 20)
+        O = run(old_files, S, OLD_VERSION, 20)
+        p += S.problems(f"{iface} old") + N.problems(f"{iface} new") + O.problems(f"{iface} old again")
+        if not S.gear or not N.gear or not O.gear:
+            p.append(f"{iface}: no gear records read ({S.gear} / {N.gear} / {O.gear})")
+            continue
+        _, l0, a0 = (int(x) for x in S.gear.split(","))
+        _, l1, a1 = (int(x) for x in N.gear.split(","))
+        _, l2, a2 = (int(x) for x in O.gear.split(","))
+        if l1 != l0 or a1 != a0:
+            p.append(f"{iface} new: {l1 - l0} ledger entries and {a1 - a0} acquired records added for a link level")
+        if l2 == l0 or a2 == a0:
+            p.append(f"{iface}: the old version records no change either ({l2 - l0} ledger, {a2 - a0} acquired):"
+                     " the case proves nothing")
     return p
 
 
@@ -633,7 +720,9 @@ def with_delivery(A):
     H = Run.__new__(Run)
     H.db, H.archive = dict(A.db), A.archive
     H.errors, H.windows, H.stores = [], [], list(A.stores)
-    H.db["guild"] = mark(H.db.get("guild", "nil"), FIXED_NOW, DELIVERY_COLD)
+    # The old version (0.34.1 and later) writes sentSince itself: taken out, so the
+    # trip still starts from a save that has none (one from before 0.34.1).
+    H.db["guild"] = mark(SENT_SINCE.sub("", H.db.get("guild", "nil")), FIXED_NOW, DELIVERY_COLD)
     return H
 
 
@@ -684,9 +773,9 @@ return function(storeText, journalText, guildText, now)
     local s = XV.Parse(storeText) or {}
     s.parked = type(s.parked) == "table" and s.parked or {}
     s.v = type(s.v) == "table" and s.v or {}
-    -- A journal a newer version parked, readable again now (saved-data-3).
+    -- A journal a newer version parked, readable again now.
     s.parked.journal = { v = s.v.journal or 1, data = XV.Parse(journalText), t = now - 100, ver = "0.99.0" }
-    -- A guild store whose update failed, kept whole (saved-data-2).
+    -- A guild store whose update failed, kept whole.
     s.parked["guild#failed"] = { v = 1, failed = 2, data = XV.Parse(guildText), t = now - 50, ver = "0.32.0" }
     -- The journal at its cap: one failed update (the oldest copy) and three
     -- trips to an older version; restoring the parked journal adds a fourth.

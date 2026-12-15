@@ -162,8 +162,11 @@ scenarios.commands_grammar_first_words = function()
     end
     for i, w in ipairs(map.short_forms) do
         check(Cmd.SHORT_FORMS[i] == w and Cmd.Resolve(w) == w, "short form " .. w)
-        local id, rest = Cmd.Parse("enemies " .. w .. " Somebody here")
-        check(id == w and rest == "Somebody here", "long form enemies " .. w)
+        -- bis is the Loot page's short form (its long form opens the tab).
+        if w ~= "bis" then
+            local id, rest = Cmd.Parse("enemies " .. w .. " Somebody here")
+            check(id == w and rest == "Somebody here", "long form enemies " .. w)
+        end
     end
     -- Every canonical form of the map resolves to a command.
     for _, row in ipairs(map.commands) do

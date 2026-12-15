@@ -77,6 +77,7 @@ function Alerts.Show(text, color, loud)
         return false
     end
     alertFrame.rank = rank
+    if alertFrame.sub then alertFrame.sub:Hide() end
     ApplyFont(alertFrame.text, GameFontNormalLarge, loud and 1.6 or 1.25)
     alertFrame.text:SetText(text)
     color = color or ns.COLORS.neutral
@@ -92,16 +93,24 @@ end
 -- text keeps meaning danger first. Its own tone (teal: none of the safety
 -- tones, in either palette) and its own sound, never the enemy sound.
 -- The caller rate-limits. Returns true when it showed.
-Alerts.NOTICE_COLOR = { 0.30, 0.88, 0.80 }
+-- The accent (spec 9: its own colour, never a safety tone); line 2 in t1.
+Alerts.NOTICE_COLOR = { 1, 0.502, 0.251 }
 Alerts.NOTICE_SOUND = (SOUNDKIT and (SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_LIST_COMPLETE)) or 31578
-function Alerts.Notice(text, sound)
+function Alerts.Notice(text, sound, sub)
     if not alertFrame then CreateAlertFrame() end
     if alertFrame:IsShown() and (alertFrame.remaining or 0) > 0.6 then return false end
     alertFrame.rank = -1
-    ApplyFont(alertFrame.text, GameFontNormalLarge, 1.1)
+    ApplyFont(alertFrame.text, GameFontNormalLarge, 1.25)
     alertFrame.text:SetText(text)
-    local c = Alerts.NOTICE_COLOR
+    local c = (ns.Style and ns.Style.COLORS and ns.Style.COLORS.accent) or Alerts.NOTICE_COLOR
     alertFrame.text:SetTextColor(c[1], c[2], c[3])
+    -- Line 2 (only on a notice): "on your wishlist · boss · upgrade +11.0%".
+    if not alertFrame.sub then
+        alertFrame.sub = alertFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        alertFrame.sub:SetPoint("TOP", alertFrame.text, "BOTTOM", 0, -2)
+    end
+    alertFrame.sub:SetText(sub or "")
+    alertFrame.sub:Show()
     alertFrame.remaining = 3
     alertFrame:SetAlpha(1)
     alertFrame:Show()

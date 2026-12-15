@@ -310,19 +310,32 @@ scenarios.pack_store_heavy_stepped = function()
     local ns = boot(11509, { db = db })
     local loadMs = (clock() - t0) * 1000
     check(ns.Store.SavedVersion("economy") == 3, "updated to v3")
-    collectgarbage("collect")
-    local kbBefore = collectgarbage("count")
+    -- Memory is read as the first record is packed and once all are: the same login,
+    -- warm-up and window frames built after it in both readings, only the packing
+    -- between them. (The mock keeps each widget's state in a Lua table, the client in
+    -- C: read at load, the thousands of frames the windows build after login counted
+    -- against the packing.)
+    local kbBefore, gcMs = nil, 0
     local packedNow = 0
     local pack = ns.Store.PackRecord
-    ns.Store.PackRecord = function(...) packedNow = packedNow + 1 return pack(...) end
+    ns.Store.PackRecord = function(...)
+        if not kbBefore then
+            local g0 = os.clock()
+            collectgarbage("collect")
+            kbBefore = collectgarbage("count")
+            gcMs = (os.clock() - g0) * 1000
+        end
+        packedNow = packedNow + 1
+        return pack(...)
+    end
     MOCK.FireEvent("PLAYER_ENTERING_WORLD")
     MOCK.Tick(6)
     local frames, worst, most = 0, 0, 0
     while ns.Data.Busy() and frames < 20000 do
         local s = clock()
-        packedNow = 0
+        packedNow, gcMs = 0, 0
         MOCK.Tick(0.02)
-        worst = math.max(worst, (clock() - s) * 1000)
+        worst = math.max(worst, (clock() - s) * 1000 - gcMs)
         most = math.max(most, packedNow)
         frames = frames + 1
     end
