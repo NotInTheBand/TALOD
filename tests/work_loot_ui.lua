@@ -21,10 +21,10 @@ return {
     -- work; guild:realm, guild:roster and economy:pack are alpha's jobs, first counted here.
     frames = {
         ["bis-gear"] = 1515,
-        ["bis-planner"] = 919,
-        ["bis-sheet"] = 1380,
-        ["for-you-all-upgrades"] = 1573, -- +18: crafted source rows made per item (the index keeps ids)
-        ["for-you-overview"] = 561, -- +6 after alpha 0.44.0 (D-1659): the rail with the End of day page
+        ["bis-planner"] = 934, -- +15 (D-2027, Loot goals 0.48.0): the Goal button on the filter bar, its text from the goal and "Played as"
+        ["bis-sheet"] = 1404, -- +24 (D-2027, Loot goals 0.48.0): the Goal button made and labelled on first open
+        ["for-you-all-upgrades"] = 1592, -- +18: crafted source rows made per item (the index keeps ids); +19 (D-2027, Loot goals 0.48.0): each row's goal read and second-goal check
+        ["for-you-overview"] = 581, -- +6 after alpha 0.44.0 (D-1659): the rail with the End of day page; +20 (D-2027, Loot goals 0.48.0): the title bar's Goal button
         -- Not a frame as it fell: the bound WorkFrames (bySlice) builds from pieces that do not move with how
         -- the job's steps line up (the slice budget 1200 + the longest Gear step + the scheduler's own work +
         -- the rest of the frame, the periodic tick left out). Measured 1244 (the Ledger view: 1200 + 30 + 6 + 8),
@@ -33,9 +33,12 @@ return {
         ["gear"] = 1270,
         -- Beside it (WorkFrames, bySlice). The largest call of the addon's periodic tick in the section
         -- (Main's OnUpdate, every 0.25 s; left out of the figure, and not taken off the slice's budget):
-        -- 118-211 over the runs above, as the clock falls on the modules' own periods; 230 holds 19 over the
-        -- highest. A frame as it fell is within gear + gear:tick.
-        ["gear:tick"] = 230,
+        -- 118-211 over the runs above, as the clock falls on the modules' own periods. A full tick (Census
+        -- starting its pass 75 + Navigation 92 + Panel 47 + Groups 24 + the rest) is 296-298: on alpha be35e796
+        -- it falls outside the three views, but with the frames before them shifted by 4, 8 or 11 it lands in
+        -- the Progress or Ledger view (297-298), and 0.47.0 lands it there as run (D-2007). 317 holds 19 over
+        -- that. A frame as it fell is within gear + gear:tick.
+        ["gear:tick"] = 317,
         -- The scheduler's largest turn without a slice (the Ledger's redraw of what landed): 381-382.
         ["gear:redraw"] = 477,
         -- The scheduler's own work beside a slice + the rest of the frame: 13-15 (the parts of gear besides
@@ -44,14 +47,14 @@ return {
         ["item-pane"] = 1538, -- +27: sources drawn near the view (Lazy entries), pooled-row lookups; +4: the answer stamp read for each drawn drop row
         ["job"] = 1645,
         ["journal-grid"] = 1484,
-        ["journal-instance"] = 1528, -- +20: drop rows' signatures, the drops key, pooled-row lookups; +3: the answer stamp read for each drawn drop row
+        ["journal-instance"] = 1546, -- +20: drop rows' signatures, the drops key, pooled-row lookups; +3: the answer stamp read for each drawn drop row; +18 (D-2027, Loot goals 0.48.0): the goal read per drawn row
         ["journal-instance-razorfen-downs"] = 1575, -- +29: as journal-instance; +6: the answer stamp read for each drawn drop row
         ["journal-instance-uldaman"] = 1556, -- +6: the answer stamp read for each drawn drop row
         ["login"] = 2252, -- +204 with alpha 0.43.1 (Economy steps 3-6, D-1657): reverting either its core or its UI files
         -- alone brings it back to 2048, so it is their joined login work; the Loot code is unchanged
         ["open-world"] = 1599, -- +6: the answer stamp read for each drawn drop row
         ["search-results"] = 1306,
-        ["wishlist"] = 282,
+        ["wishlist"] = 296, -- +14 (D-2027, Loot goals 0.48.0): the goal read per drawn row
     },
     stretch = {
         ["economy:pack"] = 2,
@@ -90,8 +93,8 @@ return {
     -- own job pauses every 121 counts at most (a fight's 16 events, a setup's piece).
     sim = {
         frames = {
-            ["sim"] = 2400,
-            ["sim:extra"] = 1040,
+            ["sim"] = 2425, -- +25 (D-2027, Loot goals 0.48.0): the "Played as" pin read with every run's options, the goal with every gain
+            ["sim:extra"] = 1066, -- +26 (D-2027, Loot goals 0.48.0): the same reads in the redraw after each run
             ["sim:redraw"] = 1,
             ["sim:tick"] = 226,   -- highest of 4 runs on the port (217-222); +4 with the data build waiting for a slice with room (D-1903)
         },

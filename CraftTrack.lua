@@ -429,6 +429,8 @@ end
 function Track.OnInbox()
     local key = ns.Gear.CharKey()
     local mail = Track.ReadInbox()
+    -- The same read is what you hold in the mailbox (Holdings.lua).
+    if ns.Holdings then ns.Holdings.FromInbox(mail) end
     if not key or not mail then return end
     local c = Store()[key] or {}
     Store()[key] = c

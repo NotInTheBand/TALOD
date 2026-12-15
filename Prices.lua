@@ -263,6 +263,31 @@ local function NumAt(h, a, b)
     return tonumber(sub(h, a, b))
 end
 
+-- An entry's daily summary (every look folded in, the latest too; the last
+-- MAX_DAYS days) as columns, no string per field: days[i], lows[i] for
+-- i = 1..count, oldest first as saved. `days` / `lows` are refilled in place.
+function Prices.DayLowColumns(e, days, lows)
+    local d, count = e and e.d, 0
+    if type(d) ~= "string" then return 0 end
+    local pos, len = 1, #d
+    while pos <= len do
+        -- "day:low:high:units": the positions after day, low and high.
+        local first, last, e1, e2, e3 = find(d, "^[^:,]*():[^:,]*():[^:,]*():[^:,]*", pos)
+        if first then
+            local day, low = NumAt(d, pos, e1 - 1), NumAt(d, e1 + 1, e2 - 1)
+            if day and low then
+                count = count + 1
+                days[count], lows[count] = day, low
+            end
+        end
+        local comma = find(d, ",", pos, true)
+        if not comma then break end
+        pos = comma + 1
+    end
+    for i = #days, count + 1, -1 do days[i], lows[i] = nil, nil end
+    return count
+end
+
 function Prices.LookColumns(e, into)
     local c = into or {}
     local T, P, N, A, B = c.t or {}, c.p or {}, c.n or {}, c.a or {}, c.b or {}

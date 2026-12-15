@@ -1876,3 +1876,30 @@ scenarios.loot_item_class_mask_own_row = function()
     d.item[b] = old
     if not ok then error(err, 0) end
 end
+
+-- Item tooltip notes: every note its own line, joined notes split too (Design TN-1).
+scenarios.loot_gains_tip_notes_split = function()
+    local ns = boot(16001, { playerLevel = 60 })
+    local L = ns.Loot
+    local lines = L.NoteLines({}, "a  \194\183  b  \194\183  c")
+    check(#lines == 3 and lines[1] == "a" and lines[3] == "c", "split in three")
+    check(#L.NoteLines({}, "one") == 1 and #L.NoteLines({}, nil) == 0, "one note, no note")
+    local oldSlots, oldGain = L.GainSlots, L.Gain
+    L.GainSlots = function() return { 1 } end
+    L.Gain = function()
+        return { pct = 2.6, est = true, slot = 1, note = "\226\137\136 estimate (spell values not read from the game)  \194\183  Classic stats used (Forever's may differ)" }
+    end
+    local more = {}
+    local t = { Pair = function() end, More = function(_, s) more[#more + 1] = s end }
+    L.GainSection(t, 12345)
+    local joined = false
+    for _, m in ipairs(more) do if m:find("\194\183", 1, true) then joined = true end end
+    check(not joined, "no tooltip line joins two notes: " .. table.concat(more, " | "))
+    local sawEst, sawClassic = false, false
+    for _, m in ipairs(more) do
+        if m:find("spell values not read", 1, true) then sawEst = true end
+        if m:find("^Classic stats used") then sawClassic = true end
+    end
+    check(sawEst and sawClassic, "both notes, each on its own line")
+    L.GainSlots, L.Gain = oldSlots, oldGain
+end

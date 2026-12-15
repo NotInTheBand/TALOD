@@ -6,6 +6,45 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.48.0", d = "2026-12-15", from = "0.47.1", text = [[
+Needs a game restart (new files).
+
+### Added
+
+- **Loot goals.** Every gain now says what it is better for. A Goal button in Loot's title bar picks it: Damage (the simulator) or Survival (tank), or Automatic, which follows your talents (a Protection warrior or paladin, or a bear, gets Survival). Survival is worked out from your armor, defense, dodge, parry, block and health: how many swings of a level-matched attacker it takes to drop you. Healing, Threat, Leveling and PvP goals are listed and come later.
+- **Also show:** one more goal's figure under the main one, in list rows and the item detail. A tank sees Damage beside Survival unless you pick another.
+- **Played as:** pin the spec and rotation the Damage figure is played with (Auto picks the best rotation each run). Best in Slot shows the same Goal button in its filter bar.
+- **Lighter armor:** with Survival, an item of a lighter armor kind than you wear there says so in its row, tooltip and roll note.
+- **Home:** says once when a talent change moves your Automatic goal.
+
+### Changed
+
+- **Loot, search:** the gain column is headed with the goal when it is not Damage.]] },
+    { v = "0.47.1", d = "2026-12-15", from = "0.47.0", text = [[
+### Changed
+
+- **Loot, item tooltips:** the notes under an item's gain each start a line of their own instead of running together on one line, so they are easier to read.]] },
+    { v = "0.47.0", d = "2026-12-14", from = "0.46.0", text = [[
+Needs a full game restart (new file). After a `/reload` without a restart the rest of {name} works as before, but
+holdings are not saved until you restart the game.
+
+### Changed
+
+- **Deals no longer list items that are only sliding down.** When an item's price has fallen over the last days, a
+  deal is now measured against what it sold for lately instead of its two-week usual price, so something that just
+  follows a falling market stops showing as a bargain. A price falling 10% or more over 14 days says so on the row
+  ("falling 18% in 14 d"), and the tooltip shows both prices.
+
+### Added
+
+- **Holdings for TALOA.** {name} now remembers what each character holds in its bags (at logout), bank (while it is
+  open) and mailbox (when you read it), so TALOA's Portfolio can value everything you own, not only your listings.
+  Nothing changes in game.
+
+### Fixed
+
+- **Guild chat export:** a member seen twice in the same hour under two spellings of their name is sent once and
+  counted as left out, instead of as two members.]] },
     { v = "0.46.0", d = "2026-12-14", from = "0.45.0", text = [[
 Needs a game restart (new files).
 

@@ -219,8 +219,14 @@ function B.SimOptions()
     local len = Num(Opt("simLength"))
     if len and len ~= 180 then o.length = len end
     if Opt("simFront") then o.front = true end
-    local spec = Opt("bisSpec")
-    if type(spec) == "string" and spec ~= "" then o.spec = spec end
+    -- The spec and rotation: "Played as" in the Goal menu (LootGoals), else the old spec chips' key.
+    local G = ns.LootGoals
+    if G and G.PlayedAs then
+        o.spec, o.variant = G.PlayedAs()
+    else
+        local spec = Opt("bisSpec")
+        if type(spec) == "string" and spec ~= "" then o.spec = spec end
+    end
     local buffs = Opt("simBuffs")
     if type(buffs) == "table" and buffs.preset and buffs.preset ~= "none" then o.mods = buffs end
     return o
@@ -2134,7 +2140,7 @@ function B.SimulateSet(which, onDone)
     local base, why = B.Setup()
     if not base then return false, why end
     local ranks = which ~= "bis" and B.SetTalents(which) or nil
-    local set, swhy, slot = B.Assemble(base, items, ranks, Opt("bisSpec"))
+    local set, swhy, slot = B.Assemble(base, items, ranks, B.SimOptions().spec)
     if not set then return false, B.Why(swhy) .. (slot and (" (" .. B.SLOTS[slot].label .. ")") or "") end
     setBusy = which
     local fp = base.fp
@@ -2649,10 +2655,25 @@ local function BuildFilter(v)
         t:SetText(text)
         return t
     end
-    Label("Spec to rate")
+    -- With Loot goals (LootGoals.lua) one "Goal: X" button opens the title bar's Goal menu, whose
+    -- "Played as" row pins the spec and rotation; without it, the spec chips as before.
+    local Goals = ns.LootGoals
+    Label(Goals and "Goal" or "Spec to rate")
     c.specHolder = CreateFrame("Frame", nil, p)
     c.specHolder:SetPoint("TOPLEFT", 120, y + 2)
     c.specHolder:SetSize(400, 20)
+    if Goals then
+        local hex = { muted = HEX.muted, unknown = Style.ToneHex and Style.ToneHex("unknown") or HEX.muted, brass = HEX.gold }
+        local function Redraw() if ns.LootUI and ns.LootUI.Refresh then ns.LootUI.Refresh() end B.Changed() end
+        c.goal = Style.Button(c.specHolder, "", 300, nil, { "Goal", "What the search rates gear for, and the spec and "
+            .. "rotation it is played as. The same menu as the Goal button in the title bar." }, { small = true })
+        c.goal:SetPoint("TOPLEFT")
+        c.goal:SetScript("OnClick", function(self)
+            local function Reopen(items) Style.OpenDropdown(self, items) end
+            Style.OpenDropdown(self, Goals.MenuItems(Redraw, hex, Reopen))
+        end)
+        c.goal.opens = "the Goal menu"
+    end
     y = y - 30
     Label("Sources")
     c.src = Style.Chips(p, B.SOURCES, function(key, on) B.SetFilter("src", key, on) end)
@@ -2681,14 +2702,16 @@ local function BuildFilter(v)
     c.reset:SetPoint("TOPLEFT", 8, y)
     c.note = Style.Text(p, "meta")
     c.note:SetPoint("LEFT", c.reset, "RIGHT", 10, 0)
-    c.note:SetPoint("RIGHT", -8, 0)
+    -- A width, not a second point on the panel's right edge: that point's middle pulled the line
+    -- up onto the chance chips.
+    c.note:SetWidth(520)
     c.note:SetText(Muted("The next search uses it. Rated items stay until you search again."))
     function c:Fill()
         local f = B.Filter()
         for _, s in ipairs(B.SOURCES) do self.src:SetOn(s.key, f.src[s.key]) end
         for _, a in ipairs(B.ARMOR) do self.armor:SetOn(a.key, f.armor[a.key]) end
         self.chance:Select(f.minChance)
-        -- Spec: from your talents, or one you pick (a tool option).
+        -- Spec: from your talents, or one you pick (a tool option); with goals, the Goal button.
         local Sm = Sim()
         local model = Sm and Sm.ModelFor(PlayerClass())
         local specs = { { key = "", label = "From talents" } }
@@ -2700,6 +2723,7 @@ local function BuildFilter(v)
         end
         local sig = #specs .. tostring(model)
         local bisSpec = Opt("bisSpec") or ""
+        if Goals then bisSpec = Goals.ButtonText() .. "|" .. Goals.PlayedLabel() end
         -- "n left out: chance unknown", from the candidates once they are
         -- built (in the background; the overlay fills itself again then).
         local level = PlayerLevel()
@@ -2713,7 +2737,13 @@ local function BuildFilter(v)
         local fillSig = B.FilterSig(f) .. "|" .. sig .. "|" .. bisSpec .. "|" .. tostring(cv and cv.key)
         if self.fillSig == fillSig then return end
         self.fillSig = fillSig
-        if self.specSig ~= sig then
+        if self.goal then
+            if self.goal.goalText ~= bisSpec then   -- set only when it changed (measured on every set)
+                self.goal.goalText = bisSpec
+                self.goal:SetLabel(Goals.ButtonText():gsub("^For: ", "") .. Muted("  \194\183  played as "
+                    .. Goals.PlayedLabel()) .. "  " .. Style.Arrow("down"))
+            end
+        elseif self.specSig ~= sig then
             if self.spec then self.spec:Hide() end
             self.spec = Style.Chips(self.specHolder, specs, function(key)
                 Opt("bisSpec", key ~= "" and key or nil)
@@ -2723,7 +2753,7 @@ local function BuildFilter(v)
             self.spec:SetPoint("TOPLEFT")
             self.specSig = sig
         end
-        self.spec:Select(bisSpec)
+        if self.spec then self.spec:Select(bisSpec) end
         local n = cv and cv.unknown
         if f.minChance > 0 and not cv then
             self.unknown:SetText(Muted("Counting items of unknown chance..."))

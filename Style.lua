@@ -3240,7 +3240,8 @@ function Style.OpenDropdown(owner, items)
     end
     if #rows == 0 then rows[1] = { text = HEX.muted .. "Nothing to choose.|r" } end
     local shown = math.min(#rows, MENU_ROWS)
-    menu:SetSize(math.max(owner:GetWidth() or 160, 180), shown * Style.ROW + 6)
+    -- items.width: a menu wider than its button (long row names; the rest is cut).
+    menu:SetSize(math.max(owner:GetWidth() or 160, 180, type(items) == "table" and tonumber(items.width) or 0), shown * Style.ROW + 6)
     menu:ClearAllPoints()
     menu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
     menu.owner = owner
@@ -4110,6 +4111,10 @@ function Style.ItemRow(parent)
     r.gainTag = Style.Tag(r)
     r.chanceText = Text(r, "body", "RIGHT")
     r.chanceTag = Style.Tag(r)
+    -- The second goal's line under the gain (spec.gain2, D-2024): its name in t3, the figure in t2,
+    -- never coloured (a fact beside the main goal, not a verdict).
+    r.gain2Text = Text(r, "meta", "RIGHT")
+    r.gain2Text:Hide()
     r.tagPool = {}
 
     function r:SetStar(on)
@@ -4138,22 +4143,53 @@ function Style.ItemRow(parent)
         local noStar = spec.noStar
         self.star:SetShown(not noStar)
         if noStar then anchor = nil end
-        local function Place(region)
+        -- dy: a region's height above the row's middle; the next region left of it is put back on
+        -- the middle (self.anchorDy, a field: one more upvalue here made every row's draw dearer).
+        -- With a second goal the gain sits on the upper line.
+        self.anchorDy = 0
+        local function Place(region, dy)
+            dy = dy or 0
             region:ClearAllPoints()
-            if anchor then region:SetPoint("RIGHT", anchor, "LEFT", -gap, 0) else region:SetPoint("RIGHT", self, "RIGHT", -8, 0) end
-            anchor, gap = region, 8
+            if anchor then region:SetPoint("RIGHT", anchor, "LEFT", -gap, dy - self.anchorDy) else region:SetPoint("RIGHT", self, "RIGHT", -8, dy) end
+            anchor, gap, self.anchorDy = region, 8, dy
         end
+        local g2 = not loading and type(spec.gain2) == "table" and spec.gain2 or nil
+        local up = g2 and 7 or 0
+        if loading or not g2 then self.gain2Text:Hide() end
         if loading then
             self.gainText:Hide() self.gainErr:Hide() self.gainTag:Hide() self.chanceText:Hide() self.chanceTag:Hide()
             PlaceTags(self, self.tagPool, {}, "RIGHT", 0, 0, "left", 4)
         else
+            local right, rightDy = anchor, self.anchorDy
             local g = GainPart(self, spec.gain, self.gainTag)
             if g.tag and spec.gain and spec.gain.kind == "later" then
-                Place(self.gainTag) gap = 4 Place(self.gainText)
+                Place(self.gainTag, up) gap = 4 Place(self.gainText, up)
             else
-                if g.err then Place(self.gainErr) gap = 0 end
-                if g.text then Place(self.gainText) end
-                if g.tag then Place(self.gainTag) end
+                if g.err then Place(self.gainErr, up) gap = 0 end
+                if g.text then Place(self.gainText, up) end
+                if g.tag then Place(self.gainTag, up) end
+            end
+            if g2 then
+                -- An estimate's figure goes without "≈" here: on this line ≈ would read as "about the same"
+                -- (Design G2A-2); the row's tooltip says it is an estimate.
+                local gg = g2.gain
+                if type(gg) == "table" and gg.kind == "estimate" and not gg.mark then
+                    gg = { kind = "known", value = gg.value }
+                end
+                local t2 = Style.GainText(gg)
+                -- A true minus, as the roll note's figures (Design G2A-3).
+                local fig = t2.text and (Style.ToneHex("t2") .. (tostring(t2.text):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%-(%d)", "\226\136\146%1")) .. "|r")
+                    or Style.ToneHex(t2.tag and t2.tag[2] == "unknown" and "unknown" or "t3") .. tostring(t2.tag and t2.tag[1] or "?") .. "|r"
+                self.gain2Text:SetText(Style.ToneHex("t3") .. tostring(g2.label) .. "|r  " .. fig)
+                self.gain2Text:ClearAllPoints()
+                if right then self.gain2Text:SetPoint("RIGHT", right, "LEFT", -8, -8 - rightDy)
+                else self.gain2Text:SetPoint("RIGHT", self, "RIGHT", -8, -8) end
+                self.gain2Text:Show()
+                -- A second line wider than the first: what follows goes left of it.
+                local w1 = (self.gainErr:IsShown() and (self.gainErr:GetStringWidth() or 0) or 0)
+                    + (self.gainText:IsShown() and (self.gainText:GetStringWidth() or 0) or 0)
+                    + (self.gainTag:IsShown() and (self.gainTag:GetWidth() or 0) or 0)
+                if (self.gain2Text:GetStringWidth() or 0) > w1 then anchor, gap, self.anchorDy = self.gain2Text, 8, -8 end
             end
             local ctext, ctag = ChanceSpec(spec.chance)
             self.chanceText:SetText(ctext or "")

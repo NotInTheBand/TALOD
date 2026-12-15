@@ -959,6 +959,18 @@ function Sim.RegisterModel(model)
     return model
 end
 
+-- Does the model list rotation `key` for this setup (its spec, off hand, talents)? A saved pin
+-- ("Played as", D-2022) that it does not (the talents or off hand changed) is not used: the best
+-- rotation is picked instead. A run's own forced variant is not checked (tests force unlisted ones).
+function Sim.HasVariant(setup, key)
+    if key == nil or type(setup) ~= "table" or type(setup.model) ~= "table"
+        or type(setup.model.Variants) ~= "function" then return false end
+    local ok, list = pcall(setup.model.Variants, setup)
+    if not ok or type(list) ~= "table" then return false end
+    for _, v in ipairs(list) do if v[1] == key then return true end end
+    return false
+end
+
 -- The model for a class (and spec), or nil: no model shows "?".
 function Sim.ModelFor(class, spec)
     local m = class and models[class]
@@ -3271,7 +3283,8 @@ function Sim.CurrentSetup(opts)
         local key = (stat == "int" and "scrit") or stat
         if unread[key] then return nil, "unreadable" end
     end
-    setup.variant = opts.variant
+    -- A pinned rotation ("Played as") the model does not list for this setup is dropped (D-2022).
+    setup.variant = Sim.HasVariant(setup, opts.variant) and opts.variant or nil
     if mods then Sim.Buffs.Apply(setup, mods) end
     setup.fp = Sim.SetupPrint(setup)
     return setup
@@ -4963,6 +4976,7 @@ function Sim.Execute(setup, opts)
     local target = opts.error or Sim.TARGET_ERROR
     state.phase = "variants"
     local variant, variants = opts.variant, nil
+    if variant == nil then variant = setup.variant end   -- the setup's pin ("Played as")
     local forced = variant ~= nil
     if not variant then variant, variants = PickVariant(setup, seed, f) end
     if stopAsked then return nil end
@@ -5258,9 +5272,13 @@ function Sim.Run(setup, opts, onDone)
     end
     if state.running then return false, "busy" end
     -- The length and a forced variant are part of the fingerprint.
-    if (opts.length and opts.length ~= setup.length) or opts.variant ~= setup.variant then
+    -- A run's own variant (forced as it is, listed or not), else the setup's pin ("Played as",
+    -- checked against the model's list by Sim.CurrentSetup).
+    local pinned = opts.variant
+    if pinned == nil then pinned = setup.variant end
+    if (opts.length and opts.length ~= setup.length) or pinned ~= setup.variant then
         setup.length = opts.length or setup.length
-        setup.variant = opts.variant
+        setup.variant = pinned
         if setup.fp then setup.fp = Sim.SetupPrint(setup) end
     end
     runSerial = runSerial + 1
@@ -5477,6 +5495,8 @@ end
 -- No options and empty ones ({}, Best in Slot's defaults) are one key: one
 -- character read serves the Loot page and Best in Slot.
 local printCache, printModel, printDamageOnly, printFlags = {}, {}, {}, {}
+-- The spec each print was made for (the talents' pick or the override): Loot goals read it.
+local printSpec = {}
 local printSkill = {}
 local printAsked = {}   -- key -> the options asked for since the last change (re-read after an event)
 local NO_OPTS = {}
@@ -5546,6 +5566,7 @@ function Sim.Fingerprint(opts)
     end
     printCache[key], printModel[key] = setup.fp, ModelVersion(setup.model)
     printDamageOnly[key] = (setup.model.damageOnly and setup.model.damageOnly[setup.spec]) and true or false
+    printSpec[key] = setup.spec or false
     printFlags[key] = Sim.SetupGainFlags(setup) or false
     -- One record per option key, reused (a gear change reads the print again: nothing new made).
     local src = setup.sources or NO_OPTS
@@ -5560,7 +5581,7 @@ end
 -- table kept: a gear change makes none).
 local wornSets, wornSetsRead = {}, false
 function Sim.Invalidate()
-    wipe(printCache) wipe(printModel) wipe(printDamageOnly) wipe(printFlags) wipe(printAsked)
+    wipe(printCache) wipe(printModel) wipe(printDamageOnly) wipe(printFlags) wipe(printAsked) wipe(printSpec)
     ctxOffset, ctxKnown = nil, nil
     wornSetsRead = false
 end
@@ -5645,6 +5666,16 @@ function Sim.PrintFlags(opts)
     if not fp then return nil end
     for key, v in pairs(printCache) do
         if v == fp and printFlags[key] ~= nil then return printFlags[key] or nil end
+    end
+    return nil
+end
+
+-- The spec of the fingerprint of `opts` ("prot", "bear", "holy" ...), or nil without one.
+function Sim.PrintSpec(opts)
+    local fp = Sim.Fingerprint(opts)
+    if not fp then return nil end
+    for key, v in pairs(printCache) do
+        if v == fp and printSpec[key] then return printSpec[key] end
     end
     return nil
 end

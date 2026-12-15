@@ -1562,6 +1562,26 @@ Store.DEFS = {
             return d
         end,
         count = CountMap, byChar = function(d, add) ByName(d, add) end },
+    -- Holdings.lua: bags, bank and mailbox per character, for TALOA's Portfolio.
+    { key = "holdings", scope = "char", label = "Bags, bank and mailbox (for TALOA)",
+        check = function(d)
+            d = Map("holdings", "holdings", d, Tab, "not a character's holdings")
+            for name, h in pairs(d or {}) do
+                for _, part in ipairs({ "bags", "bank", "mail" }) do
+                    local x = h[part]
+                    if x ~= nil and not (Tab(x) and Num(x.t) and Tab(x.i)) then
+                        Store.Quarantine("holdings", "holdings." .. name .. "." .. part, "not a holdings read", x)
+                        h[part] = nil
+                    elseif x then
+                        local path = "holdings." .. name .. "." .. part
+                        Map("holdings", path .. ".i", x.i, Num, "not a unit count")
+                        x.b = Map("holdings", path .. ".b", x.b, Num, "not a unit count")
+                    end
+                end
+            end
+            return d
+        end,
+        count = CountMap, byChar = function(d, add) ByName(d, add) end },
     { key = "fishSwap", scope = "char", label = "Fishing weapon swap",
         migrate = { [2] = Adopt },
         check = function(d) return Map("fishSwap", "fishSwap", d, Tab, "not a weapon pair") end,

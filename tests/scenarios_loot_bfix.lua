@@ -863,7 +863,7 @@ end
 -- Best in Slot says it needs the restart, nothing errors.
 ---------------------------------------------------------------------------
 local NEW_IN_035 = { "SimData.lua", "Sim.lua", "SimClassesWarrior.lua", "SimClassesHybrids.lua", "SimClassesCasters.lua",
-    "SimClassesPhysical.lua", "SimSets.lua", "SimBuffs.lua", "LootBis.lua", "LootPins.lua" }
+    "SimClassesPhysical.lua", "SimSets.lua", "SimBuffs.lua", "LootBis.lua", "LootPins.lua", "LootGoals.lua" }
 local function reloadWithout035(iface)
     local ns = boot(iface, { playerLevel = 60, without = NEW_IN_035 })
     MOCK.class = "WARRIOR"

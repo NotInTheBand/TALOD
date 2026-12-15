@@ -97,13 +97,17 @@ NEW_KEYS = {"introSeen": "false", "lootTipGain": "true", "lootRollAdvice": "true
             "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
             "groupsAnnounceInstance": "true",
             "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",
-            "overviewTabs": None, "overviewTab": None}
+            "overviewTabs": None, "overviewTab": None,
+            # 0.47.0: not a setting but written at every logout (the bags read for TALOA,
+            # Holdings.lua): only its presence is checked, and that the old version keeps it.
+            "holdings": None}
 
 # Stores the new version adds (Store.DEFS; an unversioned store is written as
 # version 2): their version line in store.v is the only trace they leave until
 # something is written to them. 0.34.5 adds none; 0.36.0 adds guildChat
-# (written only while an officer keeps guild chat); the Loot simulator adds lootSim (its runs).
-NEW_STORES = ("guildChat", "lootSim")
+# (written only while an officer keeps guild chat); the Loot simulator adds lootSim (its runs);
+# 0.47.0 adds holdings (bags, bank and mailbox per character, for TALOA).
+NEW_STORES = ("guildChat", "lootSim", "holdings")
 
 # Stores whose packed form is newer than the old version reads (it parks them
 # whole). 0.34.1 already reads economy and gear packed (store v3): none now.

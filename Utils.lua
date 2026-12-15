@@ -377,11 +377,12 @@ function Utils.SlotCount(bag, slot)
     return 1, false
 end
 
--- fn(bag, slot, link) for every item you carry (which: see BagIDs).
+-- fn(bag, slot, link) for every item you carry (which: see BagIDs), or in
+-- the bags of a list of bag IDs the client named (Holdings: the bank).
 function Utils.EachBagSlot(fn, which)
     local numSlots, itemLink = ContainerAPI()
     if type(numSlots) ~= "function" or type(itemLink) ~= "function" then return end
-    for _, bag in ipairs(Utils.BagIDs(which)) do
+    for _, bag in ipairs(type(which) == "table" and which or Utils.BagIDs(which)) do
         for slot = 1, Num(S.Call(numSlots, bag)) or 0 do
             local link = S.Call(itemLink, bag, slot)
             if type(link) == "string" then fn(bag, slot, link) end

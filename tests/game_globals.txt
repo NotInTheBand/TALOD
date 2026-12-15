@@ -14,6 +14,7 @@ AuctionHouseFrame
 AuctionHouseFrameDisplayMode
 Auctionator
 AutoLootMailItem
+BANK_CONTAINER
 BNCheckBattleTagInviteToGuildMember
 BNCheckBattleTagInviteToUnit
 BNFeaturesEnabledAndConnected
@@ -287,6 +288,7 @@ MapCanvasDataProviderMixin
 Minimap
 NO
 NUM_BAG_SLOTS
+NUM_BANKBAGSLOTS
 NUM_CHAT_WINDOWS
 NUM_GROUP_LOOT_FRAMES
 OKAY

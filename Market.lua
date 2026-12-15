@@ -2071,6 +2071,113 @@ function Market.Undercut(u, k)
     return math.max(1, math.ceil(u - 1e-6) - 1)
 end
 
+-- A sliding market (Auditor, 2026-11-17). The usual price is a median over
+-- USUAL_DAYS, so while an item slides it stays above every recent price, and
+-- Deals listed items that were only following the market down. Deals now
+-- count from the lower of the usual price and the recent level: the median of
+-- the RECENT_LEVEL_N newest day values within RECENT_LEVEL_DAYS. The slide is
+-- measured too (a Theil-Sen slope: the median of the day-to-day slopes of
+-- every pair of days within USUAL_DAYS, one odd day moves it little) and
+-- shown as "falling X% in 14 d" once it is FALL_TAG or more of the usual price.
+-- Day values: each day's lowest look not marked overpriced or thin-cheap
+-- (exact looks when any), from the earlier looks marked as for the usual
+-- price before them (MarkColumns); days older than the kept looks come from
+-- the daily summary. Columns throughout: no string per look or day (a big
+-- save's warm-up builds Deals, and new strings grow Lua's string table).
+local RECENT_LEVEL_DAYS, RECENT_LEVEL_N = 7, 4
+local FALL_TAG = 0.10
+local FALL_MIN_DAYS = 3        -- a slope needs this many days
+Market.RECENT_LEVEL_DAYS, Market.RECENT_LEVEL_N, Market.FALL_TAG, Market.FALL_MIN_DAYS = RECENT_LEVEL_DAYS, RECENT_LEVEL_N, FALL_TAG, FALL_MIN_DAYS
+
+-- The true median of a list of numbers (sorted in place).
+local function TrueMedian(v)
+    local n = #v
+    if n == 0 then return nil end
+    table.sort(v)
+    if n % 2 == 1 then return v[(n + 1) / 2] end
+    return (v[n / 2] + v[n / 2 + 1]) / 2
+end
+
+-- Theil-Sen: the median slope (price per day) over pairs of { day, value }.
+function Market.TheilSen(pts)
+    local slopes = {}
+    for i = 1, #pts - 1 do
+        for j = i + 1, #pts do
+            local dd = pts[j][1] - pts[i][1]
+            if dd ~= 0 then slopes[#slopes + 1] = (pts[j][2] - pts[i][2]) / dd end
+        end
+    end
+    return TrueMedian(slopes)
+end
+
+-- { recent, slope, fall, days } for an item from its earlier looks; nil
+-- without them. recent: the recent level (nil with no day in
+-- RECENT_LEVEL_DAYS); slope: copper per day (nil under FALL_MIN_DAYS days);
+-- fall: the slide over USUAL_DAYS as a share of `usual` (0 when not falling).
+-- Kept per stats table: the same looks give the same answer.
+local lagMemo = setmetatable({}, { __mode = "k" })
+local lagDays, lagLows = {}, {}
+function Market.Lag(id, s)
+    s = s or Market.Stats(id)
+    if not s then return nil end
+    local hit = lagMemo[s]
+    if hit ~= nil then return hit or nil end
+    local e = ns.Prices.Entry(id)
+    if not e then return nil end
+    -- The earlier looks as columns, marked as the usual price marks them
+    -- (MarkColumns: its kept days are the day values); no string per look.
+    local sc = spares[#spares]
+    if sc then spares[#spares] = nil else sc = NewScratch() end
+    local c = ns.Prices.LookColumns(e, sc.cols)
+    local count = c.count
+    if count == 0 then spares[#spares + 1] = sc lagMemo[s] = false return nil end
+    local DayKey = ns.Prices.DayKey
+    local today = DayKey(s.t)
+    MarkColumns(sc, c.t, c.p, c.b, c.n, c.a, count, today - USUAL_DAYS)
+    local pool = sc.pool
+    local list, keys = pool.kept, pool.keptD
+    if pool.keptExact.len > 0 then list, keys = pool.keptExact, pool.keptXD end
+    local oldest
+    for i = 1, count do
+        local d = DayKey(c.t[i])
+        oldest = math.min(oldest or d, d)
+    end
+    local days = {}
+    for k = 1, list.len do
+        local d = keys[k]
+        if d > today - USUAL_DAYS and d <= today then days[#days + 1] = { d, list[k] } end
+    end
+    spares[#spares + 1] = sc
+    -- Older days than the kept looks: the daily summary's lows.
+    for i = 1, ns.Prices.DayLowColumns(e, lagDays, lagLows) do
+        local d = lagDays[i]
+        if d < oldest and d > today - USUAL_DAYS then days[#days + 1] = { d, lagLows[i] } end
+    end
+    table.sort(days, function(a, b) return a[1] < b[1] end)
+    local recentVals = {}
+    for k = #days, 1, -1 do
+        if #recentVals >= RECENT_LEVEL_N or days[k][1] <= today - RECENT_LEVEL_DAYS then break end
+        recentVals[#recentVals + 1] = days[k][2]
+    end
+    local out = { recent = Median(recentVals), days = #days }
+    if #days >= FALL_MIN_DAYS then out.slope = Market.TheilSen(days) end
+    local usual = s.usualBefore
+    out.fall = (out.slope and out.slope < 0 and usual and usual > 0) and (-out.slope * USUAL_DAYS / usual) or 0
+    lagMemo[s] = out
+    return out
+end
+
+-- The price Deals count from: the lower of the usual price (earlier looks,
+-- recent days) and the recent level. nil when there is no usual price.
+function Market.DealUsual(id, s)
+    local usual = s and not s.usualBeforeStale and s.usualBefore
+    if not usual then return nil end
+    local lag = Market.Lag(id, s)
+    local recent = lag and lag.recent
+    if recent and recent < usual then return recent, lag end
+    return usual, lag
+end
+
 -- { id, s (stats), p (the price to buy at: the cheapest not yours), gain }
 -- where gain = resell at the usual price after the cut, minus that price, per unit.
 function Market.Deals()
@@ -2086,12 +2193,22 @@ function Market.Deals()
         -- And from recent days: a level held months ago is not "usual" now.
         local usual = s and not s.usualBeforeStale and s.usualBefore
         if usual and s.looks >= DEAL_LOOKS and s.p <= usual * DEAL_FACTOR and time() - s.t <= DEAL_MAX_AGE then
+            -- A falling market: count from the recent level when it is lower
+            -- (Market.DealUsual), so an item only following the slide down is
+            -- no deal. Read only for the few items under the usual price.
+            local lag
+            usual, lag = Market.DealUsual(id, s)
+            -- Reading the looks again is the heavy part: a pause may follow each.
+            ns.Data.Step()
             -- A deal is something you can buy: your own cheap listing is not one.
             local p = Market.OthersLowest(id, s)
             if p == nil then p = s.p end
-            if p and p <= usual * DEAL_FACTOR then
+            if s.p <= usual * DEAL_FACTOR and p and p <= usual * DEAL_FACTOR then
                 local gain = Market.Net(usual) - p
-                if gain > 0 then out[#out + 1] = { id = id, s = s, p = p, gain = gain, usual = usual } end
+                if gain > 0 then
+                    out[#out + 1] = { id = id, s = s, p = p, gain = gain, usual = usual, usualAll = s.usualBefore,
+                        recent = lag and lag.recent, fall = lag and lag.fall or 0 }
+                end
             end
         end
     end

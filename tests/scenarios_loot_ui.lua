@@ -268,7 +268,8 @@ local function LayoutChecks(classic)
         local f = Open(ns, UI, "for-you-overview", w, h)
         local c = R(f.c)
         check(near(c.x, 10) and near(c.y, h - 72) and near(c.w, w - 20) and near(c.h, h - 82), tag .. ": C is " .. c.w .. "x" .. c.h)
-        check(near(f.search:GetWidth(), 226), tag .. ": search box 226")
+        local sw = ns.LootGoals and 176 or 226   -- the Goal button takes room from the search box (D-2020)
+        check(near(f.search:GetWidth(), sw), tag .. ": search box " .. sw)
         -- For you: two columns.
         local v = UI.Views().overview
         check(near(R(v.left).w, 286) and near(R(v.left).h, R(f.content).h), tag .. ": left column 286 x " .. R(v.left).w .. "," .. R(v.left).h .. " full height")

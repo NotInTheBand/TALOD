@@ -1,7 +1,25 @@
 {
-  "version": "0.46.0",
-  "date": "2026-12-14",
+  "version": "0.48.0",
+  "date": "2026-12-15",
   "history": [
+    {
+      "version": "0.48.0",
+      "date": "2026-12-15",
+      "from": "0.47.1",
+      "note": "Loot goals: Damage or Survival, Also show, Played as"
+    },
+    {
+      "version": "0.47.1",
+      "date": "2026-12-15",
+      "from": "0.47.0",
+      "note": "Loot item tooltips: gain notes one per line"
+    },
+    {
+      "version": "0.47.0",
+      "date": "2026-12-14",
+      "from": "0.46.0",
+      "note": "Deals follow a falling market, holdings for TALOA, guild chat P rows by member key"
+    },
     {
       "version": "0.46.0",
       "date": "2026-12-14",

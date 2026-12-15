@@ -1101,13 +1101,9 @@ end
 -- the worn item (as the roll note): mark (Loot.GainMark) and nothingCounted;
 -- such a gain is never a firm upgrade.
 -- UI.gainSaid: the last GainSpec's stated condition (Loot: g.guessR.said), for the item detail.
-local function GainSpec(id, notFor, reqLevel)
-    UI.gainSaid = nil
-    if notFor then return { kind = "no" } end
-    local lt = L()
-    if not (lt and lt.Gain) then return { kind = "unknown" } end
-    local g = lt.Gain(id)
-    UI.gainSaid = type(g) == "table" and g.guessR and g.guessR.said or nil
+local GainSpec
+do
+local function SpecOf(lt, g, reqLevel)
     if g == ns.UNKNOWN or type(g) ~= "table" or type(g.pct) ~= "number" then return { kind = "unknown" } end
     local mark = lt.GainMark and lt.GainMark(g) or nil
     local nothing = mark and g.nothingCounted or nil
@@ -1117,9 +1113,31 @@ local function GainSpec(id, notFor, reqLevel)
         return { kind = "later", value = g.pct, at = reqLevel, mark = mark, nothingCounted = nothing }
     end
     if g.est then return { kind = "estimate", value = g.pct, mark = mark, nothingCounted = nothing } end
-    return { kind = "known", value = g.pct, err = g.err, mark = mark, nothingCounted = nothing }
+    return { kind = "known", value = g.pct, err = g.err, mark = mark, nothingCounted = nothing, lighter = g.lighter }
+end
+function GainSpec(id, notFor, reqLevel)
+    UI.gainSaid = nil
+    if notFor then return { kind = "no" } end
+    local lt = L()
+    if not (lt and lt.Gain) then return { kind = "unknown" } end
+    local g = lt.Gain(id)
+    UI.gainSaid = type(g) == "table" and g.guessR and g.guessR.said or nil
+    return SpecOf(lt, g, reqLevel)
 end
 UI.GainSpec = GainSpec
+
+-- The second goal's figure for a row (LootGoals.Second, D-2024): { label, gain = (GainSpec's
+-- form) }, or nil without a second goal. "Not for you" has no second figure (the main says it).
+function UI.Gain2Spec(id, notFor, reqLevel)
+    if notFor then return nil end
+    local lt = L()
+    if not (lt and lt.Gain2) then return nil end
+    local g, _, goal = lt.Gain2(id)
+    if not goal then return nil end
+    local G = ns.LootGoals
+    return { label = G and G.Short(goal) or goal, gain = SpecOf(lt, g, reqLevel) }
+end
+end
 
 -- What a row shows for a drop / reward row = { item, chance, from, where, label, reward, side }.
 local REWARD_CHANCE = { reward = "quest", choice = "quest", crafted = "crafted", vendor = "vendor", world = "world drop" }
@@ -1146,13 +1164,15 @@ local function DropSpec(row, info)
     if sideName then tags[#tags + 1] = { sideName, "plain" } end
     -- An uncounted effect is the mark after the figure (Style.GainText); the row's tooltip says why.
     local gain = GainSpec(id, notFor, info.reqLevel)
+    -- Lighter armor than you wear there (Survival goal): a plain fact, not a warning (look §7).
+    if gain.lighter then tags[#tags + 1] = { "lighter armor", "plain" } end
     local chance
     if row.reward == "none" then chance = nil
     elseif row.reward then chance = REWARD_CHANCE[row.reward] or "quest"
     else chance = row.chance end
     return { id = id, name = info.plain or ("item " .. tostring(id)), quality = QualityRGB(info.quality), icon = info.icon,
         loading = not info.plain and not info.failed, sub = table.concat(parts, " \194\183 "), subNarrow = narrow, tags = tags, chance = chance,
-        gain = gain, wished = Wished(id), selected = state.item == id }, notFor, seen
+        gain = gain, gain2 = UI.Gain2Spec(id, notFor, info.reqLevel), wished = Wished(id), selected = state.item == id }, notFor, seen
 end
 UI.DropSpec = DropSpec
 
@@ -5217,6 +5237,35 @@ do
                 local w, k = self:ItemCols()
                 widths, key = w, chip .. "|" .. k
             end
+            -- The gain column names a goal other than Damage ("Survival", D-2026): its figures are that
+            -- goal's. The short name fits the column; the narrow one widens for it.
+            local G = ns.LootGoals
+            local main = G and G.Main() or "damage"
+            local head = main ~= "damage" and G.Short(main) or nil
+            local columns = cols.columns
+            if head then
+                key = key .. "|" .. head
+                self.goalCols = self.goalCols or {}
+                local gc = self.goalCols[chip .. "|" .. head]
+                if not gc then
+                    gc = {}
+                    for k, val in pairs(cols.columns) do gc[k] = val end
+                    gc[1] = head
+                    self.goalCols[chip .. "|" .. head] = gc
+                end
+                columns = gc
+                if chip ~= "item" and widths[1] and widths[1] < 56 then
+                    self.goalWidths = self.goalWidths or {}
+                    local gw = self.goalWidths[chip]
+                    if not gw then
+                        gw = {}
+                        for i, w in ipairs(widths) do gw[i] = w end
+                        gw[1] = 56
+                        self.goalWidths[chip] = gw
+                    end
+                    widths = gw
+                end
+            end
             if self.layout ~= key then
                 local sameChip = self.layoutChip == chip
                 self.layout, self.layoutChip = key, chip
@@ -5224,7 +5273,7 @@ do
                 self.list.colWidths = widths
                 -- Only the widths moved (the pane opened, a resize): measured again at the next
                 -- draw, which SetItems below makes; new titles draw now.
-                self.list:SetColumns(cols.columns, true)
+                self.list:SetColumns(columns, true)
             end
         end
 
@@ -6331,13 +6380,25 @@ do
             end
             s:End()
             -- For you.
-            local g = GainSpec(id, Call("Usable", id) == false, info.reqLevel)
+            local notFor = Call("Usable", id) == false   -- read once: it reads the item's tooltip
+            local g = GainSpec(id, notFor, info.reqLevel)
             local gt = Style.GainText(g)
             local forYou = {}
             local n = 0
             local function Add(list, label, value, extra) n = n + 1 list[#list + 1] = { label, value, extra, i = n } end
-            if gt.text then Add(forYou, "Gain", gt.text .. (gt.err and (Style.ToneHex("t3") .. gt.err .. "|r") or ""), gt.tag and gt.tag[1] or nil)
-            else Add(forYou, "Gain", gt.tag) end
+            -- With a goal other than Damage, or a second goal beside it, the rows name their goals (D-2024).
+            local G = ns.LootGoals
+            local g2 = UI.Gain2Spec(id, notFor, info.reqLevel)
+            local main = G and G.Main()
+            local gainLabel = (G and (g2 or main ~= "damage")) and ("For " .. G.Short(main)) or "Gain"
+            if gt.text then Add(forYou, gainLabel, gt.text .. (gt.err and (Style.ToneHex("t3") .. gt.err .. "|r") or ""), gt.tag and gt.tag[1] or nil)
+            else Add(forYou, gainLabel, gt.tag) end
+            if g2 then
+                local t2 = Style.GainText(g2.gain)
+                local label2 = g2.label .. " (also shown)"
+                if t2.text then Add(forYou, label2, t2.text .. (t2.err and (Style.ToneHex("t3") .. t2.err .. "|r") or ""), t2.tag and t2.tag[1] or nil)
+                else Add(forYou, label2, t2.tag) end
+            end
             local slots = L() and L().GainSlots and L().GainSlots(id)
             if slots and slots[1] and GetInventoryItemLink then
                 local link, hidden = S.Call(GetInventoryItemLink, "player", slots[1])
@@ -6536,9 +6597,36 @@ local function BuildTools()
         return { { label = type(name) == "string" and name or "?", selected = true, pick = function() end } }
     end)
     frame.who.opens = "the character picker"
+    -- The Goal picker (LootGoals.lua, a new file: none without it): what every gain is rated for.
+    if ns.LootGoals then
+        frame.goal = Style.Button(frame, "", 172, nil, { "Goal", "What every gain on the Loot page is rated for: Damage "
+            .. "(the simulator) or Survival (tank). Automatic follows your talents. Saved for this character." }, { small = true })
+        local function Reopen(items) Style.OpenDropdown(frame.goal, items) end
+        Dropdown(frame.goal, function()
+            return ns.LootGoals.MenuItems(function() UI.Refresh() end,
+                { muted = Style.ToneHex("t3"), unknown = Style.ToneHex("unknown"), brass = HEX.gold }, Reopen)
+        end)
+        frame.goal.opens = "the Goal menu"
+    end
+    -- With the Goal button the title bar is full: the search box gives up room first, and the
+    -- usable switch shows its short name (its tooltip keeps the long one).
+    if frame.goal then
+        frame.usableBtn:SetLabel("Usable")
+        frame.usableBtn:SetWidth(64)
+        frame.usableShort = true
+    end
     frame.header:Add(frame.who)
+    if frame.goal then frame.header:Add(frame.goal) end
     frame.header:Add(frame.faction)
     frame.header:Add(frame.usableBtn)
+end
+
+-- Home's "talents changed" note opens the Goal menu (LootGoals.HOME_NOTE).
+function UI.OpenGoalMenu()
+    if frame and frame.goal and frame.goal:IsShown() then
+        local f = frame.goal:GetScript("OnClick")
+        if f then f(frame.goal, "LeftButton") end
+    end
 end
 
 local function SyncTools()
@@ -6549,6 +6637,11 @@ local function SyncTools()
         or (why == "unknown" and "the game does not say your faction") or nil)
     local name = UnitName and S.Call(UnitName, "player")
     frame.who:SetLabel((type(name) == "string" and name or "?") .. "  " .. Style.Arrow("down"))
+    if frame.goal then
+        -- Set only when it changed: a button's label is measured again on every set.
+        local t = ns.LootGoals.ButtonText()
+        if frame.goal.goalText ~= t then frame.goal.goalText = t frame.goal:SetLabel(t .. "  " .. Style.Arrow("down")) end
+    end
 end
 
 local C_TOP, C_PAD = 72, 10
@@ -6560,7 +6653,7 @@ local function Build()
     -- The Loot search in the title bar.
     frame.search = Style.SearchBox(frame, function(text)
         if not state.settingText then OnSearchText(text) end
-    end, "Search items, bosses, quests, places")
+    end, ns.LootGoals and "Search items, bosses, places" or "Search items, bosses, quests, places")
     frame.search:SetWidth(226)
     RoleBox(frame.search)
     frame.search:SetScript("OnEnterPressed", function(self)
@@ -6575,6 +6668,7 @@ local function Build()
         UI.CloseQuick()
     end)
     BuildTools()
+    if frame.goal then frame.search:SetWidth(176) end
     frame.header:Add(frame.search)
 
     frame.tabHolder = CreateFrame("Frame", nil, frame)

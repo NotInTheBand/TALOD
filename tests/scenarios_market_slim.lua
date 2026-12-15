@@ -548,6 +548,40 @@ scenarios.market_slim_plans = function()
     end
 end
 
+-- The deal yardstick in a sliding market (Market.DealUsual): the lower of the
+-- usual price and the low median of the 4 newest day values within 7 days of
+-- the latest look; day values from the earlier looks kept by the marks (exact
+-- when any), older days from the daily summary.
+local function OldDealUsual(ns, e, usual)
+    DAYKEY = ns.Prices.DayKey
+    local looks = ns.Prices.Looks(e)
+    if #looks == 0 then return usual end
+    for _, x in ipairs(looks) do x.c, x.b = nil, x.b and true or nil end
+    OldMark(looks, nil)
+    local lows, lowsX, oldest = {}, {}, nil
+    for _, pt in ipairs(looks) do
+        local d = DAYKEY(pt.t)
+        oldest = math.min(oldest or d, d)
+        if not pt.over and not pt.under then
+            lows[d] = math.min(lows[d] or pt.p, pt.p)
+            if not pt.b then lowsX[d] = math.min(lowsX[d] or pt.p, pt.p) end
+        end
+    end
+    if next(lowsX) then lows = lowsX end
+    for day, lo in (e.d or ""):gmatch("(%d+):([%d%.]+):[%d%.]+:%d*") do
+        day = tonumber(day)
+        if day < oldest then lows[day] = tonumber(lo) end
+    end
+    local today, days = DAYKEY(e.t), {}
+    for d in pairs(lows) do if d > today - 7 and d <= today then days[#days + 1] = d end end
+    table.sort(days, function(a, b) return a > b end)
+    local vals = {}
+    for i = 1, math.min(4, #days) do vals[i] = lows[days[i]] end
+    local recent = OldMedian(vals)
+    if recent and recent < usual then return recent end
+    return usual
+end
+
 scenarios.market_slim_deals = function()
     local ns = setup()
     local M, Pr, Desk = ns.Market, ns.Prices, ns.AuctionDesk
@@ -566,6 +600,7 @@ scenarios.market_slim_deals = function()
         local s = OldBuildStats(ns, Pr.Entry(id))
         local usual = s.usualBefore
         if usual and s.looks >= M.DEAL_LOOKS and s.p <= usual * M.DEAL_FACTOR and time() - s.t <= M.DEAL_MAX_AGE then
+            usual = OldDealUsual(ns, Pr.Entry(id), usual)
             -- The price to buy at: the cheapest unit not yours on the same look's ladder.
             local p = s.p
             local L = Pr.Ladder(id)
@@ -573,7 +608,7 @@ scenarios.market_slim_deals = function()
                 p = false
                 for _, t in ipairs(L.tiers) do if t.q - t.m > 0 then p = t.u break end end
             end
-            if p and p <= usual * M.DEAL_FACTOR then
+            if s.p <= usual * M.DEAL_FACTOR and p and p <= usual * M.DEAL_FACTOR then
                 local gain = M.Net(usual) - p
                 if gain > 0 then list[#list + 1] = { id = id, s = s, p = p, gain = gain, usual = usual } end
             end

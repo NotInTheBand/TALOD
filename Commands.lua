@@ -265,7 +265,9 @@ Cmd.FIRST = {
         raids = { id = "loot", rest = "raids" }, world = Tab("world", "loot", "world"), rares = Tab("world", "loot", "world"),
         wishlist = Tab("wishlist", "loot", "wishlist"), wish = { id = "loot", rest = "wish" },
         find = { id = "loot", rest = "find" }, item = { id = "loot", rest = "item" },
-        bis = Tab("bis", "loot", "bis"), sim = { id = "loot", rest = "sim" }, export = { id = "loot", rest = "export" } },
+        bis = Tab("bis", "loot", "bis"), sim = { id = "loot", rest = "sim" }, export = { id = "loot", rest = "export" },
+        goal = { id = "loot", rest = "goal" }, goal2 = { id = "loot", rest = "goal2" },
+        playedas = { id = "loot", rest = "playedas" } },
         other = function(rest) return "loot", rest end },
     gold = { page = "gold", subs = {
         overview = Tab("overview", "economy", "overview"), transactions = Tab("transactions", "economy", "transactions"),

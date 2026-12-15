@@ -886,6 +886,8 @@ C_Map = {
 -- MOCK.equipped[slot] = link, MOCK.bags[bag][slot] = link. Your stats are a
 -- base plus what the equipped items give, plus MOCK.buffStamina.
 MOCK.items, MOCK.equipped, MOCK.bags, MOCK.money = {}, {}, { [0] = {} }, 10000
+-- The bank as the client names it: the bank's own slots (-1) and bank bags 5-10.
+BANK_CONTAINER, NUM_BAG_SLOTS, NUM_BANKBAGSLOTS = -1, 4, 6
 MOCK.buffStamina = 0
 function MOCK.ItemLink(id, name) return "|cff1eff00|Hitem:" .. id .. "::::::::20:::::|h[" .. name .. "]|h|r" end
 function GetInventoryItemLink(unit, slot) if unit == "player" then return MOCK.equipped[slot] end end

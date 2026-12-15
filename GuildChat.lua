@@ -775,7 +775,8 @@ local function Build(rec, from, lower, to, off, maxRows, maxBytes)
     -- Rows left out because the site would refuse them, counted, never guessed:
     -- c = a line older than the one before it (the clock was set back),
     -- h = an hour count outside every span, m = a member event without its member;
-    -- p = a member in an hour of the window that overlaps no span;
+    -- p = a member in an hour of the window that overlaps no span, or a second
+    -- spelling (case) of a member already in that hour;
     -- p, and the others too, when the time is before 2024 (EXPORT_FLOOR).
     -- hcap: hour counts over H_MAX, sent as H_MAX.
     local dropped = { c = 0, h = 0, m = 0, p = 0, hcap = 0 }
@@ -826,11 +827,17 @@ local function Build(rec, from, lower, to, off, maxRows, maxBytes)
                 end
                 for k in s:gmatch("|([^|]+)") do
                     local id = hour .. "^" .. k
+                    -- One member per hour by the site's member key (lowercase
+                    -- name-realm, Export.MemberKey): a second spelling of the
+                    -- same name is one presence, kept once and counted.
+                    local key = hour .. "^" .. k:lower()
                     if not ok then
                         dropped.p = dropped.p + 1
-                    elseif not seen[id] then
-                        seen[id] = true
+                    elseif not seen[key] then
+                        seen[key] = id
                         rows[#rows + 1] = id
+                    elseif seen[key] ~= id then
+                        dropped.p = dropped.p + 1
                     end
                 end
             end

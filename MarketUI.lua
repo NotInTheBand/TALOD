@@ -1241,6 +1241,23 @@ local function DealGain(d)
     return HEX.good .. "+" .. Money(d.gain) .. "|r" .. HEX.muted .. " each|r"
 end
 
+-- "falling 18% in 14 d": the slide Market.Lag measured, once it is Market.FALL_TAG or more.
+-- How much: a share, or "more than half" past 50% (a straight-line slide read
+-- as 100% would say "worth nothing", which a few days cannot show).
+local function FallWords(fall)
+    if fall > 0.5 then return "more than half" end
+    return string.format("%d%%", math.floor(fall * 100 + 0.5))
+end
+
+-- The row's short form (narrow rows cut a long tag): past half, "falling
+-- fast"; the tooltip keeps the full sentence.
+local function FallTag(d)
+    if not d.fall or d.fall < Market.FALL_TAG then return "" end
+    if d.fall > 0.5 then return HEX.gold .. "  · falling fast|r" end
+    return HEX.gold .. string.format("  · falling %s in %d d", FallWords(d.fall), Market.USUAL_DAYS) .. "|r"
+end
+UI.DealFallTag = FallTag
+
 local function DealRow(d)
     local _, icon = Market.ItemInfo(d.id)
     -- A partial ladder: the units and their cost are a floor.
@@ -1250,7 +1267,8 @@ local function DealRow(d)
     local under = (each and d.usual > 0) and (each / d.usual - 1) or nil
     return {
         icon = icon,
-        text = Market.ItemText(d.id) .. HEX.muted .. "  " .. Supply(d.s.n, d.s.a) .. "  ·  " .. Prices.Age(d.s.t) .. "|r" .. Market.MoveTag(d.id),
+        text = Market.ItemText(d.id) .. HEX.muted .. "  " .. Supply(d.s.n, d.s.a) .. "  ·  " .. Prices.Age(d.s.t) .. "|r" .. Market.MoveTag(d.id)
+            .. FallTag(d),
         cols = { DealGain(d), d.cost and (floor .. Money(d.cost)) or ns.UNKNOWN, d.units and (floor .. tostring(d.units)) or ns.UNKNOWN,
             under and Pct(under) or ns.UNKNOWN, HEX.muted .. Money(usual) .. "|r", HEX.white .. Money(each) .. "|r" },
         sort = { d.totalGain or d.gainIfAll or d.gain, d.cost, d.units, under and -under, usual, each },
@@ -1260,6 +1278,14 @@ local function DealRow(d)
             t:Title(Market.ItemText(d.id))
             t:Pair("Now", Money(each) .. " each")
             t:Pair("Usual", Money(usual) .. " (" .. ns.Plural(d.s.looks or 0, "look") .. ")")
+            if d.usualAll and d.usual < d.usualAll then
+                t:Line(string.format("Recent days sold lower: %s over %d days, %s lately. The deal counts from the lower price.",
+                    Money(math.floor(d.usualAll + 0.5)), Market.USUAL_DAYS, Money(usual)), "muted")
+            end
+            if d.fall and d.fall >= Market.FALL_TAG then
+                t:Line(string.format("The price is falling: %s%s in %d days. It may keep going down after you buy.",
+                    d.fall > 0.5 and "" or "about ", FallWords(d.fall), Market.USUAL_DAYS), "gold")
+            end
             t:Line(string.format("Each resold at the usual price brings %s after the cut: +%s.", Money(Market.Net(d.usual)), Money(d.gain)))
             if d.units and d.totalGain then
                 t:Line(string.format("%s at the deal price cost %s; expected with your sell rate: %s.", ns.Plural(d.units, "unit"), Money(d.cost),
@@ -1293,7 +1319,7 @@ local function BuildDeals(parent)
     end })
 
     function v:Footer()
-        return string.format("Listed at most %d%% of the usual price (%d+ looks). Units and gain: every unit under that price, resold at "
+        return string.format("Listed at most %d%% of the usual price (%d+ looks), or of the recent lower price when recent days sold lower. Units and gain: every unit under that price, resold at "
             .. "the usual price after the cut and the deposit. A click searches it at the open Auction House: one search per click.",
             Market.DEAL_FACTOR * 100, Market.DEAL_LOOKS)
     end
