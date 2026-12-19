@@ -19,7 +19,7 @@
 --         three is never asked for the bank;
 --   mail: each MAIL_INBOX_UPDATE: the craft tracker's read of the open
 --         mailbox, whole (CraftTrack.OnInbox hands it over: one read, not two).
--- Contract: mockups\taloa\TC22-holdings.md (TALOA reads it; the save is the interface).
+-- Contract: TALOA's TC22 holdings contract (TALOA reads it; the save is the interface).
 
 local ADDON_NAME, ns = ...
 local S = ns.Secret

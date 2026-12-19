@@ -3281,7 +3281,11 @@ local function RosterGroup(parent, y)
         "Gold and items members put in the guild bank are kept on this computer, for your guild's site to count. "
         .. "Read from the guild bank window's logs while it is open, and on the guild's bank character (below) from the "
         .. "letters you take and the trades where you give nothing back. Only members on your roster count; never your own "
-        .. "characters. Sends nothing.")
+        .. "characters. They go to your guild's site in the End of day export, and are marked sent when you type its receipt.")
+    y = W.Checkbox(parent, y, "guildTrackRecord", "Keep ten-minute roster reads for the End of day export",
+        "Every ten minutes the guild roster is read: each online member's level and zone. Kept on this computer and "
+        .. "sent to your guild's site in the End of day export, so it can show where members play and how they level. "
+        .. "Only while you are an officer; dropped here once its receipt comes back.")
     y = W.Checkbox(parent, y, "guildBankAlt", "This character is the guild's bank",
         "For guilds that keep their bank on a character: gold and items guild members mail or trade to this character "
         .. "count as gifts to the guild bank. Only for this character.", nil, nil,

@@ -1018,6 +1018,17 @@ local PIECES = {
         end,
         enabled = function() return ns.CraftTrack and ns.CraftTrack.Current and ns.CraftTrack.Current() ~= nil end,
         state = function(on, enabled) if not enabled then return "nothing tracked" end return on and "shown" or "hidden" end },
+    -- The crafting queue's window (CraftTrackUI.lua, D-1982).
+    { key = "queue", label = "Craft queue", section = "professions",
+        get = function() return ns.CraftQueueUI and ns.CraftQueueUI.IsShown() or false end,
+        set = function(on)
+            if on then return ns.CraftQueueUI and ns.CraftQueueUI.Open() or false end
+            local f = ns.CraftQueueUI and ns.CraftQueueUI.frame()
+            if f then f:Hide() end
+            return true
+        end,
+        enabled = function() return ns.CraftTrack and ns.CraftTrack.Queue and #ns.CraftTrack.Queue() > 0 end,
+        state = function(on, enabled) if not enabled then return "empty" end return on and "shown" or "hidden" end },
     { key = "mini", label = "Mini recruit window", setting = "guildMiniShown", section = "guild" },
     { key = "scan", label = "Auction House scan panel", setting = "ahHelper", section = "ah",
         state = function(on) return on and "at the Auction House" or "off" end },

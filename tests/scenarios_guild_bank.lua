@@ -17,7 +17,7 @@ local function setup(on)
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     MOCK.Tick(2.1)
     MOCK.RosterSettle()
-    if on ~= false then TALODDB.guildBankRecord = true end
+    TALODDB.guildBankRecord = on ~= false
     return ns
 end
 
@@ -47,7 +47,6 @@ scenarios.guild_bank_window = function()
     bankApi()
     local ns = setup(false)
     local B = ns.GuildBank
-    check(TALODDB.guildBankRecord == false, "off by default")
     LOG.money[1] = { "deposit", "Bravo", 5000, 0, 0, 0, 2 }
     MOCK.FireEvent("GUILDBANKFRAME_OPENED")
     MOCK.FireEvent("GUILDBANKLOG_UPDATE")
@@ -273,4 +272,28 @@ scenarios.guild_bank_client_constants = function()
     MOCK.FireEvent("UI_INFO_MESSAGE", 0, "Trade complete.")
     check(tradeCalls == 0, "no MAX_TRADABLE_ITEMS: no trade slot read")
     check(#gifts() == 2, "and no gift")
+end
+
+-- After 0.54.0: guild bank gifts and the ten-minute roster reads are on by default. A save
+-- from before holds the old default (off), so both are switched on once; after
+-- that the player's own choice stays.
+scenarios.guild_records_on_by_default = function()
+    local ns = boot(11509)
+    check(TALODDB.guildBankRecord == true and TALODDB.guildTrackRecord == true, "new install: both on")
+    check(ns.GuildBank.Recording() and ns.GuildTrack.Recording(), "and recording")
+    check(TALODDB.guildBankRecordOn == true and TALODDB.guildTrackRecordOn == true, "the switch is marked done")
+end
+
+scenarios.guild_records_on_once_for_old_saves = function()
+    TALODDB = { guildBankRecord = false, guildTrackRecord = false }
+    local ns = boot(11509)
+    check(TALODDB.guildBankRecord == true and TALODDB.guildTrackRecord == true, "old save with the old default: both on")
+    check(ns.GuildBank.Recording() and ns.GuildTrack.Recording(), "and recording")
+end
+
+scenarios.guild_records_off_stays_off = function()
+    TALODDB = { guildBankRecord = false, guildTrackRecord = false, guildBankRecordOn = true, guildTrackRecordOn = true }
+    local ns = boot(11509)
+    check(TALODDB.guildBankRecord == false and TALODDB.guildTrackRecord == false, "turned off after the switch: stays off")
+    check(not ns.GuildBank.Recording() and not ns.GuildTrack.Recording(), "and not recording")
 end

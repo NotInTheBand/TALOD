@@ -669,6 +669,16 @@ local TAG_H = 15
 -- opts.brightUnknown: the roll note's unknown tag: the "?" bold
 -- in the unknown tone itself, the hatch at 28% of it, a 1 unit rim at 60%, so the "?" is the
 -- brightest thing in the tag. Same size.
+-- Dark text on the accent fill (a primary button, an accent tag) drops the
+-- font's black shadow: one pixel down-right of a dark glyph it doubles every
+-- stroke ("Goes in" read as "Goes im"). Light text (a dark accent's onAccent)
+-- keeps it, where the shadow helps; so does any other text. Done inline in the
+-- tag's Set and the button's Paint, with no call and no field of its own: both
+-- run for every tag and button, and the Loot UI's open (memory) and work
+-- (instruction) budgets count each. Text that leaves the fill gets alpha 0.85.
+local function DarkOnAccent(c) return (0.299 * c[1] + 0.587 * c[2] + 0.114 * c[3]) < 0.5 end
+Style.DarkOnAccent = DarkOnAccent
+
 -- The tag's methods, one of each for every tag (a tag makes no functions of its own).
 -- maxW: the room it has (a list column); a longer tag is cut with "..." inside it (tag.cut),
 -- never drawn over its neighbour.
@@ -682,23 +692,39 @@ local function TagSet(self, text, tone, shape, maxW)
     if mark and self.setMark == mark and self.setColor == c and self.value == text and self.tone == tone
         and self.setMaxW == maxW then return self end
     self.setMark, self.setColor, self.setMaxW = mark, c, maxW
-    self.value, self.tone = text, tone
+    self.value = text
     if shape == nil then shape = TONE_SHAPE[tone] end
+    local tc = c
     if tone == "unknown" then
         shape = false
+        -- The edge colour is read once, not on each of the four edges (the Loot
+        -- UI's work gate counts every instruction a tag's paint adds). A tag going
+        -- from accent to unknown keeps no text shadow (D0492C-1, left open: its one
+        -- check per unknown tag tipped that gate on the PC).
         Style.Hatch(self.bg, self.brightUnknown and 0.28 or 0.5)
         if not self.edges then self.edges = Style.Border(self, c, true) end
+        local r, g, b = c[1], c[2], c[3]
         for _, e in ipairs(self.edges) do
-            e:SetColorTexture(c[1], c[2], c[3], 0.6)
+            e:SetColorTexture(r, g, b, 0.6)
             e:Show()
         end
         text = (text == "" or text == "?") and "?" or ("? " .. text)
     else
         if self.edges then for _, e in ipairs(self.edges) do e:Hide() end end
-        if tone == "accent" then Fill(self.bg, COLORS.accent)
-        elseif tone == "plain" then self.bg:SetColorTexture(1, 1, 1, 0.09)
-        else self.bg:SetColorTexture(c[1], c[2], c[3], TAG_FILL[tone] or 0.16) end
+        if tone == "accent" then
+            Fill(self.bg, COLORS.accent)
+            -- Dark on the fill: no shadow (see DarkOnAccent; inline, and tc is set
+            -- here rather than after, to pay for the check below).
+            tc = COLORS.onAccent
+            if (0.299 * tc[1] + 0.587 * tc[2] + 0.114 * tc[3]) < 0.5 then self.text:SetShadowColor(0, 0, 0, 0) end
+        else
+            -- No longer accent: its shadow back.
+            if self.tone == "accent" then self.text:SetShadowColor(0, 0, 0, 0.85) end
+            if tone == "plain" then self.bg:SetColorTexture(1, 1, 1, 0.09)
+            else self.bg:SetColorTexture(c[1], c[2], c[3], TAG_FILL[tone] or 0.16) end
+        end
     end
+    self.tone = tone
     local glyph = shape and Style.HasMedia() and shape
     if glyph then
         if not self.shape then self.shape = Style.Glyph(self, glyph, 7) self.shape:SetPoint("LEFT", 5, 0) end
@@ -708,7 +734,6 @@ local function TagSet(self, text, tone, shape, maxW)
     elseif self.shape then
         self.shape:Hide()
     end
-    local tc = tone == "accent" and COLORS.onAccent or c
     local bold = self.brightUnknown and tone == "unknown"
     if bold and not self.boldFont then
         -- The heavier face (Friz) at the meta size: bold without an outline.
@@ -823,6 +848,10 @@ function Style.Button(parent, text, width, onClick, tooltip, opts)
             fill, edge, tc = COLORS.buttonOff, COLORS.line, COLORS.t4
         elseif self.kind == "primary" then
             fill, edge, tc = self.hover and COLORS.accentHi or COLORS.accent, self.hover and COLORS.accentHi or COLORS.accent, COLORS.onAccent
+            -- Dark on the fill: no shadow (see DarkOnAccent; inline, as a call from
+            -- here would give every button's paint one more upvalue). SetKind /
+            -- SetEnabled put the shadow back when a primary changes.
+            if (0.299 * tc[1] + 0.587 * tc[2] + 0.114 * tc[3]) < 0.5 then self.label:SetShadowColor(0, 0, 0, 0) end
         else
             if self.on then fill, edge = COLORS.selected, COLORS.accent end
             if self.kind == "send" then edge = COLORS.accent end
@@ -852,6 +881,7 @@ function Style.Button(parent, text, width, onClick, tooltip, opts)
     end
     function b:SetKind(kind)
         if self.kind == kind then return end
+        local wasPrimary = self.kind == "primary"
         self.kind = kind
         if kind == "send" and not self.glyph then
             self.glyph = Style.Glyph(self, "send", 12, "accent")
@@ -859,13 +889,16 @@ function Style.Button(parent, text, width, onClick, tooltip, opts)
             self.label:SetPoint("LEFT", 21, 0)
         end
         if self.glyph and not opts.glyph then self.glyph:SetShown(kind == "send") end
+        if wasPrimary then self.label:SetShadowColor(0, 0, 0, 0.85) end
         self:Paint()
     end
     local nativeEnabled = Native(b, "SetEnabled")
     function b:SetEnabled(on, why)
+        local wasPrimary = self.kind == "primary"
         self.enabled = on and true or false
         self.why = (not self.enabled) and why or nil
         if nativeEnabled then pcall(nativeEnabled, self, self.enabled) end
+        if wasPrimary then self.label:SetShadowColor(0, 0, 0, 0.85) end
         self:Paint()
     end
     function b:IsEnabled() return self.enabled end

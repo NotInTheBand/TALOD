@@ -965,7 +965,14 @@ function PostAuction() end
 function PlaceAuctionBid() end
 function GetAuctionItemInfo() return "Linen Cloth", 132889, 5, 1, true, 5, nil, 100, 10, 500 end
 MOCK.inbox = {}
-function GetInboxHeaderInfo(i) local m = MOCK.inbox[i]; if m then return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, 0 end end
+-- canReply (12th): the house's letters can't be answered. m.canReply = "unknown" answers nil.
+function GetInboxHeaderInfo(i)
+    local m = MOCK.inbox[i]
+    if not m then return end
+    local canReply = m.canReply
+    if canReply == nil then canReply = m.sender ~= "Auction House" elseif canReply == "unknown" then canReply = nil end
+    return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0, 30, 0, false, false, false, canReply, false
+end
 function GetInboxInvoiceInfo(i) local m = MOCK.inbox[i]; if m and m.invoice then return m.invoice, m.item, m.player end end
 -- The server answers a take later: the letter still shows its money when the
 -- hooks run. MOCK.mailLater = true holds the money until MOCK.AnswerMail().

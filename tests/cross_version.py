@@ -91,9 +91,12 @@ VERBOSE = "-v" in sys.argv
 # introSeen (Options.lua, the settings tour: false until it is closed once).
 # Loot release B adds the gains, simulator and Best in Slot settings and the dungeon entrance
 # pins (LootPins.lua). The guild bank gifts add guildBankRecord (GuildBank.lua, off by default).
-NEW_KEYS = {"introSeen": "false", "lootTipGain": "true", "lootRollAdvice": "true", "lootSimSpeed": '"smooth"', "lootSimAuto": "true",
+# The ten-minute roster reads add guildTrackRecord (GuildTrack.lua, off by default).
+# The release after 0.54.0 turns both on by default and once on older saves (guildBankRecordOn, guildTrackRecordOn).
+# 0.50.0 adds craftQueue (CraftTrack.lua, the crafting queue per character: empty until used).
+NEW_KEYS = {"ahQueuePanel": "true", "mailCollectPanel": "true", "craftQueue": None, "introSeen": "false", "lootTipGain": "true", "lootRollAdvice": "true", "lootSimSpeed": '"smooth"', "lootSimAuto": "true",
             "lootRateBy": '"simulator"', "lootSimBar": "true", "lootMapPins": "true",
-            "ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "false", "guildBankRecord": "false", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
+            "ahMineGroup": "false", "alertCrowd": "true", "guildChatRecord": "false", "guildBankRecord": "true", "guildTrackRecord": "true", "guildBankRecordOn": "true", "guildTrackRecordOn": "true", "groupsAnnounce": "false", "groupsAnnounceOom": "true", "groupsAnnounceOomPct": "10",
             "groupsAnnounceDrink": "true", "groupsAnnounceEat": "false", "groupsAnnounceRaid": "false",
             "groupsAnnounceInstance": "true",
             "overviewNPCs": "false", "overviewSuggest": "false", "overviewDropWindow": "3",

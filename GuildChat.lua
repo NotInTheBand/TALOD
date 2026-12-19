@@ -26,7 +26,8 @@
 --   h = { [local hour] = "t,t,t" } lines seen but not kept (hidden text, a sender
 --                                 name the format cannot carry)
 --   last (clock never goes back), cursor (receipted toUnix, server time),
---   cursorL (the same in client time), seq, exports = the last 8 { from, to,
+--   cursorL (the same in client time), liveL (the cursorL a live site's receipt
+--   confirmed: Tidy up removes up to it, D-2337), seq, exports = the last 8 { from, to,
 --   rows, crc, parts, off, at } (older copies wrote skip, still read by the
 --   receipt), lost (newest time the cap or "Clear exported" dropped),
 --   warned (70 / 90), skipName, skipEmpty, motdH / motdAt, rankH / rankAt, gen.
@@ -391,8 +392,40 @@ end
 
 local function MB(n) return string.format("%.1f", n / 1048576) end
 
+-- Lines kept at or before cut (client time), by halves (lines are oldest first).
+local function LinesUpTo(rec, cut)
+    local c = rec.c
+    local lo, hi = 0, #c
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if (tonumber(c[mid]:match("^(%d+)")) or 0) <= cut then lo = mid else hi = mid - 1 end
+    end
+    return lo
+end
+
+-- Chat the live site confirmed (a receipt that is not a test copy's) waits
+-- here for Tidy up (D-2337): its end in client time, or nil.
+local function LiveCut(rec)
+    local cut = tonumber(rec.liveL)
+    if not cut then return nil end
+    -- Never past the cursor: the chat after it has not been confirmed.
+    if rec.cursorL and cut > rec.cursorL then cut = rec.cursorL end
+    return cut
+end
+
 local function CheckSize(rec)
     local n = Bytes(rec)
+    -- Review R2: at the cap, confirmed chat goes first (as Check removed it
+    -- before Tidy up existed, D-1523), so recording never stops for chat the
+    -- site already has. Only then are unconfirmed lines dropped.
+    local live = n > CHAT_CAP and LiveCut(rec)
+    if live and LinesUpTo(rec, live) > 0 then
+        local k = LinesUpTo(rec, live)
+        Purge(rec, live)
+        ns.Print("guild chat kept for the export is full: " .. k .. (k == 1 and " line" or " lines")
+            .. " your guild's bot already confirmed were removed to keep recording.")
+        n = Bytes(rec)
+    end
     if n > CHAT_CAP then
         Trim2Cap(rec)
         n = Bytes(rec)
@@ -1083,11 +1116,11 @@ end
 -- for the export that starts at the acknowledged cursor (the first ever, or
 -- one an older copy marked skip: it had left out data then too old to
 -- submit; new exports never set it): then the cursor moves to its
--- toUnix and everything at or before it is removed. Returns true, or false and
+-- toUnix (the lines stay until Tidy up, D-2337). Returns true, or false and
 -- why: "nomatch" (no such export), "already" (receipted before), "earlier" (an
 -- earlier export's receipt is needed first), "order" (made from an older
 -- cursor: export again).
-function GC.Receipt(toUnix, crc)
+function GC.Receipt(toUnix, crc, live)
     local rec = Rec(false)
     if not rec then return false, "nomatch" end
     crc, toUnix = NormCrc(crc), tonumber(toUnix)
@@ -1102,8 +1135,10 @@ function GC.Receipt(toUnix, crc)
     if cur and e.from ~= cur and not (e.skip and e.from > cur) then
         return false, e.from > cur and "earlier" or "order"
     end
-    Purge(rec, e.to - (e.off or 0))
+    -- The lines stay until Tidy up (D-2337); a receipt from the live site
+    -- marks them confirmed (live), a test copy's only moves the cursor.
     rec.cursor, rec.cursorL = e.to, e.to - (e.off or 0)
+    if live then rec.liveL = rec.cursorL end
     local keep = {}
     for _, x in ipairs(rec.exports) do
         if x.to > e.to then keep[#keep + 1] = x end
@@ -1112,6 +1147,34 @@ function GC.Receipt(toUnix, crc)
     seenRec = nil
     ns.Data.Changed("guildChat")
     return true
+end
+
+-- Confirmed chat waiting for Tidy up: lines, and the time they run to (client time).
+function GC.Confirmed()
+    local rec = Rec(false)
+    local cut = rec and LiveCut(rec)
+    if not cut then return 0, nil end
+    return LinesUpTo(rec, cut), cut
+end
+
+-- Lines past the cursor (not confirmed by any receipt): what the next export carries.
+function GC.LinesAfterCursor()
+    local rec = Rec(false)
+    if not rec then return 0 end
+    local cut = tonumber(rec.cursorL)
+    return #rec.c - (cut and LinesUpTo(rec, cut) or 0)
+end
+
+-- Tidy up: removes the chat the live site confirmed. Returns the lines removed.
+function GC.TidyConfirmed()
+    local rec = Rec(false)
+    local cut = rec and LiveCut(rec)
+    if not cut then return 0 end
+    local k = LinesUpTo(rec, cut)
+    Purge(rec, cut)
+    seenRec = nil
+    ns.Data.Changed("guildChat")
+    return k
 end
 
 -- "Clear exported" (behind a confirmation on the screen): removes everything

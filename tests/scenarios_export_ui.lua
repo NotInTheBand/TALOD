@@ -46,8 +46,12 @@ end
 local function party(ns, start, stop)
     start = start or P0
     stop = stop or (start + 3600)
+    -- Buddy is in your guild: a guild party, ticked for you (an export
+    -- ticks only guild and event parties by itself).
+    local buddy = mem("Buddy-Mockrealm", "WARRIOR", 24, start, stop, stop - start)
+    buddy.g = (ns.Guild.Mine())
     return add(ns, { kind = "party", start = start, stop = stop }, {
-        mem("Buddy-Mockrealm", "WARRIOR", 24, start, stop, stop - start),
+        buddy,
         mem("Healy-Mockrealm", "PRIEST", 25, start + 1200, stop, stop - start - 1200),
         mem("Odd-Mockrealm", "ROGUE", 22, nil, stop, 1800),
     })
@@ -296,7 +300,7 @@ scenarios.export_ui_judge = function()
     local a = party(ns, P0 - 30000)
     local b = party(ns, P0 - 20000)
     local v = openTab(ns)
-    check(E.Judge(a) == "ok" and UI.JudgeOf(a) == "ok" and UI.RowState(a) == "Not exported", "a readable group is ready")
+    check(E.Judge(a) == "ok" and UI.JudgeOf(a) == "ok" and UI.RowState(a) == "Guild party", "a readable guild party is ready and ticked")
 
     -- The exporter's own name unreadable: every row Skipped, with the reason.
     local realMe = ns.Guild.Me
@@ -382,6 +386,13 @@ scenarios.export_ui_build_copy_receipt = function()
     v.copy:Click()
     check(MOCK.popup == ns.POPUP .. "COPY" and MOCK.popupData == r.text, "Show to copy opens it again")
 
+    -- The foot's last export: a receipt without A (the website's) leaves its groups waiting for their own.
+    local last = function() local ex = G.Store().exports return ex[#ex] end
+    check(UI.LastState(last()) == "not confirmed yet", "before a receipt: " .. UI.LastState(last()))
+    UI.CheckReceipt(E.ReceiptCode(r.crc, r.to, r.rows, "R"))
+    check(not G.IsSubmitted(s) and UI.LastState(last()) == "confirmed; its groups wait for their own receipt",
+        "a receipt without A: " .. UI.LastState(last()))
+
     -- A wrong code: said so, the typed code stays.
     local code = E.ReceiptCode(r.crc, r.to, r.rows, "A")
     local wrong = code:sub(1, 7) .. (code:sub(8) == "0" and "1" or "0")
@@ -401,6 +412,44 @@ scenarios.export_ui_build_copy_receipt = function()
     check(v.code:GetText() == "", "the box empties on a match")
     check(v.rcResult:GetText():find("Groups confirmed: 1 group marked Exported", 1, true), "matched: said so")
     check(UI.RowState(s) == "Exported" and UI.ReceiptOf(s) == E.ShowCode(code), "the row shows Exported with its receipt")
+    check(UI.LastState(last()) == "confirmed", "the groups' receipt too: " .. UI.LastState(last()))
+
+    -- D-2333: dark words on the accent fill lose the shadow; light ones (a dark accent) and other text keep it.
+    check(ns.Style.DarkOnAccent({ 0.1, 0.05, 0.02 }) and not ns.Style.DarkOnAccent({ 0.96, 0.95, 0.92 }),
+        "dark onAccent drops the shadow, light keeps it")
+    -- Under a look with a dark onAccent (forced here, then put back).
+    local oa = ns.Style.COLORS.onAccent
+    local o1, o2, o3 = oa[1], oa[2], oa[3]
+    oa[1], oa[2], oa[3] = 0.1, 0.05, 0.02
+    -- An accent tag that turns plain gets its shadow back; plain tags never touch it.
+    local tg = ns.Style.Tag(UIParent)
+    local ta, tcalls = nil, 0
+    tg.text.SetShadowColor = function(_, r, g, b2, a) ta = a; tcalls = tcalls + 1 end
+    tg:Set("Plain", "plain")
+    check(tcalls == 0, "a plain tag leaves the shadow alone")
+    tg:Set("Mine", "accent")
+    check(ta == 0, "dark accent tag: no shadow")
+    tg:Set("Plain", "plain")
+    check(ta == 0.85 and tcalls == 2, "accent then plain: the shadow back")
+    -- The primary button: dark onAccent drops it, disabled or another kind brings it back.
+    local b = ns.Style.Button(UIParent, "Goes in", 80, function() end)
+    local shadowA, bcalls = nil, 0
+    b.label.SetShadowColor = function(_, r, g, b2, a) shadowA = a; bcalls = bcalls + 1 end
+    b:Paint()
+    check(bcalls == 0, "a plain button leaves the shadow alone")
+    b:SetKind("primary")
+    check(shadowA == 0, "dark primary: no shadow")
+    b:SetEnabled(false)
+    check(shadowA == 0.85, "disabled primary: the shadow back")
+    b:SetEnabled(true)
+    check(shadowA == 0, "enabled again: off again")
+    b:SetKind("send")
+    check(shadowA == 0.85, "another kind: the shadow back")
+    -- A light onAccent keeps it.
+    oa[1], oa[2], oa[3] = 0.96, 0.95, 0.92
+    tg:Set("Mine", "accent")
+    check(ta == 0.85, "light accent tag: shadow kept")
+    oa[1], oa[2], oa[3] = o1, o2, o3
 
     -- With the dash (chat too): the chat side told.
     local both = E.ShowCode(E.ReceiptCode(r.crc, r.to, r.rows, "AC"))
@@ -724,4 +773,70 @@ scenarios.export_ui_clear_text = function()
     check(text:find("They went out in your last export (receipt 1a2b-3c4d).\n\nLines after that stay. This can't be undone.", 1, true),
         "receipt: named, no warning: " .. tostring(text))
     check(not text:find("No receipt", 1, true) and not text:find("won't get these lines", 1, true), "receipt: no warning")
+end
+
+---------------------------------------------------------------------------
+-- What is ticked by itself: guild parties and event parties, never a
+-- pick-up group (the person, 2026-12-15: a party with members of your guild
+-- is guild metrics for the bot; anything else is picked by hand).
+---------------------------------------------------------------------------
+scenarios.export_ui_ticks_guild_and_event_only = function()
+    local ns = setup()
+    local UI, G = ns.ExportUI, ns.Groups
+    chatStub(ns, { lines = 0 })
+    local function pug(start)
+        return add(ns, { kind = "party", start = start, stop = start + 3600 }, {
+            mem("Stranger-Mockrealm", "MAGE", 24, start, start + 3600, 3600),
+            mem("Other-Mockrealm", "PRIEST", 25, start, start + 3600, 3600),
+        })
+    end
+    local guildP = party(ns, P0 - 40000)
+    local pick = pug(P0 - 30000)
+    local evt = pug(P0 - 20000)
+    G.SetEvent(evt, true)
+    -- A member of another guild does not make a guild party.
+    local other = pug(P0 - 10000)
+    other.m = { G.PackMember({ key = "Far-Mockrealm", cls = "MAGE", lvl = 24, join = other.start, left = other.stop,
+        secs = 3600, g = "Somebody Else" }) }
+    -- A record from before a guild change is judged by the guild it saw.
+    local old = pug(P0 - 5000)
+    old.me = { g = "Old Guild" }
+    old.m = { G.PackMember({ key = "Pal-Mockrealm", cls = "MAGE", lvl = 24, join = old.start, left = old.stop,
+        secs = 3600, g = "Old Guild" }) }
+    local v = openTab(ns)
+
+    check(UI.Mates(old) == 1 and UI.Wanted(old), "judged by the guild the record saw (Review OPT-1)")
+    check(UI.Mates(guildP) == 1 and UI.Mates(pick) == 0 and UI.Mates(other) == 0, "guild members counted by their guild")
+    check(UI.Wanted(guildP) and UI.Wanted(evt), "a guild party and an event party are ticked for you")
+    check(not UI.Wanted(pick) and not UI.Wanted(other), "a pick-up group is not ticked")
+    local text, tone, why = UI.RowState(pick)
+    check(text == "Not ticked" and why == "No other member of your guild was in it. Tick it to send it.", "a pick-up group says why: " .. tostring(why))
+    check((UI.RowState(evt)) == "Event party" and (UI.RowState(guildP)) == "Guild party", "states name why they are ticked")
+    check(select(2, UI.RowState(evt)) == "accentHi" and select(2, UI.RowState(guildP)) == "accentHi",
+        "drawn as accent text, not a filled tag like the Goes in button (Design OI-4)")
+    local row = listRow(v.list, pick)
+    check(row ~= nil, "the pick-up group is listed")
+
+    -- Ticking by hand: it goes in; unticking a guild party leaves it out.
+    UI.Toggle(pick)
+    check(UI.Wanted(pick) and (UI.RowState(pick)) == "Ticked", "ticked by hand, and says so")
+    UI.Toggle(guildP)
+    check(not UI.Wanted(guildP) and (UI.RowState(guildP)) == "Left out", "a guild party unticked by hand is left out")
+
+    -- Tick none, then all.
+    v.none:Click()
+    check(not UI.Wanted(guildP) and not UI.Wanted(evt) and not UI.Wanted(pick), "Tick none: nothing ticked")
+    v.all:Click()
+    check(UI.Wanted(guildP) and UI.Wanted(evt) and UI.Wanted(pick) and UI.Wanted(other), "Tick all: everything ticked")
+    UI.state.on[old], UI.state.off[old] = nil, true
+
+    -- Back to the defaults: the build takes the guild and event parties only.
+    for k in pairs(UI.state.on) do UI.state.on[k] = nil end
+    for k in pairs(UI.state.off) do UI.state.off[k] = nil end
+    UI.state.ver = UI.state.ver + 1
+    check(UI.Build() == true and finish(ns), "built")
+    local took = {}
+    for _, s in ipairs(UI.state.result.records or {}) do took[s] = true end
+    check(took[guildP] and took[evt] and not took[pick] and not took[other],
+        "the export holds the guild party and the event party only")
 end

@@ -510,6 +510,10 @@ local function AtTheHouseGroup(parent, y)
         "While the Auction House is open, a click on an item in the Market window searches it there (one search per click).")
     y = W.Checkbox(parent, y, "ahHelper", "Scan panel next to the Auction House",
         "A panel with a full scan (every price at once, every 15 minutes) and a search list (one item per click). Also " .. ns.Cmd.Text("ah") .. " scan.")
+    y = W.Checkbox(parent, y, "ahQueuePanel", "Auction queue panel next to the Auction House",
+        "Cancel your undercut auctions and post again what came back, one auction per press.")
+    y = W.Checkbox(parent, y, "mailCollectPanel", "Auction mail panel next to the mailbox",
+        "Lists the Auction House's letters (sold, outbid, won, expired, cancelled); one press takes one letter.")
     y = W.Fine(parent, y)
     y = W.Slider(parent, y, "deskMinProfit", "Auction desk: resets worth showing from", 0, 500000, 2500,
         function(v) return ns.Professions.Money(v) end, "A reset (buy the cheap end, relist under the next seller) shows on the desk from this profit.")

@@ -35,6 +35,15 @@ local function OldMark(points, fromDay)
         if not pt.b then exact[#exact + 1] = pt.p end
         if type(pt.n) == "number" and pt.n > 0 then units[#units + 1] = pt.n end
     end
+    -- R10 (D-2272): the yardstick from the recent days (after fromDay) when they hold OUTLIER_LOOKS looks.
+    local rAll, rExact = {}, {}
+    for _, pt in ipairs(points) do
+        if fromDay and DAYKEY(pt.t) > fromDay then
+            rAll[#rAll + 1] = pt.p
+            if not pt.b then rExact[#rExact + 1] = pt.p end
+        end
+    end
+    if #rAll >= OUTLIER_LOOKS then all, exact = rAll, rExact end
     local base = OldMedian(#exact >= 2 and exact or all)
     -- The usual supply: the true median; thin by units when known, else one auction.
     table.sort(units)
@@ -169,6 +178,11 @@ local function OldPlan(ns, id, stats)
     if not (L and #L.tiers > 0) then return nil end
     -- A usual price from old looks only is no yardstick for a plan.
     local usual = stats and not stats.usualBeforeStale and stats.usualBefore or nil
+    -- Recent days sold lower: the relist is valued at that level (D-2270; Market.Lag is pinned by deals_lag_*).
+    if usual then
+        local lag = Market.Lag(id)
+        if lag and lag.recent and lag.recent < usual then usual = lag.recent end
+    end
     -- What one listing period takes (unknown: never the best reset).
     local demand = Market.Demand(id)
     local demandCap = demand and demand * Desk.DEMAND_DAYS or nil
@@ -557,7 +571,7 @@ local function OldDealUsual(ns, e, usual)
     local looks = ns.Prices.Looks(e)
     if #looks == 0 then return usual end
     for _, x in ipairs(looks) do x.c, x.b = nil, x.b and true or nil end
-    OldMark(looks, nil)
+    OldMark(looks, DAYKEY(e.t) - ns.Market.USUAL_DAYS)
     local lows, lowsX, oldest = {}, {}, nil
     for _, pt in ipairs(looks) do
         local d = DAYKEY(pt.t)

@@ -54,6 +54,8 @@ LEAK = re.compile("|".join([
     _J(["cop", "ilot"]), _J(["ser", "ena"]), _J(["wind", "surf"]), _J(["co", "dex"]), _J([r"\b", "ai", "der"]),
     _J(["AGE", r"NTS?\.md"]), _J(["AGENT", "_Map"]), _J(["PL", r"AN\.md"]), _J(["con", r"cept\.md"]),
     _J([r"(?-i:\b", "A", "I", r"\b)"]), _J([r"\bLL", r"Ms?\b"]), _J(["large lang", "uage model"]),
+    # A path into the private working folders (Review INFO, 2026-12-15: Holdings.lua named one).
+    _J(["mock", "ups"]),
 ]), re.I)
 SKIP_SUFFIXES = {".png", ".jpg", ".tga", ".blp", ".ogg", ".mp3"}
 

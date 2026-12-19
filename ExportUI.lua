@@ -17,12 +17,19 @@ ns.ExportUI = UI
 
 local L = Export.LIMITS
 local POPUP = ns.POPUP .. "CLEAR_EXPORTED"
+local TIDY = ns.POPUP .. "TIDY_UP"
 
--- off: records the officer unticked; again: records put back with Include
--- again this session (their header says "In the next export"). Weak keys: a
--- record removed by its cleanup rule leaves nothing behind.
+-- What goes in is chosen, never assumed: event parties (Groups, flagged as
+-- an event), guild parties (you and at least GUILD_MATES members of your
+-- guild: guild metrics for the bot) and records put back with Include again
+-- are ticked for you; any other party, raid or battleground (a pick-up group)
+-- waits unticked until the officer ticks it. on: records the officer
+-- ticked; off: records the officer unticked; again: records put back with
+-- Include again this session (their header says "In the next export"). Weak
+-- keys: a record removed by its cleanup rule leaves nothing behind.
 local state = {
     chip = "new",
+    on = setmetatable({}, { __mode = "k" }),
     off = setmetatable({}, { __mode = "k" }),
     again = setmetatable({}, { __mode = "k" }),
     ver = 0,
@@ -57,6 +64,40 @@ end
 UI.Officer = Officer
 
 local function GC() return ns.GuildChat end
+
+-- Members of your guild besides you that make a group a guild party.
+local GUILD_MATES = 1
+UI.GUILD_MATES = GUILD_MATES
+-- Your guild's members in the record besides you, kept per record and guild
+-- (a closed record's members do not change). Your guild is the one the
+-- record saw while you were grouped; your guild now only for a record that
+-- has none (Review OPT-1, OPT-2: no game call when the record knows it).
+local mates = setmetatable({}, { __mode = "k" })
+local function Mates(s)
+    local guild = type(s.me) == "table" and s.me.g or nil
+    if type(guild) ~= "string" or guild == "" then
+        guild = ns.Guild and ns.Guild.Mine and (ns.Guild.Mine()) or nil
+    end
+    if type(guild) ~= "string" or guild == "" then return 0 end
+    local c = mates[s]
+    if c and c.g == guild and c.packed == s.packed then return c.n end
+    local n = Groups.GuildMates(s, guild)
+    mates[s] = { g = guild, n = n, packed = s.packed }
+    return n
+end
+UI.Mates = Mates
+local function GuildParty(s) return Mates(s) >= GUILD_MATES end
+
+-- Ticked or not: the officer's own tick first, else ticked only for an
+-- event party, a guild party or a record put back with Include again.
+local function Wanted(s)
+    if state.on[s] then return true end
+    if state.off[s] then return false end
+    return (Groups.IsEvent(s) or state.again[s] or GuildParty(s)) and true or false
+end
+UI.Wanted = Wanted
+-- The unticked ones as Export.JudgeAll reads them (off[record] = true).
+local offView = setmetatable({}, { __index = function(_, s) return not Wanted(s) end })
 
 ---------------------------------------------------------------------------
 -- What the list knows of a record
@@ -101,7 +142,7 @@ local function Judgements()
     local key = state.ver .. "|" .. tostring(Data.Version and Data.Version("groups") or 0) .. "|" .. math.floor(GetTime() / 30)
         .. "|" .. tostring(me)
     if jMap and jKey == key then return jMap end
-    jMap, jKey = Export.JudgeAll(state.off), key
+    jMap, jKey = Export.JudgeAll(offView), key
     return jMap
 end
 -- "ok", "skip" + why, or "unknown".
@@ -112,7 +153,7 @@ local function JudgeOf(s)
 end
 UI.JudgeOf = JudgeOf
 local function Ready(s) return Candidate(s) and JudgeOf(s) == "ok" end
-local function Ticked(s) return Ready(s) and not state.off[s] end
+local function Ticked(s) return Ready(s) and Wanted(s) end
 
 -- "2 bench · 3 late · 1 early", or "-".
 local function MarksSummary(s)
@@ -156,7 +197,7 @@ UI.ReceiptOf = ReceiptOf
 local function TickedList()
     local out = {}
     for _, s in ipairs(Export.Candidates()) do
-        if not state.off[s] and JudgeOf(s) == "ok" then out[#out + 1] = s end
+        if Wanted(s) and JudgeOf(s) == "ok" then out[#out + 1] = s end
     end
     table.sort(out, function(a, b)
         if a.start ~= b.start then return a.start < b.start end
@@ -196,6 +237,11 @@ local function RowState(s)
         return "Gathered by " .. GatheredName(who), "muted",
             "Gathered by " .. who .. ": export it from that character."
     end
+    if Groups.IsArchived(s) then
+        -- Short enough for the State cell (Design T-3's words cut there); the chip says Archived.
+        return "Kept until " .. date("%d %b", Export.ArchiveEnds(s.arc)), "muted",
+            "Archived by Tidy up: removed from this computer on " .. Day(Export.ArchiveEnds(s.arc)) .. ". Restore puts it back under Exported."
+    end
     if Groups.ChangedAfterExport(s) then
         return "Changed after export", "threshold", "Marks or notes changed after your guild's bot took it. Include again sends it once more."
     end
@@ -221,8 +267,19 @@ local function RowState(s)
         return "Skipped", "threshold", "Left out of the last build: see the foot of the list for why."
     end
     if state.off[s] then return "Left out", "muted", "Not ticked: it waits for a later export." end
-    if state.again[s] then return "In the next export", "accent", "Put back with Include again." end
-    return "Not exported", "plain", "Goes in when you build the export."
+    if state.again[s] and Wanted(s) then return "In the next export", "accent", "Put back with Include again." end
+    if not Wanted(s) then
+        return "Not ticked", "plain", "No other member of your guild was in it. Tick it to send it."
+    end
+    if not state.on[s] and Groups.IsEvent(s) then
+        return "Event party", "accentHi", "Flagged as an event: goes in when you build the export."
+    end
+    if not state.on[s] and GuildParty(s) then
+        local n = Mates(s)
+        return "Guild party", "accentHi", "You and " .. n .. (n == 1 and " guild member" or " guild members")
+            .. ": goes in when you build the export."
+    end
+    return "Ticked", "plain", "Ticked by you: goes in when you build the export."
 end
 UI.RowState = RowState
 
@@ -230,22 +287,32 @@ UI.RowState = RowState
 -- Guild chat kept for the export
 ---------------------------------------------------------------------------
 -- Lines, hidden lines, the first line's time, the events kept.
+-- Only what is past the cursor: chat a receipt confirmed waits for Tidy up
+-- (D-2337) and is not new.
 local function ChatFacts()
     local G = GC()
     local rec = G and G.Record and G.Record()
     if not rec then return nil end
-    local lines = type(rec.c) == "table" and #rec.c or 0
-    local first = lines > 0 and tonumber(tostring(rec.c[1]):match("^(%d+)")) or nil
+    local cut = tonumber(rec.cursorL) or -math.huge
+    local c = type(rec.c) == "table" and rec.c or {}
+    local skip = 0
+    if cut > -math.huge and G.LinesAfterCursor then skip = #c - G.LinesAfterCursor() end
+    local lines = #c - skip
+    local first = lines > 0 and tonumber(tostring(c[skip + 1]):match("^(%d+)")) or nil
     local hidden = 0
     if type(rec.h) == "table" then
         for _, v in pairs(rec.h) do
             if type(v) == "string" and v ~= "" then
-                local _, commas = v:gsub(",", "")
-                hidden = hidden + commas + 1
+                for t in v:gmatch("%d+") do
+                    if tonumber(t) > cut then hidden = hidden + 1 end
+                end
             end
         end
     end
-    local events = type(rec.m) == "table" and #rec.m or 0
+    local events = 0
+    for _, m in ipairs(type(rec.m) == "table" and rec.m or {}) do
+        if (tonumber(tostring(m):match("^%d+|(%d+)|")) or 0) > cut then events = events + 1 end
+    end
     return { lines = lines, first = first, hidden = hidden, events = events, rec = rec, lost = rec.lost }
 end
 UI.ChatFacts = ChatFacts
@@ -291,20 +358,29 @@ end
 
 -- Step 1's note when no group is ticked: listed = this character's groups
 -- not yet exported (those that can't go in too), ready = those that can go
--- now, chat / events = new guild chat or guild events kept. Text and tone.
-function UI.NoteText(listed, ready, chat, events)
+-- now, chat / events = new guild chat or guild events kept, bank = guild bank
+-- gifts wait to be sent (D-2100), track = ten-minute roster reads wait (D-2401). Text and tone.
+function UI.NoteText(listed, ready, chat, events, bank, track)
+    local only = bank and track and "guild bank gifts and roster reads" or bank and "guild bank gifts"
+        or track and "roster reads" or nil
+    -- Design BK-5: when guild bank gifts (or roster reads) wait beside the chat or events, the note names them too.
+    local also = (bank and track) and ", guild bank gifts and roster reads" or only and (" and " .. only) or ""
+    local goes = only and " go" or " goes"
     if listed == 0 then
-        if chat then return "No groups: only the new chat below goes in.", "muted" end
-        if events then return "No groups or chat: only guild events go in.", "muted" end
+        if chat then return "No groups: only the new chat below" .. also .. goes .. " in.", "muted" end
+        if events then return "No groups or chat: only guild events" .. also .. " go in.", "muted" end
+        if only then return "No groups or chat: only " .. only .. " go in.", "muted" end
         return "No closed groups or new chat since your last export.", "muted"
     end
     if ready > 0 then
-        if chat or events then return "No groups ticked: only the chat below goes in.", "muted" end
-        return "None ticked. Tick the groups that should go in.", "threshold"
+        if chat or events then return "No groups ticked: only the chat below" .. also .. goes .. " in.", "muted" end
+        if only then return "No groups ticked: only " .. only .. " go in.", "muted" end
+        return "None ticked: only guild and event parties are ticked for you. Tick any other group that should go in.", "muted"
     end
     local none = listed == 1 and "The 1 group listed can't go in yet" or ("None of the " .. listed .. " groups can go in yet")
-    if chat then return none .. "; only the chat below goes in.", "muted" end
-    if events then return none .. "; only guild events go in.", "muted" end
+    if chat then return none .. "; only the chat below" .. also .. goes .. " in.", "muted" end
+    if events then return none .. "; only guild events" .. also .. " go in.", "muted" end
+    if only then return none .. "; only " .. only .. " go in.", "muted" end
     if listed == 1 then return "The 1 group listed can't go in yet. Point at its state to see why.", "threshold" end
     return listed .. " groups listed, none can go in yet. Point at a row's state to see why.", "threshold"
 end
@@ -339,8 +415,89 @@ function UI.RosterLine(rep)
     return text
 end
 
+-- The last export's state in the foot. A receipt without A (roster, chat or
+-- bank only) leaves the groups it carried waiting for their own receipt
+-- (the bot's, D-1586), so it does not read as all confirmed.
+function UI.LastState(e)
+    if not e.rc then return "not confirmed yet" end
+    local starts = {}
+    for _, t in ipairs(type(e.starts) == "table" and e.starts or {}) do starts[t] = true end
+    for _, s in ipairs(Groups.Store().list or {}) do
+        if type(s) == "table" and s.c == e.c and starts[s.start] and not Groups.IsSubmitted(s) then
+            return "confirmed; its groups wait for their own receipt"
+        end
+    end
+    return "confirmed"
+end
+
+-- The guild bank's line in "What goes in" (D-2100): after a build how many
+-- gifts went in (or why not), before one how many wait to be sent.
+-- Every gift a build carried (record numbers up to upTo) is marked sent: its
+-- receipt came back.
+local function BankSent(b)
+    local B = ns.GuildBank
+    if not (B and type(B.Unsent) == "function" and type(b.upTo) == "number") then return false end
+    for _, rec in ipairs(B.Unsent()) do
+        if type(rec.q) == "number" and rec.q <= b.upTo then return false end
+    end
+    return true
+end
+
+function UI.BankLine(rep)
+    local B = ns.GuildBank
+    if rep and rep.bank then
+        local b = rep.bank
+        local line = "Guild bank gifts  " .. White(Count(b.gifts) .. (b.gifts == 1 and " gift" or " gifts"))
+            .. Muted(BankSent(b) and " · confirmed sent" or " · marked sent when the receipt comes back")
+        -- More than one export carries: the rest wait (they are not "Left out").
+        if (tonumber(b.more) or 0) > 0 then
+            line = line .. Muted(" · ") .. Tone(Count(b.more) .. " more wait for the next export", "threshold")
+        end
+        return line
+    end
+    for _, e in ipairs(rep and rep.left or {}) do
+        if e.why == "bank_big" then return Tone("Guild bank gifts not all added", "threshold") .. Muted("  (" .. e.text .. ")") end
+    end
+    local n = B and type(B.UnsentCount) == "function" and B.UnsentCount() or 0
+    if n == 0 then return "Guild bank gifts  " .. Muted("none waiting") end
+    return "Guild bank gifts  " .. Muted(Count(n) .. (n == 1 and " gift waits" or " gifts wait") .. " to be sent")
+end
+
+-- The ten-minute roster reads' line in "What goes in" (D-2401): after a build
+-- how many reads went in, before one how many wait; nothing when the setting is
+-- off and none wait.
+function UI.TrackLine(rep)
+    local T = ns.GuildTrack
+    if rep and rep.track then
+        local t = rep.track
+        local line = "Roster reads  " .. White(Count(t.reads) .. (t.reads == 1 and " read" or " reads"))
+            .. Muted(" · dropped here when the receipt comes back")
+        if (tonumber(t.more) or 0) > 0 then
+            line = line .. Muted(" · ") .. Tone(Count(t.more) .. " more wait for the next export", "threshold")
+        end
+        return line
+    end
+    for _, e in ipairs(rep and rep.left or {}) do
+        if e.why == "track_big" then return Tone("Roster reads not all added", "threshold") .. Muted("  (" .. e.text .. ")") end
+    end
+    local n = T and type(T.UnsentCount) == "function" and T.UnsentCount() or 0
+    if n == 0 then
+        if not (T and T.Recording and T.Recording()) then return nil end
+        return "Roster reads  " .. Muted("none waiting (one every ten minutes while you play)")
+    end
+    return "Roster reads  " .. Muted(Count(n) .. (n == 1 and " read waits" or " reads wait") .. " to be sent")
+end
+
+local function TrackWaits()
+    local T = ns.GuildTrack
+    return T and type(T.UnsentCount) == "function" and T.UnsentCount() > 0 or false
+end
+
 local function NothingNew()
     if #TickedList() > 0 then return false end
+    if TrackWaits() then return false end
+    local B = ns.GuildBank
+    if B and type(B.UnsentCount) == "function" and B.UnsentCount() > 0 then return false end
     local f = ChatFacts()
     return not (f and (f.lines > 0 or f.events > 0))
 end
@@ -416,6 +573,13 @@ function UI.CheckReceipt(code)
         return out
     end
     local e = res.export or {}
+    if res.test then
+        Add("This receipt came from a test copy of the site: nothing is marked, and it all goes out again in your next export. "
+            .. ns.NAME .. " won't tidy up after it.", "muted")
+        state.receipt = out
+        Bump()
+        return out
+    end
     local groups = res.parts:find("A", 1, true) ~= nil
     local chat = res.parts:find("C", 1, true) ~= nil
     if groups then
@@ -428,9 +592,25 @@ function UI.CheckReceipt(code)
     if res.roster then
         Add("Roster confirmed: " .. Count(res.roster) .. (res.roster == 1 and " member" or " members") .. " sent.", "good")
     end
+    if res.bank then
+        if (res.bankMarked or 0) > 0 then
+            Add("Guild bank gifts confirmed: " .. Count(res.bankMarked) .. (res.bankMarked == 1 and " gift" or " gifts")
+                .. " marked sent.", "good")
+        else
+            Add("Guild bank gifts: already marked sent. Nothing changed.", "plain")
+        end
+    end
+    if res.track then
+        if (res.trackMarked or 0) > 0 then
+            Add("Roster reads confirmed: " .. Count(res.trackMarked) .. (res.trackMarked == 1 and " read" or " reads")
+                .. " sent and dropped from this computer.", "good")
+        else
+            Add("Roster reads: already sent. Nothing changed.", "plain")
+        end
+    end
     if chat then
         if res.chat then
-            Add("Chat confirmed to " .. When(e.to) .. ": those lines are cleared from this computer.", "good")
+            Add("Chat confirmed to " .. When(e.to) .. ".", "good")
         else
             Add(CHAT_WHY[res.chatWhy or "nomatch"] or CHAT_WHY.nomatch, "threshold")
         end
@@ -494,6 +674,108 @@ function UI.AskClear()
 end
 
 ---------------------------------------------------------------------------
+-- Tidy up (D-2335..2338): offered only once the live site confirmed every
+-- part of the last export; archives groups and gifts, removes the chat.
+---------------------------------------------------------------------------
+local function Plural(n, one, many) return Count(n) .. " " .. (n == 1 and one or many) end
+
+-- "2 group records and 2 guild bank gifts" (nil when neither).
+local function ArchivedWords(plan)
+    local parts = {}
+    if #plan.groups > 0 then parts[#parts + 1] = Plural(#plan.groups, "group record", "group records") end
+    if #plan.gifts > 0 then parts[#parts + 1] = Plural(#plan.gifts, "guild bank gift", "guild bank gifts") end
+    return parts[1] and table.concat(parts, " and ") or nil
+end
+
+-- The line in step 3 and whether the button shows: text, tone, ready; nil when nothing to say.
+function UI.TidyOffer()
+    local st, missing = Export.TidyState()
+    if st == "none" then return nil end
+    if st == "test" then
+        return "This receipt came from a test copy of the site: nothing to tidy.", "muted", false
+    end
+    local plan = Export.TidyPlan()
+    if st == "waiting" then
+        local list = Groups.Store().exports
+        local e = list[#list]
+        -- Nothing confirmed yet by the live site: no line at all.
+        if (e.live or "") == "" then return nil end
+        local groups = missing:find("A", 1, true) ~= nil
+        local site = missing:gsub("A", "") ~= ""
+        if groups and site then
+            return "Tidy up comes once both receipts are typed: the export's, and the group records' that your guild's bot sends in a DM once you confirm them.", "muted", false
+        elseif groups then
+            return "Tidy up comes once the group records' receipt is typed: your guild's bot sends it in a DM once you confirm them.", "muted", false
+        end
+        return "Tidy up comes once the receipt from your guild's bot or website is typed.", "muted", false
+    end
+    if plan.total == 0 then return nil end
+    local did = {}
+    local arc = ArchivedWords(plan)
+    if arc then did[#did + 1] = "archives " .. arc end
+    if plan.chat > 0 then did[#did + 1] = "removes " .. Plural(plan.chat, "chat line", "chat lines") end
+    return "Your guild's bot has these. Tidy up " .. table.concat(did, " and ") .. ".", "muted", true, plan
+end
+
+-- The popup's words (Design T-2).
+function UI.TidyText(plan)
+    plan = plan or Export.TidyPlan()
+    local out = {}
+    local arc = ArchivedWords(plan)
+    if arc then
+        local n = #plan.groups + #plan.gifts
+        out[#out + 1] = arc .. " move" .. (n == 1 and "s" or "") .. " to Archived and " .. (n == 1 and "is" or "are")
+            .. " removed after " .. Export.ARCHIVE_DAYS .. " days. Archived can show " .. (n == 1 and "it" or "them") .. " again until then."
+    end
+    if plan.chat > 0 then
+        out[#out + 1] = Plural(plan.chat, "guild chat line is", "guild chat lines are") .. " removed now. Your guild's bot keeps "
+            .. (plan.chat == 1 and "it" or "them") .. " for 90 days."
+    end
+    return table.concat(out, "\n\n")
+end
+
+StaticPopupDialogs[TIDY] = {
+    text = "Tidy up the exported data?\n\n%s",
+    button1 = "Tidy up",
+    button2 = CANCEL or "Cancel",
+    OnAccept = function()
+        local g, b, c = Export.Tidy()
+        if g + b + c > 0 then
+            local parts = {}
+            if g > 0 then parts[#parts + 1] = Plural(g, "group record", "group records") .. " archived" end
+            if b > 0 then parts[#parts + 1] = Plural(b, "guild bank gift", "guild bank gifts") .. " archived" end
+            if c > 0 then parts[#parts + 1] = Plural(c, "guild chat line", "guild chat lines") .. " removed" end
+            local said = "Tidied up: " .. table.concat(parts, ", ") .. "."
+            ns.Print(said)
+            -- Step 3 says it too, under the receipt's answer.
+            state.receipt = state.receipt or { ok = true, lines = {} }
+            state.receipt.lines[#state.receipt.lines + 1] = { said, "good" }
+        end
+        Bump()
+        Redraw()
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+function UI.AskTidy()
+    if ns.InCombat() then return false end
+    local _, _, ready, plan = UI.TidyOffer()
+    if not ready then return false end
+    if type(StaticPopup_Show) == "function" then StaticPopup_Show(TIDY, UI.TidyText(plan)) end
+    return true
+end
+
+-- Restore: an archived record goes back under Exported.
+local function Restore(s)
+    if Groups.Restore(s) then Bump() end
+    Redraw()
+end
+UI.Restore = Restore
+
+---------------------------------------------------------------------------
 -- Page status (the rail tag on End of day): chat storage from 70%
 ---------------------------------------------------------------------------
 function UI.PageStatus()
@@ -512,11 +794,15 @@ end
 ---------------------------------------------------------------------------
 -- The tab
 ---------------------------------------------------------------------------
-local CHIPS = { { key = "new", label = "Not exported" }, { key = "done", label = "Exported" }, { key = "all", label = "All" } }
+local CHIPS = { { key = "new", label = "Not exported" }, { key = "done", label = "Exported" }, { key = "arc", label = "Archived" },
+    { key = "all", label = "All" } }
 local RIGHT_W = 270
 
 local function InChip(s, chip)
+    -- Archived records show under Archived and All (Design TD-1), never Exported (D-2338).
+    if chip == "arc" then return Groups.IsArchived(s) end
     if chip == "all" then return true end
+    if Groups.IsArchived(s) then return false end
     local done = Groups.IsSubmitted(s) and not Groups.ChangedAfterExport(s)
     if chip == "done" then return done end
     -- While the name is unknown, whose groups are whose is unknown too:
@@ -530,16 +816,23 @@ end
 local function Toggle(s)
     if not Candidate(s) then return end
     -- Leaving one out is always allowed; ticking only what the writer takes.
-    if state.off[s] and JudgeOf(s) ~= "ok" then return end
-    state.off[s] = (not state.off[s]) and true or nil
+    local on = Wanted(s)
+    if not on and JudgeOf(s) ~= "ok" then return end
+    if on then
+        state.on[s], state.off[s] = nil, true
+    else
+        state.on[s], state.off[s] = true, nil
+    end
     Bump()
     Redraw()
 end
+UI.Toggle = Toggle
 
 local function IncludeAgain(s)
     if Groups.IncludeAgain(s) then
         state.again[s] = true
         state.off[s] = nil
+        state.on[s] = true
         Bump()
     end
     Redraw()
@@ -560,9 +853,11 @@ local function RowMenu(s)
             { label = "Open the group", pick = function() OpenGroup(s) end },
             { label = "Include again", disabled = not Groups.IsSubmitted(s), why = "not exported yet",
                 pick = function() IncludeAgain(s) end },
-            { label = (can and not state.off[s]) and "Untick" or "Tick", disabled = not can,
+            { label = "Restore", disabled = not Groups.IsArchived(s), why = "not archived",
+                pick = function() Restore(s) end },
+            { label = (can and Wanted(s)) and "Untick" or "Tick", disabled = not can,
                 why = not Mine(s) and "gathered by another character" or "already exported",
-                notes = { { (can and not state.off[s]) and "ticked" or "not ticked", "muted" } },
+                notes = { { (can and Wanted(s)) and "ticked" or "not ticked", "muted" } },
                 pick = function() Toggle(s) end },
         },
     }
@@ -588,10 +883,15 @@ local function RowButton(item)
     local s = item.s
     if not s then return nil end
     if Ready(s) then
-        local on = not state.off[s]
+        local on = Wanted(s)
         return { label = on and "Goes in" or "Left out", kind = on and "primary" or nil, width = 64,
-            tooltip = on and "Ticked: goes in the next export. Click: leave it out." or "Click: tick it.",
+            tooltip = on and "Ticked: goes in the next export. Click: leave it out."
+                or "Not ticked: no other member of your guild was in it. Click: tick it.",
             onClick = function() Toggle(s) end }
+    end
+    if Groups.IsArchived(s) then
+        return { label = "Restore", width = 64, tooltip = "Restore: back under Exported, kept until you tidy up again.",
+            onClick = function() Restore(s) end }
     end
     if Groups.IsSubmitted(s) then
         return { label = "Again", width = 64, tooltip = "Include again: it goes in the next export once more.",
@@ -653,13 +953,14 @@ function UI.BuildTab(body)
     end)
     v.chips:SetPoint("TOPLEFT", 4, -4)
     v.none = Style.Button(c, "none", 44, function()
-        for _, s in ipairs(Export.Candidates()) do state.off[s] = true end
+        for _, s in ipairs(Export.Candidates()) do state.on[s], state.off[s] = nil, true end
         Bump()
         Redraw()
     end, "Leaves every group out (chat still goes in).", { small = true, title = "Tick none" })
     v.none:SetPoint("TOPRIGHT", -4, -4)
     v.all = Style.Button(c, "all", 36, function()
         for k in pairs(state.off) do state.off[k] = nil end
+        for _, s in ipairs(Export.Candidates()) do state.on[s] = true end
         Bump()
         Redraw()
     end, "Ticks every group not exported yet (at most " .. L.blocks .. " go in one export, oldest first).",
@@ -699,6 +1000,7 @@ function UI.BuildTab(body)
         fs:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, dy or -4)
         fs:SetPoint("RIGHT", r, "RIGHT", -8, 0)
         if fs.SetWordWrap then fs:SetWordWrap(true) end
+        if fs.SetSpacing then fs:SetSpacing(2) end
         return fs
     end
 
@@ -715,6 +1017,7 @@ function UI.BuildTab(body)
     v.copyText:SetPoint("TOPLEFT", 30, -74)
     v.copyText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
     if v.copyText.SetWordWrap then v.copyText:SetWordWrap(true) end
+    if v.copyText.SetSpacing then v.copyText:SetSpacing(2) end
     v.copyText:SetText("Copy it (Ctrl+C) and paste it to your guild's bot or website.")
     v.copy = Style.Button(r, "Show to copy", 120, function() UI.Copy() end,
         "Shows the export selected, ready for Ctrl+C. The game cannot put text on the clipboard itself.", { small = true })
@@ -726,6 +1029,7 @@ function UI.BuildTab(body)
     v.rcText:SetPoint("TOPLEFT", 30, -162)
     v.rcText:SetPoint("RIGHT", r, "RIGHT", -8, 0)
     if v.rcText.SetWordWrap then v.rcText:SetWordWrap(true) end
+    if v.rcText.SetSpacing then v.rcText:SetSpacing(2) end
     v.rcText:SetText("Type the receipt your guild's bot or website gives you.")
     v.code = Style.SearchBox(r, function(text) state.code = text end, "1a2b-3c4d")
     v.code:SetPoint("TOPLEFT", v.rcText, "BOTTOMLEFT", 0, -6)
@@ -767,6 +1071,11 @@ function UI.BuildTab(body)
         self.text = table.concat(list, "\n")
     end
     function v.rcResult:GetText() return self.text or "" end
+    -- Tidy up (D-2336): under the answer lines, only when it is sure.
+    v.tidy = Style.Button(r, "Tidy up…", 90, function() UI.AskTidy() end,
+        "Archives the group records and guild bank gifts your guild's bot or website confirmed, and removes their chat, after a confirmation.",
+        { small = true })
+    v.tidy:Hide()
     v.clear = Style.Button(r, "Clear exported chat…", 150, function() UI.AskClear() end,
         "Removes the guild chat your last export carried from this computer, after a confirmation.",
         { small = true, kind = "danger" })
@@ -813,6 +1122,12 @@ function UI.BuildTab(body)
                     bytes / 1048576, math.floor(cap / 1048576 + 0.5)))
             end
         end
+        -- Confirmed chat waiting for Tidy up: the notice says Tidy up frees it.
+        if showWarn and pct < 100 then
+            local _, _, ready = UI.TidyOffer()
+            local waiting = G and G.Confirmed and G.Confirmed() or 0
+            if ready and waiting > 0 then self.warn.text:SetText(self.warn.text:GetText() .. " Tidy up frees it.") end
+        end
         local top = showWarn and -30 or 0
         self.left:SetPoint("TOPLEFT", 0, top)
         self.right:SetPoint("TOPRIGHT", 0, top)
@@ -824,6 +1139,7 @@ function UI.BuildTab(body)
             self.copy:SetEnabled(false, "officers only")
             self.check:SetEnabled(false, "officers only")
             self.clear:SetEnabled(false, "officers only")
+            self.tidy:Hide()
             self.settingsLink:Hide()
             return
         end
@@ -833,11 +1149,14 @@ function UI.BuildTab(body)
         self.chips:Select(chip)
         local data = Data.List(self.list, {
             name = "export:list", sources = { "groups", "me" }, key = { chip, state.ver, ns.Store.Me() }, maxAge = 60,
-            empty = chip == "done" and "Nothing exported yet." or not MeKnown() and UI.WAITING or "No closed groups to export.",
+            empty = chip == "done" and "Nothing exported yet."
+                or chip == "arc" and "Nothing archived. Tidy up archives what your guild's bot or website confirmed."
+                or not MeKnown() and UI.WAITING or "No closed groups to export.",
             build = function(add)
-                local counts = { new = 0, done = 0, all = 0 }
+                local counts = { new = 0, done = 0, arc = 0, all = 0 }
                 for _, s in ipairs(Rows()) do
                     counts.all = counts.all + 1
+                    if InChip(s, "arc") then counts.arc = counts.arc + 1 end
                     if InChip(s, "done") then counts.done = counts.done + 1 elseif InChip(s, "new") then counts.new = counts.new + 1 end
                     if InChip(s, chip) then add(s, { id = s.id, s = s, time = s.start }) end
                 end
@@ -874,79 +1193,94 @@ function UI.BuildTab(body)
             end
         end
 
-        -- The foot: what else goes in, what was left out, the size.
+        -- The foot: what else goes in, what was left out, the size. Under
+        -- Archived: what is archived and when it goes.
         local lines = {}
         local ticked = TickedList()
-        self.settingsLink:SetShown(not recording)
-        if facts and facts.lines > 0 then
-            lines[#lines + 1] = "Guild chat  " .. White(When(facts.first) .. " to " .. (recording and "now" or "where recording stopped"))
-                .. Muted(" · " .. Count(facts.lines) .. " lines" .. (facts.hidden > 0 and (" · " .. Count(facts.hidden) .. " hidden by the game") or ""))
-        elseif recording then
-            lines[#lines + 1] = "Guild chat  " .. Muted("no new lines yet")
-        else
-            lines[#lines + 1] = Tone("Guild chat not kept", "threshold") .. Muted("  (off: the export carries group attendance only)")
-        end
-        if recording or (facts and facts.events > 0) then
-            lines[#lines + 1] = "Guild events  " .. Muted(Count(facts and facts.events or 0) .. " joins, leaves and rank changes seen")
-        else
-            lines[#lines + 1] = "Guild events  " .. Muted("need guild chat on")
-        end
         local rep = state.report
-        lines[#lines + 1] = UI.RosterLine(rep)
-        local left = {}
-        if rep then
-            for _, e in ipairs(rep.left or {}) do
-                if e.why ~= "more" and e.why ~= "full" and e.why ~= "chat_big" and e.why ~= "chat_rows"
-                    and not e.why:find("^roster_") then
-                    left[#left + 1] = e.n .. " " .. e.text
+        local r = state.result
+        if chip == "arc" then
+            lines[#lines + 1] = "Archived  " .. Muted("removed " .. Export.ARCHIVE_DAYS .. " days after Tidy up · Restore puts a group back under Exported")
+            local B = ns.GuildBank
+            local gifts = B and B.EachArchived and B.EachArchived() or 0
+            if gifts > 0 then
+                lines[#lines + 1] = "Also archived  " .. Muted(Count(gifts) .. (gifts == 1 and " guild bank gift" or " guild bank gifts"))
+            end
+            self.settingsLink:Hide()
+        end
+        if chip ~= "arc" then
+            self.settingsLink:SetShown(not recording)
+            if facts and facts.lines > 0 then
+                lines[#lines + 1] = "Guild chat  " .. White(When(facts.first) .. " to " .. (recording and "now" or "where recording stopped"))
+                    .. Muted(" · " .. Count(facts.lines) .. " lines" .. (facts.hidden > 0 and (" · " .. Count(facts.hidden) .. " hidden by the game") or ""))
+            elseif recording then
+                lines[#lines + 1] = "Guild chat  " .. Muted("no new lines yet")
+            else
+                lines[#lines + 1] = Tone("Guild chat not kept", "threshold") .. Muted("  (off: the export carries group attendance only)")
+            end
+            if recording or (facts and facts.events > 0) then
+                lines[#lines + 1] = "Guild events  " .. Muted(Count(facts and facts.events or 0) .. " joins, leaves and rank changes seen")
+            else
+                lines[#lines + 1] = "Guild events  " .. Muted("need guild chat on")
+            end
+            lines[#lines + 1] = UI.RosterLine(rep)
+            lines[#lines + 1] = UI.BankLine(rep)
+            local trackLine = UI.TrackLine(rep)
+            if trackLine then lines[#lines + 1] = trackLine end
+            local left = {}
+            if rep then
+                for _, e in ipairs(rep.left or {}) do
+                    if e.why ~= "more" and e.why ~= "full" and e.why ~= "chat_big" and e.why ~= "chat_rows"
+                        and not e.why:find("^roster_") and e.why ~= "bank_big" and e.why ~= "track_big" then
+                        left[#left + 1] = e.n .. " " .. e.text
+                    end
                 end
             end
-        end
-        local skipped = G and G.Skipped and G.Skipped() or { name = 0, empty = 0 }
-        if (skipped.name or 0) > 0 then left[#left + 1] = Count(skipped.name) .. " chat lines from a name your guild's bot cannot read" end
-        lines[#lines + 1] = "Left out  " .. Muted(#left > 0 and table.concat(left, "; ") .. " (counted, never guessed)"
-            or (rep and "nothing" or "shown after a build"))
-        if cantN > 0 then
-            lines[#lines + 1] = Tone(cantN .. " can't go in", "threshold") .. Muted(": point at a row's state to see why.")
-        end
-        if otherN > 0 then
-            lines[#lines + 1] = Muted(otherN .. (otherN == 1 and " group" or " groups") .. " gathered by your other characters: export "
-                .. (otherN == 1 and "it" or "them") .. " from there.")
-        end
-        local r = state.result
-        if not MeKnown() then
-            lines[#lines + 1] = "Size  " .. Tone(UI.WAITING, "unknown")
-        elseif r then
-            lines[#lines + 1] = "Size  " .. White(r.blocks .. (r.blocks == 1 and " group" or " groups") .. (r.chat and (" · " .. Count(rep and rep.chatRows or 0) .. " chat rows") or "")
-                .. " · " .. KB(r.bytes) .. " of " .. KB(L.bundleBytes))
-        else
-            lines[#lines + 1] = "Size  " .. Muted(#ticked .. (#ticked == 1 and " group ticked" or " groups ticked") .. " · at most "
-                .. KB(L.bundleBytes) .. " per export")
-        end
-        if #ticked > L.blocks then
-            lines[#lines + 1] = Tone(#ticked .. " groups wait: the oldest " .. L.blocks .. " go now, the rest in the next export.", "threshold")
-        end
-        local cd = rep and rep.chatDropped
-        if cd then
-            local parts = {}
-            if (cd.c or 0) > 0 then parts[#parts + 1] = Count(cd.c) .. (cd.c == 1 and " chat line" or " chat lines") end
-            if (cd.h or 0) > 0 then parts[#parts + 1] = Count(cd.h) .. (cd.h == 1 and " hidden-line count" or " hidden-line counts") end
-            if (cd.m or 0) > 0 then parts[#parts + 1] = Count(cd.m) .. (cd.m == 1 and " log entry" or " log entries") end
-            if (cd.p or 0) > 0 then parts[#parts + 1] = Count(cd.p) .. (cd.p == 1 and " member-hour online" or " member-hours online") end
-            if #parts > 0 then
-                lines[#lines + 1] = Tone("Left out: " .. table.concat(parts, ", ") .. " (they could not be sent as they were).", "threshold")
+            local skipped = G and G.Skipped and G.Skipped() or { name = 0, empty = 0 }
+            if (skipped.name or 0) > 0 then left[#left + 1] = Count(skipped.name) .. " chat lines from a name your guild's bot cannot read" end
+            lines[#lines + 1] = "Left out  " .. Muted(#left > 0 and table.concat(left, "; ") .. " (counted, never guessed)"
+                or (rep and "nothing" or "shown after a build"))
+            if cantN > 0 then
+                lines[#lines + 1] = Tone(cantN .. " can't go in", "threshold") .. Muted(": point at a row's state to see why.")
             end
-        end
-        if rep and rep.byWhy and rep.byWhy.chat_big then
-            lines[#lines + 1] = Tone("Too big for one export: the guild chat waits for the next one.", "threshold")
-        elseif rep and rep.chatCut then
-            lines[#lines + 1] = Tone("Guild chat after " .. KeptAt(rep.chatCut) .. " waits for the next export.", "threshold")
-        end
-        if Groups.Current() then lines[#lines + 1] = Muted("Your current group goes in the next export, once it ends.") end
-        local ex = Groups.Store().exports
-        local last = type(ex) == "table" and ex[#ex] or nil
-        if type(last) == "table" then
-            lines[#lines + 1] = "Export  " .. Muted("last: " .. Day(last.at) .. ", " .. (last.rc and "confirmed" or "not confirmed yet"))
+            if otherN > 0 then
+                lines[#lines + 1] = Muted(otherN .. (otherN == 1 and " group" or " groups") .. " gathered by your other characters: export "
+                    .. (otherN == 1 and "it" or "them") .. " from there.")
+            end
+            if not MeKnown() then
+                lines[#lines + 1] = "Size  " .. Tone(UI.WAITING, "unknown")
+            elseif r then
+                lines[#lines + 1] = "Size  " .. White(r.blocks .. (r.blocks == 1 and " group" or " groups") .. (r.chat and (" · " .. Count(rep and rep.chatRows or 0) .. " chat rows") or "")
+                    .. " · " .. KB(r.bytes) .. " of " .. KB(L.bundleBytes))
+            else
+                lines[#lines + 1] = "Size  " .. Muted(#ticked .. (#ticked == 1 and " group ticked" or " groups ticked") .. " · at most "
+                    .. KB(L.bundleBytes) .. " per export")
+            end
+            if #ticked > L.blocks then
+                lines[#lines + 1] = Tone(#ticked .. " groups wait: the oldest " .. L.blocks .. " go now, the rest in the next export.", "threshold")
+            end
+            local cd = rep and rep.chatDropped
+            if cd then
+                local parts = {}
+                if (cd.c or 0) > 0 then parts[#parts + 1] = Count(cd.c) .. (cd.c == 1 and " chat line" or " chat lines") end
+                if (cd.h or 0) > 0 then parts[#parts + 1] = Count(cd.h) .. (cd.h == 1 and " hidden-line count" or " hidden-line counts") end
+                if (cd.m or 0) > 0 then parts[#parts + 1] = Count(cd.m) .. (cd.m == 1 and " log entry" or " log entries") end
+                if (cd.p or 0) > 0 then parts[#parts + 1] = Count(cd.p) .. (cd.p == 1 and " member-hour online" or " member-hours online") end
+                if #parts > 0 then
+                    lines[#lines + 1] = Tone("Left out: " .. table.concat(parts, ", ") .. " (they could not be sent as they were).", "threshold")
+                end
+            end
+            if rep and rep.byWhy and rep.byWhy.chat_big then
+                lines[#lines + 1] = Tone("Too big for one export: the guild chat waits for the next one.", "threshold")
+            elseif rep and rep.chatCut then
+                lines[#lines + 1] = Tone("Guild chat after " .. KeptAt(rep.chatCut) .. " waits for the next export.", "threshold")
+            end
+            if Groups.Current() then lines[#lines + 1] = Muted("Your current group goes in the next export, once it ends.") end
+            local ex = Groups.Store().exports
+            local last = type(ex) == "table" and ex[#ex] or nil
+            if type(last) == "table" then
+                lines[#lines + 1] = "Export  " .. Muted("last: " .. Day(last.at) .. ", " .. UI.LastState(last))
+            end
         end
         self.foot:SetText(table.concat(lines, "\n"))
         self.foot:SetHeight(math.max(14, (self.foot:GetStringHeight() or (#lines * 14))))
@@ -976,7 +1310,9 @@ function UI.BuildTab(body)
             if n > 0 then
                 note = n .. (n == 1 and " group" or " groups") .. (chat and " and the chat below" or "")
             else
-                local text, tone = UI.NoteText(listedN, readyN, chat, events)
+                local B = ns.GuildBank
+                local bank = B and type(B.UnsentCount) == "function" and B.UnsentCount() > 0
+                local text, tone = UI.NoteText(listedN, readyN, chat, events, bank, TrackWaits())
                 note = Tone(text, tone)
             end
             if state.stopped then note = Tone("Stopped: a fight started. Build again when it ends.", "threshold")
@@ -1008,7 +1344,18 @@ function UI.BuildTab(body)
         local rc = state.receipt
         local out = {}
         for _, l in ipairs(rc and rc.lines or {}) do out[#out + 1] = Tone(l[1], l[2]) end
+        local tText, tTone, tReady = UI.TidyOffer()
+        -- The test copy's receipt just typed says it already: once is enough.
+        if tText and not (tReady == false and rc and rc.res and rc.res.test) then out[#out + 1] = Tone(tText, tTone) end
         self.rcResult:SetLines(out)
+        self.tidy:ClearAllPoints()
+        if tReady then
+            self.tidy:SetPoint("TOPLEFT", self.rcResult.lines[#out], "BOTTOMLEFT", 0, -6)
+            self.tidy:SetEnabled(not fight, "Not in a fight")
+            self.tidy:Show()
+        else
+            self.tidy:Hide()
+        end
         local plan = ClearPlan()
         if fight then self.clear:SetEnabled(false, "Not in a fight")
         elseif not plan or plan.n == 0 then self.clear:SetEnabled(false, "Nothing exported yet")
@@ -1035,8 +1382,9 @@ end
 function UI.OpenWith(s)
     if type(s) == "table" then
         state.off[s] = nil
+        state.on[s] = true
         state.focus = s
-        if not InChip(s, state.chip) then state.chip = "all" end
+        if not InChip(s, state.chip) then state.chip = Groups.IsArchived(s) and "arc" or "all" end
         Bump()
     end
     if ns.Nav and ns.Nav.Go then return ns.Nav.Go("endofday") end
@@ -1064,6 +1412,8 @@ Export.onProgress = function()
 end
 
 ns.RegisterModule("ExportUI", {
+    -- The 30-day purge of archived records, once per login (D-2335).
+    init = function() Export.PurgeArchived(time(), true) end,
     events = { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" },
     onEvent = function(event)
         if event == "PLAYER_REGEN_DISABLED" then UI.OnCombat() else Redraw() end

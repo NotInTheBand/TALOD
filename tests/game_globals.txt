@@ -285,6 +285,7 @@ LeaveChannelByName
 LinkTypes
 MAX_PLAYER_LEVEL
 MapCanvasDataProviderMixin
+MailFrame
 Minimap
 NO
 NUM_BAG_SLOTS

@@ -370,8 +370,11 @@ local function PriceItems()
 end
 
 local PRICE_COLUMNS = { name = "Item", "Seen", "Trend", "Price", "Gain" }
-local CONTROL_COLUMNS = { name = "Item", "Own it all", "Best reset", "Top seller" }
-local PRICE_WIDTHS, CONTROL_WIDTHS = { 58, 46, 64, 50 }, { 84, 80, 60 }
+local CONTROL_COLUMNS = { name = "Item", "Own it all", "Best reset", "Top seller", "" }
+-- The full-look view has one column fewer: its 4th is kept as a column left out (false), so the
+-- list hides the "Gain" title and cells it drew there for all items, instead of leaving them over
+-- "Top seller" (a list only visits the columns it has: Design LF-3, D-2274).
+local PRICE_WIDTHS, CONTROL_WIDTHS = { 58, 46, 64, 50 }, { 84, 80, 60, false }
 
 -- The send button on the detail card: one search per click, only while the
 -- Auction House is open.
@@ -529,8 +532,12 @@ local function BuildPrices(parent)
         if id then
             self.right.title:SetText(Market.ItemText(id))
             local s = Market.Stats(id)
+            -- In a falling market the recent level, as the desk counts it (Design LF-1, D-2273).
+            local lag = s and s.usual and Market.Lag(id, s)
+            local usualText = s and s.usual and ((lag and lag.recent and lag.recent < s.usual)
+                and (Money(math.floor(lag.recent + 0.5)) .. " recent") or Money(math.floor(s.usual + 0.5))) or Money(nil)
             self.right.sub:SetText(s and string.format("%s now%s  ·  usual %s  ·  %s", Money(s.p), s.overNow and (HEX.bad .. " (overpriced)|r") or "",
-                Money(s.usual and math.floor(s.usual + 0.5)), Supply(s.n, s.a)) or "")
+                usualText, Supply(s.n, s.a)) or "")
             -- The control plan, only for an item with a full look.
             local extra, plan
             if Desk and DeskUI and Prices.Ladder(id) then
@@ -1257,6 +1264,7 @@ local function FallTag(d)
     return HEX.gold .. string.format("  · falling %s in %d d", FallWords(d.fall), Market.USUAL_DAYS) .. "|r"
 end
 UI.DealFallTag = FallTag
+UI.DealFallWords = FallWords
 
 local function DealRow(d)
     local _, icon = Market.ItemInfo(d.id)

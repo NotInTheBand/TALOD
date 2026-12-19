@@ -35,7 +35,7 @@ local function Status(node)
     if node.crafts then
         parts[#parts + 1] = HEX.accent .. "make " .. node.crafts .. "x|r"
     elseif node.buy then
-        parts[#parts + 1] = HEX.bad .. "buy " .. node.buy .. "|r" .. HEX.muted
+        parts[#parts + 1] = HEX.gold .. "buy " .. node.buy .. "|r" .. HEX.muted
             .. (node.unit and ("  " .. Money(math.floor(node.unit + 0.5)) .. ((node.src == "ladder" and node.buy > 1) and " each on average" or " each"))
                 or "  no price yet") .. "|r"
             .. ((node.short and node.unit) and (HEX.bad .. "  ·  no price for " .. node.short .. "|r") or "")
@@ -103,7 +103,7 @@ local function Rows(plan)
             if ch.have < ch.need then missing[#missing + 1] = (ch.need - ch.have) .. " " .. Name(ch.id) end
         end
         out[#out + 1] = { label = i .. ".", text = Name(step.r.creates) .. " x" .. step.crafts .. HEX.muted .. "  " .. step.r.prof .. "|r"
-                .. (step == plan.next and (HEX.good .. "  next|r") or ""),
+                .. (step == plan.next and (HEX.t2 .. "  next|r") or ""),
             cols = { step.ready and (HEX.good .. "ready|r") or (HEX.muted .. "waiting|r") },
             tooltip = function(o)
                 ns.Tooltip.Text(o, { step.r.name, step.ready and "Everything for it is in your bags."
@@ -194,6 +194,20 @@ local function Build()
             .. "and the AH helper searches what is still missing first." or "Stop following this craft."
     end, { title = "Tracking" })
     frame.track:SetPoint("TOPRIGHT", -14, -TOP - 42)
+    -- Queue it: adds this recipe and what is left of its count to the
+    -- crafting queue and shows the queue (it changes a list, sends nothing).
+    frame.queue = Style.Button(frame, "Queue it", 76, function()
+        local plan = CurrentPlan()
+        if not plan then return end
+        local _, msg = Track.QueueAdd(plan.r, math.max(1, plan.left))
+        if msg then ns.Print(msg) end
+        if ns.CraftQueueUI then ns.CraftQueueUI.Open() end
+    end, function()
+        local q = #Track.Queue()
+        return { "Add this recipe and its count to the crafting queue: several recipes made in order, one press per step.",
+            q > 0 and (HEX.muted .. q .. (q == 1 and " recipe" or " recipes") .. " queued now.|r") or nil }
+    end, { title = "Crafting queue" })
+    frame.queue:SetPoint("RIGHT", frame.track, "LEFT", -6, 0)
     frame.summary = Style.Text(frame, "GameFontHighlightSmall")
     frame.summary:SetPoint("TOPLEFT", 14, -TOP - 72)
     frame.summary:SetPoint("RIGHT", -14, 0)
@@ -250,11 +264,12 @@ function UI.Refresh()
     frame.name:SetText(Name(r.creates) .. ((r.makes or 1) ~= 1 and (" x" .. r.makes) or ""))
     frame.sub:SetText(r.name .. "  ·  " .. r.prof .. " " .. r.skill
         .. (plan.canCraft and (plan.why == "unread" and "  ·  open your " .. r.prof .. " window once to confirm you know it" or "")
-            or (HEX.bad .. "  ·  you cannot make this yet (" .. (CANNOT_WHY[plan.why] or plan.why or "?") .. ")|r")))
+            or (HEX.gold .. "  ·  you cannot make this yet (" .. (CANNOT_WHY[plan.why] or plan.why or "?") .. ")|r")))
     frame.count:SetText(plan.count .. (plan.count == 1 and " craft" or " crafts")
         .. (plan.done > 0 and (HEX.muted .. "  (" .. math.min(plan.done, plan.count) .. " done)|r") or ""))
     frame.track:SetLabel(preview and (HEX.good .. "Track it|r") or "Stop tracking")
     frame.max:SetEnabled(Track.MaxCount(r) ~= nil, "no materials for it in your bags.")
+    frame.queue:SetEnabled(plan.left > 0, "All made.")
     local parts = { "Still to buy: " .. HEX.white .. Money(math.floor(plan.buyCost + 0.5)) .. "|r"
         .. (plan.unpriced > 0 and (HEX.bad .. " + " .. plan.unpriced .. " without a price|r") or "") }
     if plan.value then
@@ -298,3 +313,217 @@ function UI.IsShown() return frame ~= nil and frame:IsShown() end
 UI.frame = function() return frame end
 
 ns.Data.Window(UI, { "crafttrack", "bags", "prices", "skills", "crafts" })
+
+---------------------------------------------------------------------------
+-- Craft queue window (D-1980..1983): the queue in order, what each step
+-- still lacks, what the whole queue still has to buy, and one Craft next
+-- button (one press = one step, CraftTrack.QueueStep). Moving, counting and
+-- removing only change the list; nothing here sends but Craft next.
+---------------------------------------------------------------------------
+local QUI = {}
+ns.CraftQueueUI = QUI
+local qframe
+local qsel = 1      -- the selected entry (its place in the queue)
+
+local function QHide()
+    local Nav = ns.Nav
+    if not (Nav and Nav.SetPiece and Nav.SetPiece("queue", false)) then qframe:Hide() end
+end
+
+local function QRows(st)
+    local out = {}
+    out[#out + 1] = { header = true, text = "In order" .. HEX.muted .. "  (one press makes one step, with its count)|r" }
+    if #st.rows == 0 then
+        out[#out + 1] = { text = HEX.muted .. "Empty. In the craft tracker, Queue it adds its recipe and count.|r" }
+    end
+    for _, row in ipairs(st.rows) do
+        local r, e = row.r, row.e
+        local text, col
+        if not r then
+            text = HEX.bad .. "A recipe " .. ns.NAME .. " does not know: remove it.|r"
+            col = HEX.bad .. "stops|r"
+        else
+            text = Name(r.creates) .. " x" .. row.left .. HEX.muted .. "  " .. r.prof
+                .. ((e.made or 0) > 0 and ("  ·  " .. e.made .. " of " .. e.n .. " made") or "") .. "|r"
+                .. (row.i == 1 and (HEX.t2 .. "  next|r") or "")
+            col = row.ready and (HEX.t2 .. (row.canMake < row.left and ("ready " .. row.canMake) or "ready") .. "|r")
+                or (HEX.muted .. "waiting|r")
+        end
+        out[#out + 1] = { label = row.i .. ".", text = text, cols = { col }, icon = r and ns.Professions.ItemIcon(r.creates) or nil,
+            qi = row.i, selected = row.i == qsel,
+            tooltip = function(o)
+                local lines = { r and r.name or "?" }
+                if r then
+                    lines[#lines + 1] = string.format("%d crafts left of %d.", row.left, e.n)
+                    if row.ready then
+                        lines[#lines + 1] = row.canMake < row.left
+                            and string.format("Your bags make %d now; the rest waits for materials.", row.canMake)
+                            or "Everything for it is in your bags."
+                    end
+                    if #row.missing > 0 then
+                        local m = {}
+                        for _, x in ipairs(row.missing) do m[#m + 1] = x.n .. " " .. Name(x.id) end
+                        lines[#lines + 1] = "Still missing (after the steps above it): " .. table.concat(m, ", ") .. "."
+                    end
+                end
+                lines[#lines + 1] = HEX.muted .. "Click: select it (move, count, remove).|r"
+                ns.Tooltip.Text(o, lines)
+            end }
+    end
+    if #st.shop > 0 then
+        out[#out + 1] = { header = true, text = "Still to buy for the whole queue" }
+        for _, x in ipairs(st.shop) do
+            out[#out + 1] = { label = x.n .. " x", text = Name(x.id) .. HEX.muted
+                    .. (x.unit and ("  " .. Money(math.floor(x.unit + 0.5)) .. ((x.src == "ladder" and x.n > 1) and " each on average" or " each")) or "  no price yet")
+                    .. "|r" .. (x.short and x.unit and (HEX.bad .. "  ·  no price for " .. x.short .. "|r") or ""),
+                icon = ns.Professions.ItemIcon(x.id), id = x.id,
+                cols = { x.cost and Money(math.floor(x.cost + 0.5))
+                    or (x.unit and (Money(math.floor(x.partial + 0.5)) .. HEX.bad .. "+?|r") or Money(nil)) },
+                tooltip = function(o)
+                    ns.Tooltip.Text(o, { Name(x.id), "Buy: " .. ns.Professions.PriceText(x.id) .. ".",
+                        HEX.muted .. "Click: its prices.|r" })
+                end }
+        end
+    end
+    return out
+end
+
+local function QBuild()
+    qframe = Style.FloatFrame(ns.FRAME .. "CraftQueue", 520, 480, { strata = "HIGH", escape = true,
+        moved = function(self)
+            local left, top = self:GetLeft(), self:GetTop()
+            if left and top then db().craftQueuePos = { math.floor(left + 0.5), math.floor(top + 0.5) } end
+        end })
+    qframe:Hide()
+    local pos = db().craftQueuePos
+    if type(pos) == "table" and pos[1] and pos[2] then
+        qframe:ClearAllPoints()
+        qframe:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos[1], pos[2])
+    end
+    qframe.bar = Style.FloatBar(qframe, { page = "prof", tab = "profit", title = "Craft queue", settings = "professions",
+        hide = QHide,
+        hideTip = { "Hide", "The queue stays. The craft tracker's Queue it button, Home, On screen or /" .. ns.NAME:lower() .. " queue shows it again." } })
+
+    local TOP = Style.FLOAT_BAR + 12
+    qframe.summary = Style.Text(qframe, "GameFontHighlightSmall")
+    qframe.summary:SetPoint("TOPLEFT", 14, -TOP)
+    qframe.summary:SetPoint("RIGHT", -14, 0)
+
+    local holder = CreateFrame("Frame", nil, qframe)
+    holder:SetPoint("TOPLEFT", 10, -TOP - 20)
+    holder:SetPoint("BOTTOMRIGHT", -10, 78)
+    qframe.list = Style.List(holder, { labelWidth = 40, colWidths = { 64 }, onClick = function(item)
+        if item.qi then
+            qsel = item.qi
+            QUI.Refresh()
+        elseif item.id and ns.Prices.Entry(item.id) and ns.MarketUI then
+            ns.MarketUI.state.selected = item.id
+            ns.MarketUI.Show("prices")
+        end
+    end })
+
+    -- The selected entry: move, count, remove. None of them sends anything.
+    local function Sel() return Track.Queue()[qsel] end
+    qframe.up = Style.Button(qframe, "Up", 44, function()
+        qsel = Track.QueueMove(qsel, -1) or qsel
+        QUI.Refresh()
+    end, "Move the selected recipe one place up.", { title = "Up" })
+    qframe.up:SetPoint("BOTTOMLEFT", 14, 48)
+    qframe.down = Style.Button(qframe, "Down", 52, function()
+        qsel = Track.QueueMove(qsel, 1) or qsel
+        QUI.Refresh()
+    end, "Move the selected recipe one place down.", { title = "Down" })
+    qframe.down:SetPoint("LEFT", qframe.up, "RIGHT", 4, 0)
+    qframe.minus = Style.Button(qframe, "-", 22, function()
+        local e = Sel()
+        if e then Track.QueueSetCount(qsel, e.n - (IsShiftKeyDown and IsShiftKeyDown() and 5 or 1)) end
+        QUI.Refresh()
+    end, "One craft fewer (Shift: five).", { title = "Crafts" })
+    qframe.minus:SetPoint("LEFT", qframe.down, "RIGHT", 10, 0)
+    qframe.plus = Style.Button(qframe, "+", 22, function()
+        local e = Sel()
+        if e then Track.QueueSetCount(qsel, e.n + (IsShiftKeyDown and IsShiftKeyDown() and 5 or 1)) end
+        QUI.Refresh()
+    end, "One craft more (Shift: five).", { title = "Crafts" })
+    qframe.plus:SetPoint("LEFT", qframe.minus, "RIGHT", 4, 0)
+    qframe.remove = Style.Button(qframe, "Remove", 70, function()
+        Track.QueueRemove(qsel)
+        QUI.Refresh()
+    end, "Take the selected recipe out of the queue.", { title = "Remove" })
+    qframe.remove:SetPoint("LEFT", qframe.plus, "RIGHT", 10, 0)
+    qframe.clear = Style.Button(qframe, "Clear", 60, function()
+        Track.QueueClear()
+        qsel = 1
+        QUI.Refresh()
+    end, "Empty the queue. Nothing made so far is undone.", { title = "Clear", kind = "danger" })
+    qframe.clear:SetPoint("BOTTOMRIGHT", -14, 48)
+
+    -- The one button that sends.
+    qframe.craft = Style.Button(qframe, "", 330, function()
+        local _, msg = Track.QueueStep()
+        if msg then ns.Print(msg) end
+        QUI.Refresh()
+    end, "One press starts one step: the first recipe in the queue, with what is left of its count (like the Create "
+        .. "button with a count). Open its profession window first. The next press starts the next step; a press while "
+        .. "a step is still being made does nothing.", { title = "Craft next", height = 26, kind = "send" })
+    qframe.craft:SetPoint("BOTTOMLEFT", 14, 14)
+    qframe.note = Style.Text(qframe, "GameFontDisableSmall")
+    qframe.note:SetPoint("LEFT", qframe.craft, "RIGHT", 10, 0)
+    qframe.note:SetPoint("RIGHT", -14, 0)
+end
+
+function QUI.Refresh()
+    if not qframe or not qframe:IsShown() then return end
+    local st = Track.QueueStatus()
+    local n = #st.rows
+    if qsel > n then qsel = math.max(1, n) end
+    local crafts = 0
+    for _, row in ipairs(st.rows) do crafts = crafts + row.left end
+    qframe.bar:SetCount(n == 0 and "empty" or (n .. (n == 1 and " recipe" or " recipes")))
+    local parts = { n == 0 and (HEX.muted .. "Nothing queued.|r")
+        or (HEX.white .. crafts .. (crafts == 1 and " craft" or " crafts") .. "|r" .. HEX.muted .. " in " .. n
+            .. (n == 1 and " recipe" or " recipes") .. "|r") }
+    if n > 0 then
+        parts[#parts + 1] = #st.shop == 0 and (HEX.good .. "nothing to buy|r")
+            or ("still to buy: " .. HEX.white .. Money(math.floor(st.buyCost + 0.5)) .. "|r"
+                .. (st.unpriced > 0 and (HEX.bad .. " + " .. st.unpriced .. " without a price|r") or ""))
+    end
+    qframe.summary:SetText(table.concat(parts, HEX.muted .. "  ·  |r"))
+    qframe.list:SetItems(QRows(st))
+    local has = st.rows[qsel] ~= nil
+    qframe.up:SetEnabled(has and qsel > 1, "Select a recipe below the first.")
+    qframe.down:SetEnabled(has and qsel < n, "Select a recipe above the last.")
+    qframe.minus:SetEnabled(has, "Select a recipe first.")
+    qframe.plus:SetEnabled(has, "Select a recipe first.")
+    qframe.remove:SetEnabled(has, "Select a recipe first.")
+    qframe.clear:SetEnabled(n > 0, "The queue is empty.")
+    local first = st.rows[1]
+    local busy = Track.QueueBusy()
+    qframe.craft:SetLabel(first and first.r and ("Craft next: " .. Name(first.r.creates) .. " x" .. first.left)
+        or (HEX.muted .. "Craft next|r"))
+    qframe.craft:SetEnabled(first ~= nil and first.r ~= nil and not busy,
+        busy and "Still making the last step." or (first and "A recipe " .. ns.NAME .. " does not know is first: remove it." or "The queue is empty."))
+    qframe.note:SetText(first and first.r and not first.ready and "Get its materials first." or "")
+end
+
+-- Registered at the first open, not at login: a window registered at load
+-- shifts the numbers of every window after it (the work gates name their
+-- prebuild / warm jobs by them) and adds a watcher to every bags or prices
+-- change of a session that never opens the queue.
+local watched = false
+
+function QUI.Open()
+    if not watched then
+        watched = true
+        ns.Data.Window(QUI, { "crafttrack", "bags", "prices", "crafts" })
+    end
+    if not qframe then QBuild() end
+    qframe:Show()
+    QUI.Refresh()
+    return true
+end
+
+function QUI.IsShown() return qframe ~= nil and qframe:IsShown() end
+QUI.frame = function() return qframe end
+
+

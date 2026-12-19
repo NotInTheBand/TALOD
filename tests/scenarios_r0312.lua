@@ -35,7 +35,7 @@ local function exportAll(GC, opts, limit)
         end
         if c == 0 then empty = empty + 1 end
         local crc = string.format("%08x", rounds)
-        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc) == true, "receipted " .. rounds)
+        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc, true) == true, "receipted " .. rounds)
     end
     return sent, rounds, empty
 end
@@ -64,7 +64,9 @@ scenarios.r0312_chat_export_many_sessions = function()
     local sent, rounds = exportAll(GC, { maxRows = 50 })
     check(sent["early"] == 1 and sent["late"] == 1,
         "both lines sent once over " .. rounds .. " exports: " .. tostring(sent["early"]) .. " / " .. tostring(sent["late"]))
-    check(#ns.GuildChat.Record().c == 0, "nothing left held")
+    -- D-2337: a receipt keeps the lines until Tidy up removes what the live site confirmed.
+    ns.GuildChat.TidyConfirmed()
+    check(#ns.GuildChat.Record().c == 0, "nothing left held after Tidy up")
 end
 
 -- The same by bytes: the room the bundle leaves the chat block is small.
@@ -160,10 +162,11 @@ local function shipsAll(ns, opts, want)
             if text then sent[text] = (sent[text] or 0) + 1 end
         end
         local crc = string.format("%08x", rounds)
-        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc) == true, "receipted " .. rounds)
+        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc, true) == true, "receipted " .. rounds)
     end
     for _, w in ipairs(want) do check(sent[w] == 1, "'" .. w .. "' sent once over " .. rounds .. " exports: " .. tostring(sent[w])) end
-    check(#GC.Record().c == 0, "no line left held after " .. rounds .. " exports")
+    GC.TidyConfirmed()   -- D-2337: Tidy up removes what was confirmed
+    check(#GC.Record().c == 0, "no line left held after " .. rounds .. " exports and Tidy up")
 end
 
 scenarios.r0312_chat_export_p_heavy_rows = function()
@@ -234,11 +237,12 @@ scenarios.r0312_chat_export_random_windows = function()
                 if text then sent[text] = (sent[text] or 0) + 1 end
             end
             local crc = string.format("%08x", rounds)
-            check(GC.NoteExport(info.from, info.to, cnt, crc, "C") and GC.Receipt(info.to, crc) == true, "trial " .. trial .. " receipted " .. rounds)
+            check(GC.NoteExport(info.from, info.to, cnt, crc, "C") and GC.Receipt(info.to, crc, true) == true, "trial " .. trial .. " receipted " .. rounds)
         end
         local where = "trial " .. trial .. " (seed " .. seed .. ", " .. members .. " members, " .. #want .. " lines, rows "
             .. rows .. ", bytes " .. bytes .. ", room " .. tostring(opts.maxRows or opts.maxBytes) .. ", " .. rounds .. " exports)"
         for _, w in ipairs(want) do check(sent[w] == 1, where .. ": '" .. w .. "' sent " .. tostring(sent[w])) end
-        check(#GC.Record().c == 0, where .. ": no line left held")
+        GC.TidyConfirmed()   -- D-2337: Tidy up removes what was confirmed
+        check(#GC.Record().c == 0, where .. ": no line left held after Tidy up")
     end
 end

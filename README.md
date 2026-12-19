@@ -172,6 +172,17 @@ Choose the **Classic look**, the text size, compact rows and an accent colour un
   order. **Craft next** starts the next step whose materials you have (one click, one step, with the
   profession window open). The scan panel's search list starts with what the tracked craft still
   needs.
+- **Crafting queue** (`/talod queue`): line up several recipes, each with a count (**Queue it** in the
+  craft tracker). The window shows the steps in order, which ones your bags make now, and what the
+  whole queue still has to buy. One press of **Craft next** starts one step, the first recipe with
+  what is left of its count; the next press starts the next. Never in combat, and a press while a
+  step is still being made does nothing.
+- **Auction mail** (beside the mailbox): the Auction House's letters in order (sold, outbid, won,
+  expired, cancelled) with their money and items. One press of **Take next** takes one letter; the
+  next press takes the next. Letters from players or with cash on delivery are never taken there.
+- **Auction queue** (beside the Auction House, WoW Forever): **Cancel undercut** and **Post again**
+  build a list of steps (what, how many, at what price, the deposit); one press of **Next** sends one
+  step, checked again first. It empties when the Auction House closes or a fight starts.
 - **Scan panel** (opens beside the Auction House, or `/talod ah scan`): a full scan (every 15
   minutes, as the server allows) and a "search next" list. Each click runs exactly one search,
   so nothing is automated.
@@ -252,6 +263,9 @@ Two pages: **Recruit** (Find, Invited, Results), shown to ranks allowed to invit
   a Yes, it goes only to the officer who asked, and a No later makes the officers' copies disappear.
   Officers see it in Roster › **Shared**. Officers' promotion rules come back the other way:
   members see in Promotions what the next rank needs and how close they are.
+- **Ten-minute roster reads** (officers, on by default, Settings › Guild): every ten minutes TALOD
+  notes who in the guild is online, their level and zone. The End of day export takes the reads to
+  your guild's site, which shows where members play and how they level; the receipt drops them here.
 - Who counts as an officer follows the game's rank permissions; the guild master can pick the ranks.
 - Recruit shows only to ranks with permission to invite; promoting needs the game's permission.
 - Nothing is sent on its own: every whisper, invite and promotion is one click by you.

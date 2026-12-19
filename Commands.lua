@@ -135,6 +135,9 @@ Cmd.LIST = {
         { "[profession] [[from-]skill]", "profession leveling plan (e.g. tailoring 150, or 60-150)" } } },
     { id = "skills", page = "prof", words = { "skills" }, path = "prof skills", help = { { "", "the character window on the skills tab" } } },
     { id = "crafts", page = "prof", words = { "crafts", "crafting" }, path = "prof log", help = { { "", "your crafting log" } } },
+    { id = "queue", page = "prof", words = { "queue" }, help = {
+        { "", "the crafting queue: several recipes made in order, one press per step" },
+        { "next", "start the queue's next step (one press = one step, also from a macro)" } } },
 
     -- Loot (Loot.lua; the page itself is LootUI.lua)
     { id = "loot", page = "loot", words = { "loot", "drops" }, help = {

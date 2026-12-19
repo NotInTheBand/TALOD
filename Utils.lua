@@ -307,7 +307,10 @@ function Utils.Copy(text, what, extra)
         return true
     end
     extra = (type(extra) == "string" and extra ~= "") and ("\n\n" .. extra) or ""
-    StaticPopup_Show(ns.POPUP .. "COPY", what or "text", extra, text)
+    local box = StaticPopup_Show(ns.POPUP .. "COPY", what or "text", extra, text)
+    -- The game's popup shares the DIALOG strata with TALOD's windows: raised,
+    -- so the box is never drawn under the window that opened it.
+    if box and box.Raise then box:Raise() end
     return true
 end
 

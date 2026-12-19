@@ -31,7 +31,9 @@ local function add(ns, r)
     r.packed = true
     r.zones = r.zones or { ["The Deadmines"] = 3000 }
     r.zi = r.zi or { ["The Deadmines"] = "party" }
-    r.m = { G.PackMember({ key = "Buddy-Mockrealm", cls = "WARRIOR", lvl = 24, join = r.start, left = r.stop, secs = 3000 }),
+    -- Buddy is in your guild: a guild party, ticked for you.
+    r.m = { G.PackMember({ key = "Buddy-Mockrealm", cls = "WARRIOR", lvl = 24, join = r.start, left = r.stop, secs = 3000,
+            g = (ns.Guild.Mine()) }),
         G.PackMember({ key = "Healy-Mockrealm", cls = "PRIEST", lvl = 25, join = r.start, left = r.stop, secs = 3000 }) }
     d.list[#d.list + 1] = r
     ns.Data.Changed("groups")
@@ -120,7 +122,7 @@ scenarios.export_me_waits_then_draws = function()
     for _ = 1, 10 do MOCK.Tick(0.25) end
     check(ticked(v) == 43 and chipCount(v, "new") == "43", "once known, without reopening: 43 listed, all 43 ticked: "
         .. tostring(ticked(v)) .. " / " .. tostring(chipCount(v, "new")))
-    for _, s in ipairs(stateCells(v)) do check(s == "Not exported", "a row once known: " .. tostring(s)) end
+    for _, s in ipairs(stateCells(v)) do check(s == "Guild party", "a row once known: " .. tostring(s)) end
     check(v.build.enabled == true, "build on once known")
 end
 
@@ -175,7 +177,7 @@ scenarios.export_cant_go_and_other = function()
     local text2 = ns.ExportUI.RowState(ns.Groups.Store().list[2])
     check(text2:find("^Gathered by "), "another character's: " .. tostring(text2))
     -- All chip: the row buttons of the ones that can't go are empty, off, with the why.
-    v.chips.chips[3]:Fire("OnClick", "LeftButton")
+    v.chips.chips[4]:Fire("OnClick", "LeftButton")   -- All (after Archived, D-2338)
     v:Refresh()
     local seen = 0
     for _, item in ipairs(rows(v)) do
@@ -205,7 +207,7 @@ scenarios.export_step1_notes = function()
     local t, tn = N(0, 0, false, false)
     is(t, tn, "No closed groups or new chat since your last export.", "muted", "a: nothing")
     t, tn = N(3, 2, false, false)
-    is(t, tn, "None ticked. Tick the groups that should go in.", "threshold", "b: none ticked, no chat")
+    is(t, tn, "None ticked: only guild and event parties are ticked for you. Tick any other group that should go in.", "muted", "b: none ticked, no chat")
     t, tn = N(3, 2, true, false)
     is(t, tn, "No groups ticked: only the chat below goes in.", "muted", "b: none ticked, chat")
     t, tn = N(3, 2, false, true)
@@ -238,7 +240,7 @@ scenarios.export_step1_notes = function()
     ns.ExportUI.state.off[a1], ns.ExportUI.state.off[a2] = true, true
     ns.ExportUI.state.ver = (ns.ExportUI.state.ver or 0) + 1
     v:Refresh()
-    check(v.build.enabled == false and plain(v.buildNote:GetText()) == "None ticked. Tick the groups that should go in.",
+    check(v.build.enabled == false and plain(v.buildNote:GetText()) == "None ticked: only guild and event parties are ticked for you. Tick any other group that should go in.",
         "on the tab: b: " .. plain(v.buildNote:GetText()))
     -- d on the tab: chat only, no groups of this character.
     ns.Groups.Store().list = {}
@@ -322,9 +324,9 @@ scenarios.export_cells_draw = function()
     ns.Store.Me = realMe
     ns.Data.Changed("me")
     for _ = 1, 10 do MOCK.Tick(0.25) end
-    v.chips.chips[3]:Fire("OnClick", "LeftButton")
+    v.chips.chips[4]:Fire("OnClick", "LeftButton")   -- All
     v:Refresh()
-    cells(v, { "Not exported", "Can't go in" })
+    cells(v, { "Guild party", "Can't go in" })
     -- Marks "none": muted text, not a tag; searched and sorted as "none".
     local m = ns.ExportUI.MarksCell(n1)
     check(type(m) == "string" and plain(m) == "none" and m:find(Style.HEX.muted, 1, true), "Marks none, muted text: " .. tostring(m))

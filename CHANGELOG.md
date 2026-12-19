@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+## 0.54.1 — 2026-12-16
+
+### Changed
+
+- **Guild bank gifts and ten-minute roster reads are on by default.** "Keep guild bank gifts for the End of day export" and "Keep ten-minute roster reads for the End of day export" (Settings › Guild) now start on, and are switched on once for anyone who had them off from before. Turn either off there and it stays off. Roster reads still run only while you are an officer, and both stay on this computer until you send the End of day export.
+
+## 0.54.0 — 2026-12-15
+
+### Added
+
+- **End of day, member journeys:** officers can turn on "Keep ten-minute roster reads for the End of day export" (Settings › Guild, off by default). Every ten minutes TALOD reads the guild roster: who is online, their level and zone. The End of day export carries the reads to your guild's website, which shows where members play and how they level; typing the receipt drops them from this computer. The "Roster reads" line says how many wait.
+
+## 0.53.0 — 2026-12-15
+
+### Added
+
+- **End of day, Tidy up:** once your guild's bot has confirmed everything in your last export (its groups, chat, member list and guild bank gifts), step 3 offers Tidy up. It moves the exported group records and guild bank gifts to Archived, where they stay 30 days, and removes the exported guild chat. Until then a line says which receipt is still missing.
+- **End of day, Archived:** a new chip lists archived groups with the day they go. Restore puts a group back under Exported; Include again sends it once more. The Groups page leaves archived groups out and counts them in its footer.
+
+### Changed
+
+- **End of day, receipts:** typing the chat receipt no longer removes the chat at once: it waits for Tidy up. When guild chat storage fills, chat your guild's bot already confirmed is removed first, so recording never stops for it.
+- **End of day, test receipts:** a receipt starting with T- (from a test copy of your guild's site) marks nothing: what it took goes out again in your next export, and Tidy up is never offered after it.
+
+## 0.52.0 — 2026-12-15
+
+### Added
+
+- **Auction queue:** a panel beside the Auction House (WoW Forever) to cancel your undercut auctions and post again what came back, one auction per press. Cancel undercut adds a cancel for each of your auctions that a look from the last hour shows undercut, with the price it would go back up at; Post again adds a post for each item that came back this session (a cancel, or an expired or cancelled auction taken at the Auction mail panel) and is in your bags, at the Sell page's price, never one a vendor beats, with its deposit. Nothing is sent until you press Next: one press sends the first step, and the next press waits for the Auction House to answer. Every step is checked again before it goes: an auction that sold or changed, an undercut no look from the last hour still shows, an item that moved in your bags, or a deposit the Auction House doesn't say or you can't pay stops the queue there. The queue empties when you close the Auction House or a fight starts. Settings › Auction House › Auction queue panel turns it off.
+
+## 0.51.0 — 2026-12-15
+
+### Added
+
+- **Auction mail:** a panel beside the open mailbox lists the Auction House's letters before you take any: sold auctions first, then outbid money, auctions won, and expired and cancelled auctions coming back, each with its money and items. One press of Take next takes one letter, its money and its items; the next press takes the next once the mailbox has answered. Letters from players (even ones titled like the Auction House's) and letters with cash on delivery are never taken there, nor item letters while your bags are full, and nothing is taken in combat. When you close the mailbox, one chat line says what was taken. Settings › Auction House › Auction mail panel next to the mailbox turns it off.
+
+## 0.50.0 — 2026-12-15
+
+### Added
+
+- **Crafting queue:** line up several recipes, each with a count, and make them in order. In the craft tracker, Queue it adds its recipe and count; the Craft queue window (also /talod queue, and Home › On screen) shows the steps in order, which ones your bags can make now, what each still lacks after the steps above it (what an earlier step makes counts for the later ones), and what the whole queue still has to buy and what that costs. One press of Craft next starts one step: the first recipe, with what is left of its count, like the game's Create button with a count. The next press starts the next step. Nothing is made in combat, a press while a step is still being made does nothing, and only crafts the game reports made are counted; a recipe leaves the queue once its count is made. Up, Down, + / − and Remove change the list; /talod queue next is one press from a macro.
+
+## 0.49.2 — 2026-12-15
+
+### Fixed
+
+- **Orange buttons:** the dark words on orange buttons and tags (Build export, Goes in) no longer carry a shadow that doubled their letters.
+- **End of day, copy box:** the box with the export now always opens on top of TALOD's window, never under it.
+- **End of day, guild bank gifts:** once the receipt is typed, the "Guild bank gifts" line says the gifts were confirmed sent instead of still waiting for the receipt.
+- **End of day, Export column:** steps 2 and 3 keep a little space between their lines when they wrap.
+- **End of day, step 1:** when guild chat and guild bank gifts both wait, the note under Build export names both.
+- **End of day, last export:** a receipt for the member list, chat or bank gifts alone no longer reads as the whole export confirmed: the foot says its groups wait for their own receipt (the one your guild's bot sends once you confirm them).
+
+## 0.49.1 — 2026-12-15
+
+### Changed
+
+- **Prices follow a market that moved.** What an item counts at when you sell it (Fishing, Professions, Sell junk
+  and the Market window), the Auction desk's relist value and which looks count as overpriced now go by the last
+  two weeks of looks instead of every look you ever took. After a slide, a sale is no longer valued at the old,
+  higher price; the desk's Usual row says "recent" and shows the two-week price beside it, with the slide when
+  it is falling. After a lasting change, the new level is no longer read as an odd look.
+
+## 0.49.0 — 2026-12-15
+
+### Added
+
+- **End of day, guild bank gifts:** the End of day export now carries the guild bank gifts kept since the last one, for your guild's website to count on members' profiles. Typing the receipt marks them sent (nothing is deleted); the "Guild bank gifts" line says how many wait.
+
+## 0.48.1 — 2026-12-15
+
+### Changed
+
+- **End of day export:** groups are no longer all ticked for you. Only guild parties (you and at least one member of your guild) and event parties are ticked; a pick-up group, raid or battleground without your guild's members waits unticked until you tick it. Each row's state says why: "Guild party", "Event party", "Ticked" (by you), or "Not ticked" with "No other member of your guild was in it". Tick all and none still work.
+
 ## 0.48.0 — 2026-12-15
 
 ### Added

@@ -296,6 +296,227 @@ function Track.CraftNext(charKey)
 end
 
 ---------------------------------------------------------------------------
+-- Crafting queue (D-1980): several recipes, each with a count, made in the
+-- order the player set. The player builds it and sees all of it (what, how
+-- many, what is still missing and what that costs) before the first press.
+-- One press = one step = one game command for the first entry, with its
+-- count (Professions.Craft, like the Create button with a count): the game
+-- repeats the craft, not the addon. The next press starts the next step.
+-- Never from a timer or an event; never in combat; a press while a step is
+-- still being made does nothing; a step the game did not take stays in the
+-- queue (only crafts the game reports made count). The queue never refills:
+-- an entry leaves it when its count is made, or when the player removes it.
+--
+-- Saved per character: TALODDB.craftQueue[char] = { { id = recipe spell ID,
+-- n = crafts wanted, made = crafts made since it was queued } }.
+---------------------------------------------------------------------------
+local QUEUE_MAX = 20        -- recipes in one queue
+local COUNT_MAX = 999       -- crafts in one entry
+local STEP_GAP = 1.5        -- seconds between the game's repeats of one step
+
+local pending               -- { id, left, at }: the step the last press started
+
+-- The character's queue, or nil when it has none (read only).
+local function QGet(charKey)
+    charKey = charKey or ns.Gear.CharKey()
+    local all = db().craftQueue
+    local q = charKey and type(all) == "table" and all[charKey]
+    return type(q) == "table" and q or nil
+end
+
+-- The character's queue, made when missing (to add to it).
+local function QStore(charKey)
+    charKey = charKey or ns.Gear.CharKey()
+    if not charKey then return nil end
+    if type(db().craftQueue) ~= "table" then db().craftQueue = {} end
+    local q = QGet(charKey)
+    if not q then
+        q = {}
+        db().craftQueue[charKey] = q
+    end
+    return q
+end
+
+-- An emptied queue leaves no trace in the saved data.
+local function Tidy(charKey)
+    charKey = charKey or ns.Gear.CharKey()
+    local q = QGet(charKey)
+    if q and #q == 0 then db().craftQueue[charKey] = nil end
+end
+
+-- The queue's entries, in order (a copy of the list, the entries themselves).
+function Track.Queue(charKey)
+    local q = QGet(charKey) or {}
+    local out = {}
+    for i, e in ipairs(q) do out[i] = e end
+    return out
+end
+
+-- Adds `n` crafts of `r` at the end (to the last entry when it is the same
+-- recipe). Returns ok, message.
+function Track.QueueAdd(r, n, charKey)
+    local q = QStore(charKey)
+    if not (q and r and r.id and DATA().recipes[r.id]) then return false, "no recipe." end
+    n = math.max(1, math.min(COUNT_MAX, math.floor(Num(n) or 1)))
+    local last = q[#q]
+    if last and last.id == r.id then
+        last.n = math.min(COUNT_MAX, last.n + n)
+    else
+        if #q >= QUEUE_MAX then return false, "the queue holds " .. QUEUE_MAX .. " recipes: make or remove one first." end
+        q[#q + 1] = { id = r.id, n = n, made = 0 }
+    end
+    Changed()
+    return true, string.format("queued %d x %s (%d in the queue).", n, r.name, #q)
+end
+
+function Track.QueueRemove(i, charKey)
+    local q = QGet(charKey)
+    if not (q and q[i]) then return end
+    table.remove(q, i)
+    if i == 1 then pending = nil end
+    Tidy(charKey)
+    Changed()
+end
+
+-- Moves entry i by delta (-1 up, 1 down); returns its new place.
+function Track.QueueMove(i, delta, charKey)
+    local q = QGet(charKey)
+    local j = i and delta and i + delta
+    if not (q and q[i] and q[j]) then return i end
+    q[i], q[j] = q[j], q[i]
+    if i == 1 or j == 1 then pending = nil end
+    Changed()
+    return j
+end
+
+-- The entry's count (crafts wanted in all, at least one more than made).
+function Track.QueueSetCount(i, n, charKey)
+    local q = QGet(charKey)
+    local e = q and q[i]
+    if not e then return end
+    e.n = math.max((e.made or 0) + 1, math.min(COUNT_MAX, math.floor(n)))
+    Changed()
+end
+
+function Track.QueueClear(charKey)
+    local q = QGet(charKey)
+    if not q then return end
+    for i = #q, 1, -1 do q[i] = nil end
+    pending = nil
+    Tidy(charKey)
+    Changed()
+end
+
+-- A craft the game reports made (Professions, UNIT_SPELLCAST_SUCCEEDED of a
+-- recipe): it counts for the first entry of that recipe still short. An
+-- entry made in full leaves the queue with one chat line.
+function Track.QueueCrafted(spellID, charKey)
+    local q = QGet(charKey)
+    if not q then return end
+    if pending and pending.id == spellID then
+        pending.left, pending.at = pending.left - 1, GetTime()
+        if pending.left <= 0 then pending = nil end
+    end
+    for i, e in ipairs(q) do
+        if e.id == spellID and (e.made or 0) < e.n then
+            e.made = (e.made or 0) + 1
+            if e.made >= e.n then
+                table.remove(q, i)
+                local r = DATA().recipes[spellID]
+                local nxt = q[1] and DATA().recipes[q[1].id]
+                ns.Print(string.format("queue: %d x %s made.%s", e.n, r and r.name or "?",
+                    nxt and (" Next: " .. nxt.name .. ".") or " The queue is done."))
+                Tidy(charKey)
+            end
+            Changed()
+            return
+        end
+    end
+end
+
+-- The queue as the window shows it: { rows = { { e, r, left, canMake,
+-- ready, missing = { { id, n } } } }, shop = { { id, n, cost, short, src } },
+-- buyCost, unpriced, unknown }. Materials come from the bags in queue order;
+-- what an earlier entry makes counts for the later ones. The shop is what
+-- the whole queue still lacks, priced by Professions.BuyCost (a part with no
+-- price is never counted as one).
+function Track.QueueStatus(charKey)
+    local q = QGet(charKey) or {}
+    local bags = {}
+    for id, b in pairs(ns.Data.Bags()) do bags[id] = b.n end
+    local out = { rows = {}, shop = {}, buyCost = 0, unpriced = 0, unknown = 0 }
+    local short, order = {}, {}
+    for i, e in ipairs(q) do
+        local r = DATA().recipes[e.id]
+        local left = math.max(0, e.n - (e.made or 0))
+        local row = { i = i, e = e, r = r, left = left, canMake = 0, missing = {} }
+        if not r then
+            out.unknown = out.unknown + 1
+        else
+            local can = left
+            for _, rg in ipairs(r.reagents or {}) do
+                can = math.min(can, math.floor((bags[rg[1]] or 0) / math.max(rg[2], 1)))
+            end
+            row.canMake = math.max(0, can)
+            row.ready = row.canMake > 0
+            for _, rg in ipairs(r.reagents or {}) do
+                local need = rg[2] * left
+                local use = math.min(bags[rg[1]] or 0, need)
+                bags[rg[1]] = (bags[rg[1]] or 0) - use
+                if need > use then
+                    row.missing[#row.missing + 1] = { id = rg[1], n = need - use }
+                    if not short[rg[1]] then order[#order + 1] = rg[1] end
+                    short[rg[1]] = (short[rg[1]] or 0) + need - use
+                end
+            end
+            if r.creates then bags[r.creates] = (bags[r.creates] or 0) + left * (r.makes or 1) end
+        end
+        out.rows[#out.rows + 1] = row
+    end
+    local bought = {}
+    for _, id in ipairs(order) do
+        local n = short[id]
+        local c, info = P().BuyCost(id, n, bought[id] or 0)
+        bought[id] = (bought[id] or 0) + n
+        local priced = n - info.short
+        out.shop[#out.shop + 1] = { id = id, n = n, cost = info.short == 0 and c or nil, partial = info.partial,
+            short = info.short > 0 and info.short or nil, src = info.src, unit = priced > 0 and info.partial / priced or nil }
+        out.buyCost = out.buyCost + info.partial
+        if info.short > 0 then out.unpriced = out.unpriced + 1 end
+    end
+    return out
+end
+
+-- Whether a step is still being made: the player is casting, or the game's
+-- repeats of the last step are still coming.
+function Track.QueueBusy()
+    if S.Call(UnitCastingInfo, "player") ~= nil then return true end
+    if pending and pending.left > 0 and GetTime() - pending.at < STEP_GAP then return true end
+    return false
+end
+
+-- One press: the first entry, as one game command with what is left of its
+-- count (capped by the game at what the bags make). Returns ok, message.
+function Track.QueueStep(charKey)
+    local q = QGet(charKey)
+    local e = q and q[1]
+    if not e then return false, "the crafting queue is empty." end
+    if ns.InCombat() then return false, "not in combat." end
+    local r = DATA().recipes[e.id]
+    -- Unknown is never acted on: a recipe this version does not know stops the queue.
+    if not r then return false, "the first recipe in the queue is not one " .. ns.NAME .. " knows: remove it." end
+    if Track.QueueBusy() then return false, "still making the last step: press again when it ends." end
+    local left = math.max(1, e.n - (e.made or 0))
+    local ok, msg, k = P().Craft(r, left)
+    if ok then
+        pending = { id = r.id, left = Num(k) or 1, at = GetTime() }
+        msg = "queue step: " .. msg
+    end
+    return ok, msg
+end
+Track.QueuePending = function() return pending end
+
+---------------------------------------------------------------------------
 -- Purchases and the mailbox
 ---------------------------------------------------------------------------
 local tentative = {}       -- { { id, n, at (GetTime) } } buyouts not yet confirmed
@@ -441,7 +662,7 @@ end
 local lastMoney
 
 ns.RegisterModule("CraftTrack", {
-    defaults = { craftTrack = {} },
+    defaults = { craftTrack = {}, craftQueue = {} },
     init = function()
         HookBuys()
         lastMoney = Num(S.Call(GetMoney))
@@ -453,6 +674,17 @@ ns.RegisterModule("CraftTrack", {
                 end
             end
         end
+    end,
+    -- /talod queue: the window; /talod queue next: one step (a typed command is a press).
+    slash = function(command, rest)
+        if command ~= "queue" then return false end
+        if (rest or ""):match("^%s*next%s*$") then
+            local _, msg = Track.QueueStep()
+            if msg then ns.Print(msg) end
+        elseif ns.CraftQueueUI then
+            ns.CraftQueueUI.Open()
+        end
+        return true
     end,
     -- MAIL_SHOW comes before the letters do: only MAIL_INBOX_UPDATE is read.
     events = { "PLAYER_MONEY", "CHAT_MSG_SYSTEM", "MAIL_INBOX_UPDATE" },

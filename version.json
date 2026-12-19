@@ -1,7 +1,67 @@
 {
-  "version": "0.48.0",
-  "date": "2026-12-15",
+  "version": "0.54.1",
+  "date": "2026-12-16",
   "history": [
+    {
+      "version": "0.54.1",
+      "date": "2026-12-16",
+      "from": "0.54.0",
+      "note": "Guild bank gifts and ten-minute roster reads on by default"
+    },
+    {
+      "version": "0.54.0",
+      "date": "2026-12-15",
+      "from": "0.53.0",
+      "note": "Member journeys: ten-minute roster reads in the End of day export"
+    },
+    {
+      "version": "0.53.0",
+      "date": "2026-12-15",
+      "from": "0.52.0",
+      "note": "End of day Tidy up"
+    },
+    {
+      "version": "0.52.0",
+      "date": "2026-12-15",
+      "from": "0.51.0",
+      "note": "Auction queue: cancel undercut auctions and post again, one per press"
+    },
+    {
+      "version": "0.51.0",
+      "date": "2026-12-15",
+      "from": "0.50.0",
+      "note": "Auction mail panel: one letter per press"
+    },
+    {
+      "version": "0.50.0",
+      "date": "2026-12-15",
+      "from": "0.49.2",
+      "note": "Crafting queue: several recipes in order, one press per step"
+    },
+    {
+      "version": "0.49.2",
+      "date": "2026-12-15",
+      "from": "0.49.1",
+      "note": "End of day fixes from the TALOE pictures"
+    },
+    {
+      "version": "0.49.1",
+      "date": "2026-12-15",
+      "from": "0.49.0",
+      "note": "Sale values, the desk's relist value and the overpriced-look yardstick follow the last two weeks"
+    },
+    {
+      "version": "0.49.0",
+      "date": "2026-12-15",
+      "from": "0.48.1",
+      "note": "End of day export carries guild bank gifts"
+    },
+    {
+      "version": "0.48.1",
+      "date": "2026-12-15",
+      "from": "0.48.0",
+      "note": "End of day ticks only guild and event parties"
+    },
     {
       "version": "0.48.0",
       "date": "2026-12-15",

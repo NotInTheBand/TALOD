@@ -147,6 +147,20 @@ function Market.MarkOverpriced(points)
     -- medN: the true median (as MarkColumns).
     table.sort(units)
     local medN = #units > 0 and ((#units % 2 == 0) and (units[#units / 2] + units[#units / 2 + 1]) / 2 or units[(#units + 1) / 2]) or nil
+    -- The yardstick from the recent days when they hold enough looks (R10, as MarkColumns).
+    local newestT
+    for _, pt in ipairs(points) do newestT = math.max(newestT or pt.t, pt.t) end
+    local rAll, rExact = {}, {}
+    if newestT then
+        local from = ns.Prices.DayKey(newestT) - Market.USUAL_DAYS
+        for _, pt in ipairs(points) do
+            if ns.Prices.DayKey(pt.t) > from then
+                rAll[#rAll + 1] = pt.p
+                if not pt.b then rExact[#rExact + 1] = pt.p end
+            end
+        end
+    end
+    if #rAll >= OUTLIER_LOOKS then all, exact = rAll, rExact end
     local ref = { base = Median(#exact >= 2 and exact or all), medN = medN, keepExact = #exact == 1 }
     local kept, keptExact, over = {}, {}, 0
     local solid = {}
@@ -234,7 +248,7 @@ local function NewScratch()
             -- Per kept day: its day key, newest look and the day's true median (the trend's value).
             keptD = { len = 0 }, keptT = { len = 0 }, keptM = { len = 0 }, keptXD = { len = 0 }, keptXT = { len = 0 },
             keptXM = { len = 0 }, dayVals = { len = 0 }, dayValsX = { len = 0 }, selLow = { len = 0 }, selMid = { len = 0 },
-            dayUnits = { len = 0 } } }
+            dayUnits = { len = 0 }, recentAll = { len = 0 }, recentExact = { len = 0 } } }
 end
 local spares = { NewScratch() }
 
@@ -276,20 +290,43 @@ end
 -- how often you looked does not weigh: twelve looks in one evening at the
 -- old price must not outvote three days at the new one.
 -- fromDay: only the days after it give the usual price and the trend's
--- yardstick (none of them: every day, marked stale).
+-- yardstick (none of them: every day, marked stale), and the yardstick the
+-- odd looks are marked with (Market.MarkBase: the recent days' looks when
+-- there are enough of them).
 local function MarkColumns(sc, T, P, B, N, A, n, fromDay)
     local pool, markRef, solid, over, under = sc.pool, sc.markRef, sc.solid, sc.over, sc.under
     local Step = ns.Data.Step
     local all, exact, kept, keptExact, units = pool.all, pool.exact, pool.kept, pool.keptExact, pool.units
-    Clear(all) Clear(exact) Clear(kept) Clear(keptExact) Clear(units)
+    local rAll, rExact = pool.recentAll, pool.recentExact
+    Clear(all) Clear(exact) Clear(kept) Clear(keptExact) Clear(units) Clear(rAll) Clear(rExact)
+    -- In the window: past fromDay's end. DayKey only near that midnight (a
+    -- daylight-saving day moves it by an hour), a compare elsewhere.
+    local lowT, highT
+    if fromDay then
+        local edge = ns.Prices.DayNoon(fromDay + 1) - 43200
+        lowT, highT = edge - 7200, edge + 7200
+    end
+    local DayKeyOf = ns.Prices.DayKey
     for i = 1, n do
         if i % STEP_LOOKS == 0 then Step() end
-        Push(all, P[i])
-        if not B[i] then Push(exact, P[i]) end
+        local p, t = P[i], T[i]
+        Push(all, p)
+        if not B[i] then Push(exact, p) end
         if type(N[i]) == "number" and N[i] > 0 then Push(units, N[i]) end
+        if lowT and t >= lowT and (t >= highT or DayKeyOf(t) > fromDay) then
+            Push(rAll, p)
+            if not B[i] then Push(rExact, p) end
+        end
     end
-    markRef.keepExact = exact.len == 1
-    markRef.base = MedianOfList(exact.len >= 2 and exact or all)
+    -- R10: the yardstick from the recent days when they hold enough looks to
+    -- mark (OUTLIER_LOOKS), else from every look. A median of months of looks
+    -- lags a market that moved: after a slide, the new level read as "under"
+    -- and a look back at the old level as normal; after a rise, the new level
+    -- read as "over".
+    local bAll, bExact = all, exact
+    if rAll.len >= OUTLIER_LOOKS then bAll, bExact = rAll, rExact end
+    markRef.keepExact = bExact.len == 1
+    markRef.base = MedianOfList(bExact.len >= 2 and bExact or bAll)
     -- The usual supply for the thin test is the true median: with half the
     -- looks single units at a joke price, the low median would be 1 unit and
     -- nothing would read as thin (Thin no longer takes one auction alone).
@@ -461,10 +498,18 @@ end
 -- The price to reckon with when selling: the lowest at your last look,
 -- unless that look is overpriced, then the usual price. Returns price, stats,
 -- and true when the usual price stood in.
+-- In a falling market the usual price stands in at the recent level when
+-- that is lower (Market.Lag, as Deals and the desk; D-2271): a two-week
+-- median would value what you sell at a price the market has left.
 function Market.FairPrice(id)
     local s = Market.Stats(id)
     if not s then return nil, nil end
-    if (s.overNow or s.underNow or s.roughNow) and s.usual then return s.usual, s, true end
+    if (s.overNow or s.underNow or s.roughNow) and s.usual then
+        local lag = Market.Lag(id, s)
+        local recent = lag and lag.recent
+        if recent and recent < s.usual then return recent, s, true end
+        return s.usual, s, true
+    end
     return s.p, s, false
 end
 
@@ -2116,7 +2161,22 @@ end
 -- fall: the slide over USUAL_DAYS as a share of `usual` (0 when not falling).
 -- Kept per stats table: the same looks give the same answer.
 local lagMemo = setmetatable({}, { __mode = "k" })
-local lagDays, lagLows = {}, {}
+-- Reused columns (one local: Market.lua is near Lua's 200 locals).
+local lagCols = { days = {}, lows = {}, k = {}, v = {}, recent = {}, slopes = {} }
+-- The median of the first n values of a reused list (sorted in place, its
+-- tail past n left as it is): true = the true median (the mean of the middle
+-- two), false = the low one (as Median). nil when n is 0.
+local function SortedPick(v, n, true_)
+    if n == 0 then return nil end
+    for i = 2, n do
+        local x, j = v[i], i - 1
+        while j >= 1 and v[j] > x do v[j + 1] = v[j] j = j - 1 end
+        v[j + 1] = x
+    end
+    if n % 2 == 1 then return v[(n + 1) / 2] end
+    if true_ then return (v[n / 2] + v[n / 2 + 1]) / 2 end
+    return v[n / 2]
+end
 function Market.Lag(id, s)
     s = s or Market.Stats(id)
     if not s then return nil end
@@ -2142,25 +2202,46 @@ function Market.Lag(id, s)
         local d = DayKey(c.t[i])
         oldest = math.min(oldest or d, d)
     end
-    local days = {}
+    -- Day values in reused columns (dayK, dayV; m of them): a big save's
+    -- warm-up runs this for every item with a ladder (the desk's relist
+    -- value), so nothing here makes a table but the answer.
+    local lagDays, lagLows, dayK, dayV = lagCols.days, lagCols.lows, lagCols.k, lagCols.v
+    local recentV, slopeV = lagCols.recent, lagCols.slopes
+    local m = 0
     for k = 1, list.len do
         local d = keys[k]
-        if d > today - USUAL_DAYS and d <= today then days[#days + 1] = { d, list[k] } end
+        if d > today - USUAL_DAYS and d <= today then m = m + 1 dayK[m], dayV[m] = d, list[k] end
     end
     spares[#spares + 1] = sc
     -- Older days than the kept looks: the daily summary's lows.
     for i = 1, ns.Prices.DayLowColumns(e, lagDays, lagLows) do
         local d = lagDays[i]
-        if d < oldest and d > today - USUAL_DAYS then days[#days + 1] = { d, lagLows[i] } end
+        if d < oldest and d > today - USUAL_DAYS then m = m + 1 dayK[m], dayV[m] = d, lagLows[i] end
     end
-    table.sort(days, function(a, b) return a[1] < b[1] end)
-    local recentVals = {}
-    for k = #days, 1, -1 do
-        if #recentVals >= RECENT_LEVEL_N or days[k][1] <= today - RECENT_LEVEL_DAYS then break end
-        recentVals[#recentVals + 1] = days[k][2]
+    -- By day (insertion sort: at most a few weeks of days).
+    for i = 2, m do
+        local k, v, j = dayK[i], dayV[i], i - 1
+        while j >= 1 and dayK[j] > k do dayK[j + 1], dayV[j + 1] = dayK[j], dayV[j] j = j - 1 end
+        dayK[j + 1], dayV[j + 1] = k, v
     end
-    local out = { recent = Median(recentVals), days = #days }
-    if #days >= FALL_MIN_DAYS then out.slope = Market.TheilSen(days) end
+    -- The recent level: the low median of the RECENT_LEVEL_N newest days within RECENT_LEVEL_DAYS.
+    local r = 0
+    for k = m, 1, -1 do
+        if r >= RECENT_LEVEL_N or dayK[k] <= today - RECENT_LEVEL_DAYS then break end
+        r = r + 1
+        recentV[r] = dayV[k]
+    end
+    local out = { recent = SortedPick(recentV, r, false), days = m }
+    if m >= FALL_MIN_DAYS then
+        local n = 0
+        for i = 1, m - 1 do
+            for j = i + 1, m do
+                local dd = dayK[j] - dayK[i]
+                if dd ~= 0 then n = n + 1 slopeV[n] = (dayV[j] - dayV[i]) / dd end
+            end
+        end
+        out.slope = SortedPick(slopeV, n, true)
+    end
     local usual = s.usualBefore
     out.fall = (out.slope and out.slope < 0 and usual and usual > 0) and (-out.slope * USUAL_DAYS / usual) or 0
     lagMemo[s] = out

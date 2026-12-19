@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Independent checker for TALOD-SESSION v1 bundles (with TALOD-ATT v1, TALOD-ROSTER v1 and TALOD-CHAT v1 blocks).
+"""Independent checker for TALOD-SESSION v1 bundles (with TALOD-ATT v1, TALOD-ROSTER v1, TALOD-BANK v1, TALOD-TRACK v1
+and TALOD-CHAT v1 blocks).
 
 Written from the format specs, not from the addon's Lua, so the two can catch each other's mistakes.
 Standard library only. Not shipped.
 
     python tests/session_check.py check <bundle.txt>            OK, or the first bad line and why (exit 0 / 1)
-    python tests/session_check.py receipt <bundle.txt> [toUnix]  the receipt codes for A, C, AC, R, AR, CR, ACR (hhhh-hhhh)
+    python tests/session_check.py receipt <bundle.txt> [toUnix]  the receipt codes for A, C, R, B, T and their mixes (hhhh-hhhh)
     python tests/session_check.py --self-test                    built-in cases (exit 0 / 1)
 
 Where the specs left a rule open, TIS settled it in D-162 ("Clarifications", which win over the older ATT and CHAT
@@ -41,10 +42,18 @@ M_SRCS = ("sys", "diff", "log")
 CHAT_ORDER = {"K": 0, "S": 1, "P": 2, "C": 3, "H": 4, "M": 5}
 SORT_KEY = {"K": "rankIndex", "S": "fromUnix", "P": "hourUnix", "C": "unix", "H": "fromUnix", "M": "loUnix"}
 FIELDS = {"G": 6, "E": 8, "V": 3, "R": 13, "B": 4, "X": 5, "K": 3, "S": 3, "P": 4, "C": 5, "H": 4, "M": 11, "END": 3,
-          "Y": 5, "N": 12}
+          "Y": 5, "N": 12, "D": 9}
 MAX_MEMBERS = 1000          # ROSTER v1: N lines, and Y skipped
-RECEIPT_PARTS = ("A", "C", "AC", "R", "AR", "CR", "ACR")
-HEADS = ("TALOD-ATT^", "TALOD-ROSTER^", "TALOD-CHAT^")
+MAX_GIFTS = 3000            # BANK v1 (D-2100): D lines
+MAX_ITEM_COUNT = 10000      # BANK v1: units of one item in one gift
+MAX_READS = 1008            # TRACK v1 (D-2401): T lines
+MAX_SEEN = 20000            # TRACK v1: P lines
+MIN_READ_GAP = 300          # TRACK v1 "track-dense": seconds between two reads
+MAX_WAITING = 100000        # TRACK v1: V waiting
+# Receipt parts: any non-empty pick of A, C, R, B, T, in that order (BANK v1 adds B, TRACK v1 adds T), counted as bits
+# A=1 C=2 R=4 B=8 T=16.
+RECEIPT_PARTS = tuple("".join(c for i, c in enumerate("ACRBT") if m >> i & 1) for m in range(1, 32))
+HEADS = ("TALOD-ATT^", "TALOD-ROSTER^", "TALOD-BANK^", "TALOD-TRACK^", "TALOD-CHAT^")
 
 NUM_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 CLASS_RE = re.compile(r"^[A-Z]{1,20}$")
@@ -224,6 +233,8 @@ class Bundle(object):
         self.att = []          # dicts: line, start, end, r, b
         self.chat = None       # dict: line, seq, frm, to, rows
         self.roster = None     # dict: yline, read, members, notes, skipped, ranks
+        self.bank = None       # dict: vline, gifts (list of dicts)
+        self.track = None      # dict: vline, reads (list of dicts with seen)
         self.row_count = None
         self.crc = None
 
@@ -293,6 +304,10 @@ def check_bytes(data):
                 raise Bad(n, "an ATT block after the CHAT block (ATT blocks come first)")
             if bd.roster is not None:
                 raise Bad(n, "an ATT block after the ROSTER block (ATT blocks come first)")
+            if bd.bank is not None:
+                raise Bad(n, "an ATT block after the BANK block (ATT blocks come first)")
+            if bd.track is not None:
+                raise Bad(n, "an ATT block after the TRACK block (ATT blocks come first)")
             if len(bd.att) >= MAX_ATT_BLOCKS:
                 raise Bad(n, "more than %d ATT blocks" % MAX_ATT_BLOCKS)
             pos, blk = att_block(body, pos, bd)
@@ -305,7 +320,25 @@ def check_bytes(data):
                 raise Bad(n, "a second ROSTER block (at most one)")
             if bd.chat is not None:
                 raise Bad(n, "a ROSTER block after the CHAT block (ROSTER comes before CHAT)")
+            if bd.bank is not None:
+                raise Bad(n, "a ROSTER block after the BANK block (ROSTER comes before BANK)")
+            if bd.track is not None:
+                raise Bad(n, "a ROSTER block after the TRACK block (ROSTER comes before TRACK)")
             pos, bd.roster = roster_block(body, pos, bd)
+        elif ln == "TALOD-BANK^1":
+            if bd.bank is not None:
+                raise Bad(n, "a second BANK block (at most one)")
+            if bd.chat is not None:
+                raise Bad(n, "a BANK block after the CHAT block (BANK comes before CHAT)")
+            if bd.track is not None:
+                raise Bad(n, "a BANK block after the TRACK block (BANK comes before TRACK)")
+            pos, bd.bank = bank_block(body, pos, bd)
+        elif ln == "TALOD-TRACK^1":
+            if bd.track is not None:
+                raise Bad(n, "a second TRACK block (at most one)")
+            if bd.chat is not None:
+                raise Bad(n, "a TRACK block after the CHAT block (TRACK comes before CHAT)")
+            pos, bd.track = track_block(body, pos, bd)
         elif ln == "TALOD-CHAT^1":
             if bd.chat is not None:
                 raise Bad(n, "a second CHAT block (at most one)")
@@ -313,14 +346,15 @@ def check_bytes(data):
         elif ln.startswith(HEADS):
             raise Bad(n, "unsupported block version %r (this checker knows 1)" % ln)
         else:
-            raise Bad(n, "expected TALOD-ATT^1, TALOD-ROSTER^1, TALOD-CHAT^1 or END, found a %r line" % ln.split("^", 1)[0])
+            raise Bad(n, "expected TALOD-ATT^1, TALOD-ROSTER^1, TALOD-BANK^1, TALOD-TRACK^1, TALOD-CHAT^1 or END, found a %r line"
+                      % ln.split("^", 1)[0])
 
     if end_at is None:
         raise Bad(lines[-1][0] + 1, "END line missing (the bundle is cut short)")
     n, ln = lines[end_at]
     check_line_chars(n, ln)
-    if not bd.att and bd.chat is None and bd.roster is None:
-        raise Bad(n, "the bundle has no block (at least one ATT, ROSTER or CHAT block)")
+    if not bd.att and bd.chat is None and bd.roster is None and bd.bank is None and bd.track is None:
+        raise Bad(n, "the bundle has no block (at least one ATT, ROSTER, BANK, TRACK or CHAT block)")
     f = fields(n, ln, "END")
     rc = num(n, f[1], "rowCount", 1, MAX_ROWCOUNT)
     if not CRC_RE.match(f[2]):
@@ -664,6 +698,139 @@ def roster_block(body, pos, bd):
     if char_key(bd.g["name"], bd.g["erealm"]) not in seen:
         raise Bad(yline, "the exporter has no N line of their own")
     return pos, ro
+
+
+def bank_block(body, pos, bd):
+    """TALOD-BANK v1 (D-2100): V, then 1-3000 D lines in time order (equal times allowed)."""
+    hn, _ = body[pos]
+    pos += 1
+    if pos >= len(body):
+        raise Bad(hn + 1, "BANK block has no V line")
+    n, ln = body[pos]
+    check_line_chars(n, ln)
+    if ln.split("^", 1)[0] != "V":
+        raise Bad(n, "the line after TALOD-BANK^1 must be the V line")
+    f = ln.split("^")
+    if len(f) != 2:
+        raise Bad(n, "V line has %d fields, expected 2" % len(f))
+    vline = n
+    count = num(n, f[1], "gifts", 1, MAX_GIFTS)
+    bk = {"vline": vline, "gifts": []}
+    last = None
+    pos += 1
+    while pos < len(body):
+        n, ln = body[pos]
+        if ln.startswith(HEADS):
+            break
+        check_line_chars(n, ln)
+        kind = ln.split("^", 1)[0]
+        if kind != "D":
+            raise Bad(n, "a BANK block holds only D lines after V, found a %r line" % kind)
+        if len(bk["gifts"]) >= MAX_GIFTS:
+            raise Bad(n, "more than %d D lines" % MAX_GIFTS)
+        f = fields(n, ln, "D")
+        t = unix(n, f[1], "unix")
+        if last is not None and t < last:
+            raise Bad(n, "D unix must not go down (%d after %d)" % (t, last))
+        last = t
+        if f[3] not in ("W", "M", "T"):
+            raise Bad(n, "route %r must be W, M or T" % f[3])
+        if f[2] not in ("E", "H", "D"):
+            raise Bad(n, "precision %r must be E, H or D" % f[2])
+        if (f[3] == "W") != (f[2] != "E"):
+            raise Bad(n, "precision %s does not go with route %s (W takes H or D, M and T take E)" % (f[2], f[3]))
+        person(n, f[4], f[5], "giver", False)
+        if f[6] != "":
+            if f[7] != "" or f[8] != "":
+                raise Bad(n, "a gift is money or an item, not both")
+            gift = {"copper": num(n, f[6], "copper", 1, MAX_INT32)}
+        else:
+            if f[7] == "" or f[8] == "":
+                raise Bad(n, "an item gift needs itemId and count")
+            gift = {"item": num(n, f[7], "itemId", 1, MAX_INT32), "count": num(n, f[8], "count", 1, MAX_ITEM_COUNT)}
+        gift.update({"line": n, "unix": t, "precision": f[2], "route": f[3], "name": f[4], "realm": f[5]})
+        bk["gifts"].append(gift)
+        pos += 1
+    if len(bk["gifts"]) != count:
+        raise Bad(vline, "V says %d gifts, the block has %d D lines" % (count, len(bk["gifts"])))
+    return pos, bk
+
+
+def track_block(body, pos, bd):
+    """TALOD-TRACK v1 (D-2401): V^reads^waiting, then 1-1008 reads: T^unix^members^online and its online P lines."""
+    hn, _ = body[pos]
+    pos += 1
+    if pos >= len(body):
+        raise Bad(hn + 1, "TRACK block has no V line")
+    n, ln = body[pos]
+    check_line_chars(n, ln)
+    if ln.split("^", 1)[0] != "V":
+        raise Bad(n, "the line after TALOD-TRACK^1 must be the V line")
+    f = ln.split("^")
+    if len(f) != 3:
+        raise Bad(n, "V line has %d fields, expected 3" % len(f))
+    vline = n
+    count = num(n, f[1], "reads", 1, MAX_READS)
+    num(n, f[2], "waiting", 0, MAX_WAITING)
+    me = char_key(bd.g["name"], bd.g["erealm"])
+    tr = {"vline": vline, "reads": []}
+    seen = 0
+    last = None
+    read = None
+    pos += 1
+    while pos < len(body):
+        n, ln = body[pos]
+        if ln.startswith(HEADS):
+            break
+        check_line_chars(n, ln)
+        kind = ln.split("^", 1)[0]
+        if kind == "T":
+            if read is not None and len(read["seen"]) != read["online"]:
+                raise Bad(read["line"], "T says %d online, the read has %d P lines" % (read["online"], len(read["seen"])))
+            if read is not None and me not in read["keys"]:
+                raise Bad(read["line"], "the exporter has no P line in this read (track-self)")
+            if len(tr["reads"]) >= MAX_READS:
+                raise Bad(n, "more than %d T lines" % MAX_READS)
+            f = ln.split("^")
+            if len(f) != 4:
+                raise Bad(n, "T line has %d fields, expected 4" % len(f))
+            t = unix(n, f[1], "readUnix")
+            if last is not None and t - last < MIN_READ_GAP:
+                raise Bad(n, "T readUnix %d is less than %d s after %d (track-dense)" % (t, MIN_READ_GAP, last))
+            last = t
+            members = num(n, f[2], "members", 1, MAX_MEMBERS)
+            online = num(n, f[3], "online", 1, members)
+            read = {"line": n, "unix": t, "members": members, "online": online, "seen": [], "keys": set()}
+            tr["reads"].append(read)
+        elif kind == "P":
+            if read is None:
+                raise Bad(n, "a P line before the first T line")
+            f = ln.split("^")
+            if len(f) != 6:
+                raise Bad(n, "P line has %d fields, expected 6" % len(f))
+            person(n, f[1], f[2], "member", False)
+            if not CLASS_RE.match(f[3]):
+                raise Bad(n, "CLASS %r must be 1-20 of A-Z" % f[3])
+            lvl = num(n, f[4], "level", 1, 99)
+            text(n, f[5], "zone", 0, 64)
+            key = char_key(f[1], f[2])
+            if key in read["keys"]:
+                raise Bad(n, "%s-%s twice in one read" % (f[1], f[2]))
+            read["keys"].add(key)
+            seen += 1
+            if seen > MAX_SEEN:
+                raise Bad(n, "more than %d P lines (too-many-rows)" % MAX_SEEN)
+            read["seen"].append({"line": n, "name": f[1], "realm": f[2], "class": f[3], "level": lvl, "zone": f[5]})
+        else:
+            raise Bad(n, "a TRACK block holds only T and P lines after V, found a %r line" % kind)
+        pos += 1
+    if read is not None and len(read["seen"]) != read["online"]:
+        raise Bad(read["line"], "T says %d online, the read has %d P lines" % (read["online"], len(read["seen"])))
+    if read is not None and me not in read["keys"]:
+        raise Bad(read["line"], "the exporter has no P line in this read (track-self)")
+    if len(tr["reads"]) != count:
+        raise Bad(vline, "V says %d reads, the block has %d T lines" % (count, len(tr["reads"])))
+    return pos, tr
 
 
 def check_file(path):
@@ -1237,6 +1404,77 @@ def self_test():
         failures.append("roster members / skipped read back")
     if [p for p, _ in receipt_codes(bdr)] != list(RECEIPT_PARTS):
         failures.append("receipt parts list")
+
+    # BANK v1 (D-2100): between ROSTER and CHAT, and each of its rules.
+    bank = ["TALOD-BANK^1", "V^3", "D^%d^H^W^Brenna Ashby^Stormreach^1500000^^" % (T0 + 50),
+            "D^%d^E^M^Élise Moreau^Silver Hand^^2589^20" % (T0 + 50), "D^%d^E^T^Aldric Vane^Stormreach^7^^" % (T0 + 90)]
+    expect_ok("bank between ROSTER and CHAT", build([G] + ATT1 + roster + bank + CHAT))
+    expect_ok("bank alone", build([G] + bank))
+    bl = len([G] + roster) + 2            # the bundle line of TALOD-BANK^1
+
+    def bk(i, v):
+        b = list(bank)
+        b[i] = v
+        return build([G] + roster + b)
+
+    expect_bad("bank before roster", build([G] + bank + roster), "after the BANK block", 8)
+    expect_bad("ATT after bank", build([G] + bank + ATT1), "ATT block after the BANK", 8)
+    expect_bad("bank after chat", build([G] + CHAT + bank), "after the CHAT block", len([G] + CHAT) + 2)
+    expect_bad("second bank", build([G] + bank + bank), "second BANK", 8)
+    expect_bad("V count", bk(1, "V^2"), "V says 2", bl + 1)
+    expect_bad("V zero", bk(1, "V^0"), "gifts", bl + 1)
+    expect_bad("D order", bk(4, "D^%d^E^T^Aldric Vane^Stormreach^7^^" % (T0 + 10)), "must not go down", bl + 4)
+    expect_bad("D W exact", bk(2, "D^%d^E^W^Brenna Ashby^Stormreach^1^^" % (T0 + 50)), "precision", bl + 2)
+    expect_bad("D M hour", bk(3, "D^%d^H^M^Élise Moreau^Silver Hand^^2589^20" % (T0 + 50)), "precision", bl + 3)
+    expect_bad("D route", bk(2, "D^%d^H^X^Brenna Ashby^Stormreach^1^^" % (T0 + 50)), "route", bl + 2)
+    expect_bad("D both", bk(2, "D^%d^H^W^Brenna Ashby^Stormreach^1^5^1" % (T0 + 50)), "not both", bl + 2)
+    expect_bad("D neither", bk(2, "D^%d^H^W^Brenna Ashby^Stormreach^^5^" % (T0 + 50)), "itemId and count", bl + 2)
+    expect_bad("D copper 0", bk(2, "D^%d^H^W^Brenna Ashby^Stormreach^0^^" % (T0 + 50)), "copper", bl + 2)
+    expect_bad("D count over", bk(3, "D^%d^E^M^Élise Moreau^Silver Hand^^2589^10001" % (T0 + 50)), "count", bl + 3)
+    expect_bad("D fields", bk(4, "D^%d^E^T^Aldric Vane^Stormreach^7^" % (T0 + 90)), "fields", bl + 4)
+    expect_bad("D before 2024", bk(2, "D^1700000000^H^W^Brenna Ashby^Stormreach^1^^"), "unix", bl + 2)
+    expect_bad("other line in bank", bk(4, "N^Aldric Vane^Stormreach^WARRIOR^60^1^1^^^^^"), "only D lines", bl + 4)
+    bdb = check_bytes(build([G] + bank))
+    if [g.get("copper") for g in bdb.bank["gifts"]] != [1500000, None, 7] or bdb.bank["gifts"][1]["count"] != 20:
+        failures.append("bank gifts read back")
+
+    # TRACK v1 (D-2401): between BANK and CHAT, and each of its rules.
+    track = ["TALOD-TRACK^1", "V^2^0", "T^%d^40^2" % (T0 + 100), "P^Aldric Vane^Stormreach^WARRIOR^60^Orgrimmar",
+             "P^Élise Moreau^Silver Hand^MAGE^34^", "T^%d^40^1" % (T0 + 700), "P^Aldric Vane^Stormreach^WARRIOR^60^Ragefire Chasm"]
+    expect_ok("track between BANK and CHAT", build([G] + ATT1 + roster + bank + track + CHAT))
+    expect_ok("track alone", build([G] + track))
+    tl = len([G] + roster) + 2            # the bundle line of TALOD-TRACK^1
+
+    def tk(i, v):
+        t = list(track)
+        if v is None:
+            del t[i]
+        else:
+            t[i] = v
+        return build([G] + roster + t)
+
+    expect_bad("track before bank", build([G] + track + bank), "after the TRACK block", 10)
+    expect_bad("track after chat", build([G] + CHAT + track), "after the CHAT block", len([G] + CHAT) + 2)
+    expect_bad("second track", build([G] + track + track), "second TRACK", 10)
+    expect_bad("track V count", tk(1, "V^3^0"), "V says 3", tl + 1)
+    expect_bad("track V fields", tk(1, "V^2"), "fields", tl + 1)
+    expect_bad("track V zero", tk(1, "V^0^0"), "reads", tl + 1)
+    expect_bad("track dense", tk(5, "T^%d^40^1" % (T0 + 399)), "track-dense", tl + 5)
+    expect_bad("track online count", tk(2, "T^%d^40^3" % (T0 + 100)), "T says 3 online", tl + 2)
+    expect_bad("track online over members", tk(2, "T^%d^1^2" % (T0 + 100)), "online", tl + 2)
+    expect_bad("track self", tk(3, "P^Brenna Ashby^Stormreach^PRIEST^60^Orgrimmar"), "track-self", tl + 2)
+    expect_bad("track twice", tk(4, "P^ALDRIC VANE^Stormreach^WARRIOR^60^"), "twice", tl + 4)
+    expect_bad("track class", tk(4, "P^Élise Moreau^Silver Hand^Mage^34^"), "CLASS", tl + 4)
+    expect_bad("track level", tk(4, "P^Élise Moreau^Silver Hand^MAGE^100^"), "level", tl + 4)
+    expect_bad("track zone", tk(4, "P^Élise Moreau^Silver Hand^MAGE^34^" + "z" * 65), "zone", tl + 4)
+    expect_bad("track P first", tk(2, "P^Brenna Ashby^Stormreach^PRIEST^60^"), "before the first T", tl + 2)
+    expect_bad("track other line", tk(4, "D^%d^E^T^Aldric Vane^Stormreach^7^^" % T0), "only T and P", tl + 4)
+    bdt = check_bytes(build([G] + track))
+    if [len(r["seen"]) for r in bdt.track["reads"]] != [2, 1] or bdt.track["reads"][1]["seen"][0]["zone"] != "Ragefire Chasm":
+        failures.append("track reads read back")
+    if len(RECEIPT_PARTS) != 31 or RECEIPT_PARTS[:15] != ("A", "C", "AC", "R", "AR", "CR", "ACR", "B", "AB", "CB", "ACB",
+                                                         "RB", "ARB", "CRB", "ACRB") or RECEIPT_PARTS[-1] != "ACRBT":
+        failures.append("receipt parts: 31 in bit order, the first fifteen as before T")
 
     # Receipt: zlib against an independent bitwise CRC, and the string's shape.
     bd = check_bytes(good)

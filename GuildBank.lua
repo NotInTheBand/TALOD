@@ -17,14 +17,17 @@
 --
 -- Only members on your own roster count (a name the roster does not know is
 -- not guessed at), never your own characters, never a COD or returned letter.
--- Nothing is sent anywhere: the records wait on this computer for the
--- end-of-day export once TALOBot reads them (a later step).
+-- The records go to TALOBot in the End of day export's BANK block (TALOD-BANK
+-- v1, D-2100) until a receipt with B comes back; then they are marked sent
+-- and stay here (nothing is deleted).
 --
--- Data per guild (Guild.Data()): bank = { gifts = { { t, who, r, m | (i, n), c } },
--- taken = { [letter key] = time } }. t = when (the window's logs say "N hours
+-- Data per guild (Guild.Data()): bank = { gifts = { { t, who, r, m | (i, n), c, p, q, s } },
+-- taken = { [letter key] = time }, seq }. t = when (the window's logs say "N hours
 -- ago": an estimate to the hour, older ones to the day), who = the roster key,
 -- r = "w" window / "m" mail / "t" trade, m = copper, i = item id, n = count,
--- c = the character that saw it (Store.Me()).
+-- c = the character that saw it (Store.Me()), p = "h" / "d" how exact a window
+-- time is (to the hour / to the day; none on records made before 0.47), q = the
+-- record's number in this guild (seq counts them), s = sent to TALOBot.
 
 local ADDON_NAME, ns = ...
 local S = ns.Secret
@@ -94,13 +97,38 @@ local function ItemID(link)
     return link and tonumber(link:match("item:(%d+)")) or nil
 end
 
+-- Each record's number in its guild, in the order they were made (records
+-- from before numbers existed get theirs, in list order, on the first export).
+local function Number(b, rec)
+    b.seq = (Num(b.seq) or 0) + 1
+    rec.q = b.seq
+end
+
 local function Add(g, rec)
     local b = Store(g)
     rec.c = ns.Store.Me()
+    Number(b, rec)
     b.gifts[#b.gifts + 1] = rec
     if #b.gifts > MAX_GIFTS then
+        -- Archived gifts go first, oldest archive first, then the oldest
+        -- (Review R4: a cap never takes a gift while archived ones are kept).
+        local over, drop, arc = #b.gifts - MAX_GIFTS, {}, {}
+        for _, x in ipairs(b.gifts) do
+            if type(x) == "table" and type(x.arc) == "number" then arc[#arc + 1] = x end
+        end
+        table.sort(arc, function(x, y) return x.arc < y.arc end)
+        for _, x in ipairs(arc) do
+            if over == 0 then break end
+            drop[x], over = true, over - 1
+        end
+        for _, x in ipairs(b.gifts) do
+            if over == 0 then break end
+            if not drop[x] then drop[x], over = true, over - 1 end
+        end
         local keep = {}
-        for i = #b.gifts - MAX_GIFTS + 1, #b.gifts do keep[#keep + 1] = b.gifts[i] end
+        for _, x in ipairs(b.gifts) do
+            if not drop[x] then keep[#keep + 1] = x end
+        end
         b.gifts = keep
     end
     ns.Data.Changed("guild.bank")
@@ -178,7 +206,8 @@ function Bank.ReadLogs()
             if best then
                 used[best] = true
             else
-                local rec = Add(g, { t = t, who = who, r = "w", m = line.m, i = line.i, n = line.i and line.n or nil })
+                local rec = Add(g, { t = t, who = who, r = "w", m = line.m, i = line.i, n = line.i and line.n or nil,
+                    p = hoursAgo < 24 and "h" or "d" })
                 used[rec] = true
                 added = added + 1
             end
@@ -338,6 +367,108 @@ function Bank.Gifts(g)
 end
 
 ---------------------------------------------------------------------------
+-- Sending (D-2100: the End of day export's BANK block)
+---------------------------------------------------------------------------
+-- The gifts not yet sent, by record number (numbers given first where missing).
+function Bank.Unsent(g)
+    g = g or Guild.Data()
+    local out = {}
+    if not (g and type(g.bank) == "table" and type(g.bank.gifts) == "table") then return out end
+    local b = g.bank
+    for _, rec in ipairs(b.gifts) do
+        if type(rec) == "table" and not Num(rec.q) then Number(b, rec) end
+    end
+    for _, rec in ipairs(b.gifts) do
+        if type(rec) == "table" and rec.s ~= true then out[#out + 1] = rec end
+    end
+    table.sort(out, function(x, y) return x.q < y.q end)
+    return out
+end
+
+-- How many gifts wait to be sent (no sorting, no numbering: for the screen).
+function Bank.UnsentCount(g)
+    g = g or Guild.Data()
+    local n = 0
+    for _, rec in ipairs(g and type(g.bank) == "table" and type(g.bank.gifts) == "table" and g.bank.gifts or {}) do
+        if type(rec) == "table" and rec.s ~= true then n = n + 1 end
+    end
+    return n
+end
+
+-- A receipt with B for a bundle that carried this guild's gifts up to record
+-- number upTo: every gift up to it not sent yet was in that bundle (numbers
+-- only grow, and a sent gift is never unsent). Returns how many were marked.
+function Bank.MarkSent(key, upTo)
+    local root = db().guild
+    local g = type(key) == "string" and type(root) == "table" and type(root.guilds) == "table" and root.guilds[key]
+    if type(g) ~= "table" or type(g.bank) ~= "table" or type(g.bank.gifts) ~= "table" or not Num(upTo) then return 0 end
+    local n = 0
+    for _, rec in ipairs(g.bank.gifts) do
+        if type(rec) == "table" and rec.s ~= true and Num(rec.q) and rec.q <= upTo then
+            rec.s = true
+            n = n + 1
+        end
+    end
+    if n > 0 then ns.Data.Changed("guild.bank") end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- End of day's Tidy up (D-2335): a sent gift is archived (arc = the time),
+-- and removed ARCHIVE_DAYS later by Export.PurgeArchived.
+---------------------------------------------------------------------------
+local function GiftsOf(key)
+    local root = db().guild
+    local g = type(key) == "string" and type(root) == "table" and type(root.guilds) == "table" and root.guilds[key]
+    return type(g) == "table" and type(g.bank) == "table" and type(g.bank.gifts) == "table" and g.bank or nil
+end
+
+-- The sent gifts up to record number upTo not archived yet (a receipt with B
+-- marked them, Review R3).
+function Bank.Archivable(key, upTo)
+    local b, out = GiftsOf(key), {}
+    if not (b and Num(upTo)) then return out end
+    for _, rec in ipairs(b.gifts) do
+        if type(rec) == "table" and rec.s == true and Num(rec.q) and rec.q <= upTo and rec.arc == nil then
+            out[#out + 1] = rec
+        end
+    end
+    return out
+end
+
+function Bank.Archive(list, at)
+    local n = 0
+    for _, rec in ipairs(list or {}) do
+        if type(rec) == "table" and rec.s == true and rec.arc == nil then rec.arc, n = at or time(), n + 1 end
+    end
+    if n > 0 then ns.Data.Changed("guild.bank") end
+    return n
+end
+
+-- Archived gifts in every guild kept; those remove(rec) says yes to are
+-- removed. Returns how many stay archived and how many went.
+function Bank.EachArchived(remove)
+    local root = db().guild
+    local n, removed = 0, 0
+    for _, g in pairs(type(root) == "table" and type(root.guilds) == "table" and root.guilds or {}) do
+        local b = type(g) == "table" and type(g.bank) == "table" and type(g.bank.gifts) == "table" and g.bank or nil
+        if b then
+            local keep, gone = {}, 0
+            for _, rec in ipairs(b.gifts) do
+                if type(rec) == "table" and type(rec.arc) == "number" then
+                    if remove and remove(rec) then gone = gone + 1 else keep[#keep + 1] = rec n = n + 1 end
+                else
+                    keep[#keep + 1] = rec
+                end
+            end
+            if gone > 0 then b.gifts, removed = keep, removed + gone end
+        end
+    end
+    if removed > 0 then ns.Data.Changed("guild.bank") end
+    return n, removed
+end
+
+---------------------------------------------------------------------------
 -- Module
 ---------------------------------------------------------------------------
 -- The engine's interaction type for the guild bank (Enum.PlayerInteractionType.GuildBanker).
@@ -363,9 +494,21 @@ local function OnEvent(event, ...)
     end
 end
 
+-- On by default after 0.54.0. Saves from 0.54.0 and before hold the old default
+-- (off) as if it were chosen, so it is switched on once; after that the
+-- setting is the player's (guildBankRecordOn marks the switch as done).
+local function Init()
+    local d = db()
+    if d.guildBankRecordOn ~= true then
+        d.guildBankRecord = true
+        d.guildBankRecordOn = true
+    end
+    HookMail()
+end
+
 ns.RegisterModule("GuildBank", {
-    defaults = { guildBankRecord = false },
-    init = HookMail,
+    defaults = { guildBankRecord = true, guildBankRecordOn = false },
+    init = Init,
     events = { "GUILDBANKFRAME_OPENED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "GUILDBANKLOG_UPDATE", "TRADE_SHOW",
         "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE" },
     onEvent = OnEvent,

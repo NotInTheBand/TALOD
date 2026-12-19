@@ -16,6 +16,8 @@ local function setup(members, can)
     MOCK.guild.can.viewOfficer = can
     CanViewOfficerNote = function() return MOCK.guild ~= nil and MOCK.guild.can.viewOfficer == true end
     local ns = boot(11509)
+    -- Bank gifts and roster reads are on by default; these scenarios are about the roster block alone.
+    TALODDB.guildBankRecord, TALODDB.guildTrackRecord = false, false
     -- The client's member list arrives (Review EOD-T1: the block is as old as this).
     MOCK.FireEvent("GUILD_ROSTER_UPDATE")
     return ns

@@ -34,8 +34,10 @@ local SESSION_HEAD = FORMAT .. "-SESSION^1"
 local ATT_HEAD = FORMAT .. "-ATT^1"
 local CHAT_HEAD = FORMAT .. "-CHAT^1"
 local ROSTER_HEAD = FORMAT .. "-ROSTER^1"
+local BANK_HEAD = FORMAT .. "-BANK^1"
+local TRACK_HEAD = FORMAT .. "-TRACK^1"
 Export.SESSION_HEAD, Export.ATT_HEAD, Export.CHAT_HEAD = SESSION_HEAD, ATT_HEAD, CHAT_HEAD
-Export.ROSTER_HEAD = ROSTER_HEAD
+Export.ROSTER_HEAD, Export.BANK_HEAD, Export.TRACK_HEAD = ROSTER_HEAD, BANK_HEAD, TRACK_HEAD
 local byte, sub, format, concat = string.byte, string.sub, string.format, table.concat
 
 Export.LIMITS = {
@@ -52,6 +54,13 @@ Export.LIMITS = {
     rosterMembers = 1000,   -- N lines of the roster block (a guild's cap)
     rosterText = 64,        -- characters of a roster zone, note or officer note
     rosterFresh = 300,      -- seconds: an older copy of the game's member list is refused (Review EOD-T1)
+    bankGifts = 3000,       -- D lines of the bank block (TALOD-BANK v1, D-2100)
+    bankItemCount = 10000,  -- units of one item in one gift
+    trackReads = 1008,      -- T lines of the track block (TALOD-TRACK v1, D-2401): a week of ten-minute reads
+    trackSeen = 20000,      -- P lines of the track block
+    trackGap = 300,         -- seconds: two reads of one block at least this far apart
+    trackWaiting = 100000,  -- the V line's "reads kept back" field
+    trackBytes = 262144,    -- bytes one export gives the track block (the rest wait), so the chat keeps its room
 }
 
 local INSTANCE_TYPES = { none = true, party = true, raid = true, pvp = true, arena = true, scenario = true }
@@ -363,6 +372,10 @@ Export.WHY = {
     roster_moved = "guild roster changed while it was read: build again in a moment",
     roster_old = "guild roster: the game's member list is out of date: open the guild window, then build again",
     roster_skipped = "guild members whose name, class or level your guild's bot or website cannot take (nobody is marked as left)",
+    bank_big = "guild bank gifts too many for this bundle: they go in the next export",
+    bank_skipped = "guild bank gifts your guild's bot or website cannot take (a name or amount it can't read)",
+    track_big = "ten-minute roster reads too many for this bundle: they go in the next export",
+    track_skipped = "ten-minute roster reads your guild's bot or website cannot take (you were not in them, or a time it can't read)",
 }
 
 local function Note(report, why, n)
@@ -695,6 +708,53 @@ function Export.RosterBlock(readUnix)
     return lines, { members = #list, skipped = skipped, notes = notes, read = readUnix }
 end
 
+-- The guild bank gifts not sent yet (TALOD-BANK v1, D-2100): D lines in
+-- server time order, the oldest records first if more wait than one block
+-- holds. offset: GetServerTime() - time(). Returns lines and { gifts, upTo,
+-- key, skipped, more }, or nil and why ("none": nothing waits).
+local BANK_ROUTE = { w = "W", m = "M", t = "T" }
+local function Whole(v, max) return Num(v) and v == floor(v) and v >= 1 and v <= max and v or nil end
+function Export.BankBlock(offset)
+    local L = Export.LIMITS
+    local B = ns.GuildBank
+    local key = ns.Guild and ns.Guild.Key and ns.Guild.Key()
+    local g = key and ns.Guild.Data()
+    if not (B and type(B.Unsent) == "function" and g) then return nil, "none" end
+    local list, rows, upTo, skipped, more = B.Unsent(g), {}, nil, 0, 0
+    for k, rec in ipairs(list) do
+        if #rows >= L.bankGifts then
+            more = #list - k + 1
+            break
+        end
+        upTo = rec.q
+        local name, realm = SplitKey(rec.who)
+        local route = BANK_ROUTE[rec.r]
+        local t = Num(rec.t) and floor(rec.t + (offset or 0)) or nil
+        local cu = rec.m ~= nil and Whole(rec.m, 2147483647) or nil
+        local id = rec.m == nil and Whole(rec.i, 2147483647) or nil
+        local n = id and Whole(rec.n, L.bankItemCount) or nil
+        local line
+        if route and name and NameOk(name) and RealmOk(realm) and t and t >= ns.Utils.EXPORT_FLOOR and (cu or n) then
+            local p = route == "W" and (rec.p == "h" and "H" or "D") or "E"
+            line = JoinLine({ "D", Fmt(t), p, route, name, realm, cu and Fmt(cu) or "", cu and "" or Fmt(id),
+                cu and "" or Fmt(n) })
+        end
+        if line and #line <= L.lineBytes then
+            rows[#rows + 1] = { t = t, k = k, line = line }
+        else
+            skipped = skipped + 1
+        end
+    end
+    if #rows == 0 then return nil, skipped > 0 and "skipped" or "none", skipped, upTo end
+    table.sort(rows, function(a, b)
+        if a.t ~= b.t then return a.t < b.t end
+        return a.k < b.k
+    end)
+    local lines = { BANK_HEAD, JoinLine({ "V", Fmt(#rows) }) }
+    for _, r in ipairs(rows) do lines[#lines + 1] = r.line end
+    return lines, { gifts = #rows, upTo = upTo, key = key, skipped = skipped, more = more }
+end
+
 ---------------------------------------------------------------------------
 -- The bundle
 ---------------------------------------------------------------------------
@@ -913,6 +973,49 @@ function Export.Compose(opts)
         end
     end
 
+    -- The guild bank gifts (with the roster: the End of day export), whole or
+    -- not at all; the gifts left out wait for the next export.
+    local bank, bankInfo
+    if opts.roster and opts.bank ~= false then
+        local lines, info, skipped = Export.BankBlock(G.Offset() or 0)
+        if not lines then
+            if info == "skipped" then Note(report, "bank_skipped", skipped) end
+        else
+            local size = 0
+            for _, l in ipairs(lines) do size = size + #l + 1 end
+            if used + size + endReserve > L.bundleBytes or 1 + attRows + #lines > L.rowCount then
+                Note(report, "bank_big", info.gifts)
+            else
+                used = used + size
+                attRows = attRows + #lines
+                bank, bankInfo = lines, info
+                report.bank = info
+                if info.skipped > 0 then Note(report, "bank_skipped", info.skipped) end
+                if info.more > 0 then Note(report, "bank_big", info.more) end
+            end
+        end
+    end
+
+    -- The ten-minute roster reads (with the roster: the End of day export), as
+    -- many as fit (at most trackBytes); the rest wait for the next export.
+    local track, trackInfo
+    if opts.roster and opts.track ~= false and ns.GuildTrack then
+        local room = math.min(L.trackBytes, L.bundleBytes - used - endReserve)
+        local lines, info, skipped = Export.TrackBlock(G.Offset() or 0, room, L.rowCount - 1 - attRows)
+        if not lines then
+            if info == "skipped" then Note(report, "track_skipped", skipped) end
+        else
+            local size = 0
+            for _, l in ipairs(lines) do size = size + #l + 1 end
+            used = used + size
+            attRows = attRows + #lines
+            track, trackInfo = lines, info
+            report.track = info
+            if info.skipped > 0 then Note(report, "track_skipped", info.skipped) end
+            if info.more > 0 then Note(report, "track_big", info.more) end
+        end
+    end
+
     -- The guild chat block, in the room the groups left.
     progress.stage = "chat"
     Moved()
@@ -978,7 +1081,7 @@ function Export.Compose(opts)
         end
     end
 
-    if #blocks == 0 and not chat and not roster then
+    if #blocks == 0 and not chat and not roster and not bank and not track then
         report.refused = "nothing"
         return nil, report
     end
@@ -997,6 +1100,8 @@ function Export.Compose(opts)
         for _, line in ipairs(lines) do Add(line) end
     end
     if roster then for _, line in ipairs(roster) do Add(line) end end
+    if bank then for _, line in ipairs(bank) do Add(line) end end
+    if track then for _, line in ipairs(track) do Add(line) end end
     if chat then for _, line in ipairs(chat) do Add(line) end end
     -- The row count leaves line 1 out.
     rows = #out - 1
@@ -1006,7 +1111,8 @@ function Export.Compose(opts)
 
     report.blocks, report.groups = #blocks, #taken
     local result = { text = text, crc = hex, rows = rows, bytes = #text, to = chatTo, from = chatFrom,
-        blocks = #blocks, chat = chat ~= nil, roster = rosterInfo, report = report, records = taken }
+        blocks = #blocks, chat = chat ~= nil, roster = rosterInfo, bank = bankInfo, track = trackInfo, report = report,
+        records = taken }
 
     -- Remembered for the receipt: which records this bundle carried.
     local d = G.Store()
@@ -1014,7 +1120,9 @@ function Export.Compose(opts)
     local starts, ids = {}, {}
     for i, s in ipairs(taken) do starts[i], ids[i] = s.start, s.id end
     local entry = { crc = hex, to = chatTo or 0, rows = rows, at = time(), c = ns.Store.Me(), ids = ids,
-        starts = starts, chat = chat and true or nil, from = chatFrom, roster = rosterInfo and rosterInfo.members or nil }
+        starts = starts, chat = chat and true or nil, from = chatFrom, roster = rosterInfo and rosterInfo.members or nil,
+        bank = bankInfo and { g = bankInfo.key, q = bankInfo.upTo, n = bankInfo.gifts } or nil,
+        track = trackInfo and { g = trackInfo.key, q = trackInfo.upTo, n = trackInfo.reads } or nil }
     -- The same bundle made again (same CRC): one entry, refreshed where it
     -- stands (copies left by an older build are dropped).
     local at
@@ -1062,9 +1170,18 @@ function Export.Busy() return ns.Data.Pending and ns.Data.Pending(Export.JOB) or
 -- Receipt (TIS-RCPT v2)
 ---------------------------------------------------------------------------
 -- "hhhh-hhhh" or "hhhhhhhh", any case, spaces ignored -> 8 lower-case hex.
+-- "T-1a2b-3c4d": the receipt a test copy of the site gives (Review R1). It
+-- is matched but marks nothing (Review TIDY-1): the groups, chat and gifts it
+-- took go out again in the next export, and Tidy up is never offered for it.
+function Export.IsTestCode(code)
+    if type(code) ~= "string" then return false end
+    return code:gsub("%s", ""):lower():sub(1, 2) == "t-"
+end
+
 function Export.NormalCode(code)
     if type(code) ~= "string" then return nil end
     local c = code:gsub("%s", ""):lower()
+    c = c:gsub("^t%-", "")
     if #c == 9 and sub(c, 5, 5) == "-" then c = sub(c, 1, 4) .. sub(c, 6) end
     if #c ~= 8 or c:find("[^0-9a-f]") then return nil end
     return c
@@ -1076,8 +1193,11 @@ end
 
 function Export.ShowCode(hex) return sub(hex, 1, 4) .. "-" .. sub(hex, 5, 8) end
 
--- What the site committed: A (attendance), C (chat), R (roster), in that order.
-Export.PARTS = { "A", "C", "AC", "R", "AR", "CR", "ACR" }
+-- What the site committed: A (attendance), C (chat), R (roster), B (guild
+-- bank gifts, D-2100), T (ten-minute roster reads, D-2401), in that order:
+-- every pick of them, the first fifteen as before T.
+Export.PARTS = { "A", "C", "AC", "R", "AR", "CR", "ACR", "B", "AB", "CB", "ACB", "RB", "ARB", "CRB", "ACRB",
+    "T", "AT", "CT", "ACT", "RT", "ART", "CRT", "ACRT", "BT", "ABT", "CBT", "ACBT", "RBT", "ARBT", "CRBT", "ACRBT" }
 function Export.ReceiptCandidates(e)
     local out = {}
     for _, parts in ipairs(Export.PARTS) do out[parts] = Export.ReceiptCode(e.crc, e.to, e.rows, parts) end
@@ -1113,7 +1233,14 @@ function Export.CheckReceipt(code)
         if type(e) == "table" and type(e.crc) == "string" and Num(e.rows) then
             for _, parts in ipairs(Export.PARTS) do
                 if Export.ReceiptCode(e.crc, e.to, e.rows, parts) == c then
-                    local res = { ok = true, parts = parts, export = e, marked = 0 }
+                    local test = Export.IsTestCode(code)
+                    local res = { ok = true, parts = parts, export = e, marked = 0, test = test }
+                    -- A test copy's receipt marks nothing (Review TIDY-1): what it took
+                    -- still goes out in the next export, for the live site to have it.
+                    if test then
+                        e.test = true
+                        return res
+                    end
                     -- Kept for the group header ("Exported, receipt 1a2b-3c4d").
                     e.rc = c
                     if parts:find("A", 1, true) then res.marked = MarkExport(e) end
@@ -1123,22 +1250,179 @@ function Export.CheckReceipt(code)
                         d.rosterSent = { at = time(), n = e.roster, rc = c }
                         res.roster = e.roster
                     end
+                    -- The bank gifts it carried are sent: marked, never deleted.
+                    if parts:find("B", 1, true) and type(e.bank) == "table" and ns.GuildBank then
+                        res.bank = e.bank.n
+                        res.bankMarked = ns.GuildBank.MarkSent(e.bank.g, e.bank.q)
+                    end
+                    -- The roster reads it carried have gone: dropped here (the site keeps them).
+                    if parts:find("T", 1, true) and type(e.track) == "table" and ns.GuildTrack then
+                        res.track = e.track.n
+                        res.trackMarked = ns.GuildTrack.MarkSent(e.track.g, e.track.q)
+                    end
                     if parts:find("C", 1, true) then
                         local GC = ns.GuildChat
                         if e.chat and GC and type(GC.Receipt) == "function" then
-                            local ok, answer, why = pcall(GC.Receipt, e.to, e.crc)
+                            local ok, answer, why = pcall(GC.Receipt, e.to, e.crc, true)
                             if ok then res.chat, res.chatWhy = answer and true or false, why
                             else res.chat, res.chatWhy = false, "error" end
                         else
                             res.chat, res.chatWhy = false, "nochat"
                         end
                     end
+                    -- What the live site confirmed of this bundle (Tidy up's "sure"):
+                    -- chat only once the chat side took it.
+                    local live = parts:gsub("C", "")
+                    if res.chat then live = live .. "C" end
+                    e.live = Export.PartsUnion(e.live, live)
                     return res
                 end
             end
         end
     end
     return { ok = false, why = "nomatch" }
+end
+
+-- "AR" + "CB" -> "ACRB" (in Export.PARTS letter order; T, the roster reads, last).
+function Export.PartsUnion(a, b)
+    local both = tostring(a or "") .. tostring(b or "")
+    local out = ""
+    for _, l in ipairs({ "A", "C", "R", "B", "T" }) do
+        if both:find(l, 1, true) then out = out .. l end
+    end
+    return out
+end
+
+---------------------------------------------------------------------------
+-- Tidy up (D-2335..2338): once the live site has confirmed everything the
+-- last export carried, the officer may archive the group records and guild
+-- bank gifts it took (removed ARCHIVE_DAYS later) and remove the chat it took.
+---------------------------------------------------------------------------
+Export.ARCHIVE_DAYS = 30
+local DAY = 86400
+
+-- The parts a bundle carried: A (groups), C, R, B, T (roster reads, D-2401:
+-- Tidy up waits for their receipt too; the reads themselves go at that receipt).
+function Export.Carried(e)
+    local out = ""
+    if type(e.ids) == "table" and #e.ids > 0 then out = out .. "A" end
+    if e.chat then out = out .. "C" end
+    if e.roster then out = out .. "R" end
+    if type(e.bank) == "table" then out = out .. "B" end
+    if type(e.track) == "table" then out = out .. "T" end
+    return out
+end
+
+-- What Tidy up would archive and remove now: { groups = { records },
+-- gifts = { records }, chat = lines }. Only what a live receipt confirmed
+-- (Review R3): a group whose sub is a bundle's crc with A in its live parts,
+-- a gift marked sent by a bundle with B in its live parts.
+function Export.TidyPlan()
+    local G = ns.Groups
+    local plan = { groups = {}, gifts = {}, chat = 0 }
+    local list = G.Store().exports
+    local liveA, seenGift = {}, {}
+    for _, e in ipairs(type(list) == "table" and list or {}) do
+        if type(e) == "table" and type(e.live) == "string" then
+            if e.live:find("A", 1, true) and type(e.crc) == "string" then liveA[e.crc] = true end
+            if e.live:find("B", 1, true) and type(e.bank) == "table" and ns.GuildBank and ns.GuildBank.Archivable then
+                for _, rec in ipairs(ns.GuildBank.Archivable(e.bank.g, e.bank.q)) do
+                    if not seenGift[rec] then seenGift[rec] = true plan.gifts[#plan.gifts + 1] = rec end
+                end
+            end
+        end
+    end
+    for _, s in ipairs(G.Store().list or {}) do
+        -- arc == false: put back by Restore, kept.
+        if type(s) == "table" and liveA[s.sub] and s.arc == nil and not G.ChangedAfterExport(s) then
+            plan.groups[#plan.groups + 1] = s
+        end
+    end
+    local GC = ns.GuildChat
+    if GC and type(GC.Confirmed) == "function" then plan.chat = GC.Confirmed() or 0 end
+    plan.total = #plan.groups + #plan.gifts + plan.chat
+    return plan
+end
+
+-- Is it sure? The last export and what is still missing:
+-- "ready" (every part it carried is confirmed by the live site), "test" (a
+-- test copy's receipt, nothing live), "waiting" + the parts still missing,
+-- or "none" (no export yet).
+function Export.TidyState()
+    local list = ns.Groups.Store().exports
+    local e = type(list) == "table" and list[#list] or nil
+    if type(e) ~= "table" then return "none" end
+    local need, live = Export.Carried(e), e.live or ""
+    local missing = ""
+    for i = 1, #need do
+        local l = need:sub(i, i)
+        if not live:find(l, 1, true) then missing = missing .. l end
+    end
+    if missing == "" then return "ready", "", e end
+    if live == "" and e.test then return "test", missing, e end
+    return "waiting", missing, e
+end
+
+-- Tidy up itself (after the officer's confirmation). Returns groups archived,
+-- gifts archived, chat lines removed.
+function Export.Tidy(now)
+    local state = Export.TidyState()
+    if state ~= "ready" then return 0, 0, 0 end
+    now = now or time()
+    local plan = Export.TidyPlan()
+    local g = 0
+    for _, s in ipairs(plan.groups) do
+        if ns.Groups.Archive(s, now) then g = g + 1 end
+    end
+    local b = ns.GuildBank and ns.GuildBank.Archive and ns.GuildBank.Archive(plan.gifts, now) or 0
+    local GC = ns.GuildChat
+    local c = GC and GC.TidyConfirmed and GC.TidyConfirmed() or 0
+    Export.PurgeArchived(now)
+    return g, b, c
+end
+
+-- The 30-day purge (at login and after Tidy up). Review R4: an archive time
+-- in the future is ignored, and a record goes only when it was already due
+-- at the login before this one (arcPrev; one login of slack: a clock set far
+-- ahead can't remove everything at once). login: this is the login's check,
+-- which moves arcPrev / arcCheck on. Both are kept only while something is
+-- archived. Returns groups and gifts removed.
+local function AnyArchived()
+    for _, s in ipairs(ns.Groups.Store().list or {}) do
+        if ns.Groups.IsArchived(s) then return true end
+    end
+    local B = ns.GuildBank
+    return B and B.EachArchived and B.EachArchived() > 0 or false
+end
+
+function Export.PurgeArchived(now, login)
+    now = now or time()
+    local d = ns.Groups.Store()
+    if not AnyArchived() then
+        d.arcPrev, d.arcCheck = nil, nil
+        return 0, 0
+    end
+    if login then
+        d.arcPrev, d.arcCheck = tonumber(d.arcCheck), now
+    elseif not d.arcCheck then
+        d.arcCheck = now
+    end
+    local prev = tonumber(d.arcPrev)
+    if not prev then return 0, 0 end
+    local limit = Export.ARCHIVE_DAYS * DAY
+    local function Due(arc) return type(arc) == "number" and arc <= now and arc + limit <= prev end
+    local g = ns.Groups.RemoveWhere(function(s) return ns.Groups.IsArchived(s) and Due(s.arc) end)
+    local b = 0
+    if ns.GuildBank and ns.GuildBank.EachArchived then
+        local _, gone = ns.GuildBank.EachArchived(function(rec) return Due(rec.arc) end)
+        b = gone or 0
+    end
+    return g, b
+end
+
+-- When an archived record is removed: its archive time plus ARCHIVE_DAYS.
+function Export.ArchiveEnds(arc)
+    return type(arc) == "number" and arc + Export.ARCHIVE_DAYS * DAY or nil
 end
 
 ---------------------------------------------------------------------------
@@ -1166,6 +1450,76 @@ end
 local function TextOk(v, min, max)
     local n = CleanLen(v)
     return n ~= nil and n >= min and n <= max
+end
+
+-- The ten-minute roster reads not sent yet (TALOD-TRACK v1, D-2401): a T line
+-- and its P lines per read, server time, oldest first, as many as one block
+-- holds (trackReads reads, trackSeen P lines, room bytes, rowsLeft lines). A
+-- read the format can't carry (you not online in it, a time it can't read,
+-- closer than trackGap to the one before) is left out and counted; a member it
+-- can't name is left out of that read. offset: GetServerTime() - time().
+-- Returns lines and { reads, seen, upTo, key, skipped, more }, or nil and why
+-- ("none": nothing waits; "skipped": nothing could go) with the skipped count.
+function Export.TrackBlock(offset, room, rowsLeft)
+    local L = Export.LIMITS
+    local T = ns.GuildTrack
+    local key = ns.Guild and ns.Guild.Key and ns.Guild.Key()
+    local g = key and ns.Guild.Data()
+    if not (T and type(T.Unsent) == "function" and g) then return nil, "none" end
+    local list = T.Unsent(g)
+    if #list == 0 then return nil, "none" end
+    local exName, exRealm = SplitKey(ns.Guild.Me and ns.Guild.Me())
+    local now = ServerNow()
+    room = (room or L.trackBytes) - 64
+    rowsLeft = (rowsLeft or L.rowCount) - 2
+    local out, reads, seen, size, rows = {}, 0, 0, 0, 0
+    local upTo, skipped, more, last = nil, 0, 0, nil
+    for k, r in ipairs(list) do
+        Step()
+        if reads >= L.trackReads then more = #list - k + 1 break end
+        local t = Num(r.t) and floor(r.t + (offset or 0)) or nil
+        local ok = t ~= nil and t >= ns.Utils.EXPORT_FLOOR and t <= now + 600
+            and (last == nil or t - last >= L.trackGap)
+        local pl, self = {}, false
+        if ok then
+            local who = {}
+            for _, p in ipairs(type(r.p) == "table" and r.p or {}) do
+                local f = type(p) == "string" and Fields(p) or {}
+                local lvl = N(f[4])
+                if #f == 5 and NameOk(f[1]) and RealmOk(f[2]) and ClassOk(f[3]) and LevelOk(lvl) then
+                    local mk = MemberKey(f[1], f[2])
+                    local line = JoinLine({ "P", f[1], f[2], f[3], Fmt(lvl), Sanitize(f[5], 64) })
+                    if not who[mk] and #line <= L.lineBytes then
+                        who[mk] = true
+                        pl[#pl + 1] = line
+                        if exName and mk == MemberKey(exName, exRealm) then self = true end
+                    end
+                end
+            end
+            ok = self
+        end
+        local members = ok and math.max(Num(r.n) and floor(r.n) or 0, #pl) or 0
+        if ok and members > L.rosterMembers then ok = false end
+        if not ok then
+            skipped = skipped + 1
+            upTo = r.q
+        else
+            local tLine = JoinLine({ "T", Fmt(t), Fmt(members), Fmt(#pl) })
+            local add = #tLine + 1
+            for _, l in ipairs(pl) do add = add + #l + 1 end
+            if seen + #pl > L.trackSeen or size + add > room or rows + 1 + #pl > rowsLeft then
+                more = #list - k + 1
+                break
+            end
+            out[#out + 1] = tLine
+            for _, l in ipairs(pl) do out[#out + 1] = l end
+            reads, seen, size, rows, last, upTo = reads + 1, seen + #pl, size + add, rows + 1 + #pl, t, r.q
+        end
+    end
+    if reads == 0 then return nil, skipped > 0 and "skipped" or "none", skipped end
+    local lines = { TRACK_HEAD, JoinLine({ "V", Fmt(reads), Fmt(math.min(more, L.trackWaiting)) }) }
+    for _, l in ipairs(out) do lines[#lines + 1] = l end
+    return lines, { reads = reads, seen = seen, upTo = upTo, key = key, skipped = skipped, more = more }
 end
 
 local MARK_RANK = { BENCH = 1, LATE = 2, EARLY = 3 }
@@ -1334,6 +1688,90 @@ function Export.Validate(text)
         if not self then return false, yAt, "no exporter N line" end
     end
 
+    local bankSeen = false
+    if lines[i] == BANK_HEAD then
+        bankSeen = true
+        local v = lines[i + 1] and Fields(lines[i + 1])
+        if not v or v[1] ~= "V" or #v ~= 2 then return false, i + 1, "bank V line" end
+        local count = N(v[2])
+        if not count or count < 1 or count > L.bankGifts then return false, i + 1, "bank V gifts" end
+        local vAt = i + 1
+        i = i + 2
+        local n, last = 0, nil
+        while lines[i] and sub(lines[i], 1, 2) == "D^" do
+            if i % 128 == 0 then Step() end
+            local f = Fields(lines[i])
+            if #f ~= 9 then return false, i, "D field count" end
+            local t = N(f[2])
+            if not t or t < ns.Utils.EXPORT_FLOOR then return false, i, "D time" end
+            if last and t < last then return false, i, "D lines not in time order" end
+            last = t
+            if not (f[4] == "W" or f[4] == "M" or f[4] == "T") then return false, i, "D route" end
+            if not (f[3] == "E" or f[3] == "H" or f[3] == "D") or (f[4] == "W") ~= (f[3] ~= "E") then
+                return false, i, "D precision"
+            end
+            if not NameOk(f[5]) or not RealmOk(f[6]) then return false, i, "D name / realm" end
+            if f[7] ~= "" then
+                local cu = N(f[7])
+                if f[8] ~= "" or f[9] ~= "" or not cu or cu < 1 or cu > INT_MAX then return false, i, "D copper" end
+            else
+                local id, k = N(f[8]), N(f[9])
+                if not id or id < 1 or id > INT_MAX or not k or k < 1 or k > L.bankItemCount then return false, i, "D item" end
+            end
+            n = n + 1
+            if n > L.bankGifts then return false, i, "more than " .. L.bankGifts .. " D lines" end
+            i = i + 1
+        end
+        if n ~= count then return false, vAt, "bank V gifts differs from the D lines" end
+    end
+
+    local trackSeen = false
+    if lines[i] == TRACK_HEAD then
+        trackSeen = true
+        local v = lines[i + 1] and Fields(lines[i + 1])
+        if not v or v[1] ~= "V" or #v ~= 3 then return false, i + 1, "track V line" end
+        local count, waiting = N(v[2]), N(v[3])
+        if not count or count < 1 or count > L.trackReads or not waiting or waiting > L.trackWaiting then
+            return false, i + 1, "track V fields"
+        end
+        local vAt = i + 1
+        i = i + 2
+        local n, total, last = 0, 0, nil
+        while lines[i] and sub(lines[i], 1, 2) == "T^" do
+            local f = Fields(lines[i])
+            if #f ~= 4 then return false, i, "T field count" end
+            local t, members, online = N(f[2]), N(f[3]), N(f[4])
+            if not t or t < ns.Utils.EXPORT_FLOOR then return false, i, "T time" end
+            if last and t - last < L.trackGap then return false, i, "T reads too close together" end
+            last = t
+            if not members or members < 1 or members > L.rosterMembers or not online or online < 1 or online > members then
+                return false, i, "T counts"
+            end
+            local tAt = i
+            i = i + 1
+            local k, who, self = 0, {}, false
+            while lines[i] and sub(lines[i], 1, 2) == "P^" do
+                if i % 128 == 0 then Step() end
+                local p = Fields(lines[i])
+                if #p ~= 6 then return false, i, "track P field count" end
+                if not NameOk(p[2]) or not RealmOk(p[3]) then return false, i, "track P name / realm" end
+                if not ClassOk(p[4]) or not LevelOk(N(p[5])) then return false, i, "track P class / level" end
+                if not TextOk(p[6], 0, 64) then return false, i, "track P zone" end
+                local mk = MemberKey(p[2], p[3])
+                if who[mk] then return false, i, "track P twice in a read" end
+                who[mk] = true
+                if mk == MemberKey(g[4], g[5]) then self = true end
+                k, total = k + 1, total + 1
+                if total > L.trackSeen then return false, i, "more than " .. L.trackSeen .. " track P lines" end
+                i = i + 1
+            end
+            if k ~= online then return false, tAt, "T online differs from the P lines" end
+            if not self then return false, tAt, "no exporter P line in a read" end
+            n = n + 1
+        end
+        if n ~= count then return false, vAt, "track V reads differs from the T lines" end
+    end
+
     if lines[i] == CHAT_HEAD then
         chatSeen = true
         local x = lines[i + 1] and Fields(lines[i + 1])
@@ -1397,7 +1835,9 @@ function Export.Validate(text)
         if rows < 1 or rows > L.chatRows then return false, i, "chat row count" end
     end
 
-    if blocks == 0 and not chatSeen and not rosterSeen then return false, i, "no block" end
+    if blocks == 0 and not chatSeen and not rosterSeen and not bankSeen and not trackSeen then
+        return false, i, "no block"
+    end
     local en = lines[i] and Fields(lines[i])
     if not en or en[1] ~= "END" or #en ~= 3 then return false, i, "unknown line" end
     if lines[i + 1] ~= nil then return false, i + 1, "text after END" end

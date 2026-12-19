@@ -321,7 +321,15 @@ local function BuildHistory(parent)
         columns = { name = "Group", label = "Started", "Length", "Players", "Chat" },
         onClick = function(item) if item.id then Open(item.id) end end })
 
-    function v:Footer() return "Click a group: its members, chat, loot and timeline." end
+    -- Archived records (End of day's Tidy up, D-2338) are left out and counted here.
+    function v:Footer()
+        local n = 0
+        for _, s in ipairs(Groups.Sessions()) do
+            if Groups.IsArchived(s) then n = n + 1 end
+        end
+        return "Click a group: its members, chat, loot and timeline."
+            .. (n > 0 and ("  ·  " .. n .. " archived on End of day") or "")
+    end
 
     function v:Refresh()
         self.chips:Select(state.chip)
@@ -330,11 +338,14 @@ local function BuildHistory(parent)
             name = "groups:history", sources = { "groups" }, key = { chip }, maxAge = 30, empty = EMPTY[chip],
             build = function(add)
                 local counts = { all = 0, party = 0, raid = 0 }
+                -- Archived records are counted in the footer and shown on End of day's Archived.
                 for _, s in ipairs(Groups.Sessions()) do
-                    counts.all = counts.all + 1
-                    if counts[s.kind] then counts[s.kind] = counts[s.kind] + 1 end
-                    if chip == "all" or s.kind == chip then
-                        add(s, { id = s.id, time = s.start, search = Groups.SearchText(s) })
+                    if not Groups.IsArchived(s) then
+                        counts.all = counts.all + 1
+                        if counts[s.kind] then counts[s.kind] = counts[s.kind] + 1 end
+                        if chip == "all" or s.kind == chip then
+                            add(s, { id = s.id, time = s.start, search = Groups.SearchText(s) })
+                        end
                     end
                 end
                 return counts
@@ -756,6 +767,7 @@ UI.BuildMarks = BuildMarks
 
 -- The group's state for the export: text, tone, receipt or nil.
 local function ExportState(s)
+    if Groups.IsArchived(s) then return "Archived", "muted" end
     if Groups.ChangedAfterExport(s) then return "Changed after export", "threshold" end
     if Groups.IsSubmitted(s) then
         return "Exported", "good", ns.ExportUI and ns.ExportUI.ReceiptOf and ns.ExportUI.ReceiptOf(s) or nil

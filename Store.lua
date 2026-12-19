@@ -1707,6 +1707,7 @@ Store.DEFS = {
                 if s.sub ~= nil and not Str(s.sub) then Store.Quarantine("groups", path .. ".sub", "not a checksum", s.sub) s.sub = nil end
                 if s.so ~= nil and not Num(s.so) then Store.Quarantine("groups", path .. ".so", "not a number", s.so) s.so = nil end
                 if s.evt ~= nil and not Num(s.evt) then Store.Quarantine("groups", path .. ".evt", "not a time", s.evt) s.evt = nil end
+                if s.arc ~= nil and s.arc ~= false and not Num(s.arc) then Store.Quarantine("groups", path .. ".arc", "not a time", s.arc) s.arc = nil end
                 for _, f in ipairs({ "me", "marks", "notes", "bench", "auto" }) do
                     if s[f] ~= nil and not Tab(s[f]) then Store.Quarantine("groups", path .. "." .. f, "not a table", s[f]) s[f] = nil end
                 end
@@ -2227,7 +2228,7 @@ Store.EXTRA_KEYS = {
     store = true, chars = true, errorLog = true, lastProbe = true, cleanAuto = true, cleanLast = true,
     fishAutoLootLast = true, fishSoundLast = true, fishSoundRestore = true, guildAckSeen = true,
     guildMessageIndex = true, guildMessages = true, guildMyNames = true, outboxBurst = true, profPlanProf = true,
-    fishAutoLootRestore = true, craftTrackPos = true,
+    fishAutoLootRestore = true, craftTrackPos = true, craftQueuePos = true,
     sellJunkGrayDefault = true,   -- Sell junk's one-time switch to Gray only (0.34.4)
     overviewWidth = true,         -- the Overview's dragged width; nil = each tab's natural width (0.35.1)
     refusals = true,              -- this session's calls the game refused (Probe.lua: 3 kept, the rest counted) (0.35.2)

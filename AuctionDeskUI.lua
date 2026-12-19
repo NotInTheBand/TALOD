@@ -728,8 +728,24 @@ function UI.ControlRows(plan)
     else
         out[#out + 1] = { label = "Sellers", text = HEX.muted .. "? (this look did not name them)|r" }
     end
-    out[#out + 1] = { label = "Usual", text = plan.usual and Money(math.floor(plan.usual + 0.5)) or (HEX.muted .. "one look: unknown|r"),
-        cols = { plan.rate and ("you sell " .. math.floor(plan.rate * 100 + 0.5) .. "%") or (HEX.muted .. "sell rate ?|r") } }
+    -- Recent days sold lower (Market.DealUsual, D-2270): the relist counts from that lower price, as Deals.
+    local lower = plan.usual and plan.usualAll and plan.usual < plan.usualAll
+    local MUI = ns.MarketUI
+    out[#out + 1] = { label = "Usual", text = plan.usual and (Money(math.floor(plan.usual + 0.5))
+            .. (lower and (HEX.muted .. "  recent  ·  " .. Money(math.floor(plan.usualAll + 0.5)) .. " over " .. Market.USUAL_DAYS .. " d|r") or "")
+            .. (MUI and MUI.DealFallTag and MUI.DealFallTag(plan) or ""))
+            or (HEX.muted .. "one look: unknown|r"),
+        cols = { plan.rate and ("you sell " .. math.floor(plan.rate * 100 + 0.5) .. "%") or (HEX.muted .. "sell rate ?|r") },
+        tooltip = lower and function(o)
+            local l = { "Usual price",
+                HEX.muted .. string.format("Recent days sold lower: %s over %d days, %s lately. Relisting counts from the lower price.",
+                    Money(math.floor(plan.usualAll + 0.5)), Market.USUAL_DAYS, Money(math.floor(plan.usual + 0.5))) .. "|r" }
+            if plan.fall and plan.fall >= Market.FALL_TAG and MUI and MUI.DealFallWords then
+                l[#l + 1] = HEX.gold .. string.format("The price is falling: %s%s in %d days. It may keep going down before your units sell.",
+                    plan.fall > 0.5 and "" or "about ", MUI.DealFallWords(plan.fall), Market.USUAL_DAYS) .. "|r"
+            end
+            ns.Tooltip.Text(o, l)
+        end or nil }
     local mv = plan.moves
     if mv then
         local ev = Market.MovementLines(mv)

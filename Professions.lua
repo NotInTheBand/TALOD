@@ -501,10 +501,10 @@ local SKILL_LINE = { Alchemy = 171, Blacksmithing = 164, Cooking = 185, Enchanti
 
 local function Started(r, k, count)
     return true, string.format("crafting %d x %s%s.", k, r.name,
-        k < count and string.format(" (materials for %d of %d)", k, count) or "")
+        k < count and string.format(" (materials for %d of %d)", k, count) or ""), k
 end
 
--- Returns ok, message.
+-- Returns ok, message, and on a start the crafts it asked the game for.
 function Prof.Craft(r, count)
     if not r then return false, "no recipe." end
     if ns.InCombat() then return false, "not in combat." end
@@ -534,7 +534,7 @@ function Prof.Craft(r, count)
                 if type(avail) == "number" and avail <= 0 then return false, "you lack the materials for " .. r.name .. "." end
                 if not pcall(DoCraft, i) then return false, "the game did not start the craft." end
                 return true, r.creates and ("crafting 1 x " .. r.name .. " (Enchanting: one per click).")
-                    or (r.name .. ": pick the item to enchant (one per click).")
+                    or (r.name .. ": pick the item to enchant (one per click)."), 1
             end
         end
         return false, r.name .. " is not in your Enchanting list: not learned, or hidden by a filter."
@@ -1133,7 +1133,11 @@ local function OnEvent(event, ...)
         local unit, _, spellID = ...
         if S.Value(unit) ~= "player" then return end
         spellID = S.Value(spellID)
-        if type(spellID) == "number" and DATA.recipes[spellID] then Prof.RecordCraft(spellID) end
+        if type(spellID) == "number" and DATA.recipes[spellID] then
+            Prof.RecordCraft(spellID)
+            -- The crafting queue counts its own crafts (the craft log may be off).
+            if ns.CraftTrack and ns.CraftTrack.QueueCrafted then ns.CraftTrack.QueueCrafted(spellID) end
+        end
         return
     end
     if not db().skillsEnabled then return end

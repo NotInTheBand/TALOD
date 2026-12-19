@@ -337,6 +337,14 @@ function Desk.BuildPlan(id, full, ctx)
     -- value the relist at a price the market left long ago.
     local usualOld = stats and stats.looks >= 2 and stats.usualBefore and stats.usualBeforeStale or nil
     local usual = (stats and stats.looks >= 2 and not usualOld) and stats.usualBefore or nil
+    -- In a falling market the two-week usual price is above what it sells for
+    -- now: the relist is valued at the recent level when that is lower (the
+    -- rule Deals use, Market.DealUsual; D-2270). usualAll keeps the two-week one.
+    local usualAll, lag = usual, nil
+    if usual then
+        usual, lag = Market.DealUsual(id, stats)
+        ns.Data.Step()
+    end
     local _, _, rate = Market.SaleCounts(id, ctx.index)
     -- How many units one listing period can take (Market.Demand, per day, over
     -- the longest auction): a reset relists everything at once, and the sell
@@ -357,7 +365,7 @@ function Desk.BuildPlan(id, full, ctx)
     if not c or c.count == 0 then return nil end
     local n, U, Q, M = c.count, c.u, c.q, c.m
     local cut = 1 - Market.CUT
-    local plan = { id = id, usual = usual, usualOld = usualOld, rate = rate, demand = demand, age = time() - c.t, atLeast = c.partial or c.more > 0,
+    local plan = { id = id, usual = usual, usualAll = usualAll, recent = lag and lag.recent or nil, fall = lag and lag.fall or nil, usualOld = usualOld, rate = rate, demand = demand, age = time() - c.t, atLeast = c.partial or c.more > 0,
         holders = Desk.Holders(c), move = brief,
         ladder = { t = c.t, low = U[1], units = c.units, auctions = c.auctions } }
     plan.stale = plan.age > Desk.FRESH

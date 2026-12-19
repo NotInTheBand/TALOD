@@ -414,9 +414,12 @@ scenarios.guildchat_receipt_cursor = function()
     check(i2.from == base - 1 and i2.seq == 2, "no receipt yet: from the oldest again, seq 2")
     GC.NoteExport(i2.from, i2.to, n2, "aaaa0002", "C")
 
-    check(GC.Receipt(i1.to, "AAAA-0001") == true, "receipt typed with a dash and capitals")
+    check(GC.Receipt(i1.to, "AAAA-0001", true) == true, "receipt typed with a dash and capitals")
     local r = rec(ns)
-    check(r.cursor == base + 10 and #r.c == 1 and r.c[1]:find("three", 1, true), "receipted lines removed, cursor moved")
+    -- D-2337: the receipt moves the cursor; its lines wait for Tidy up.
+    check(r.cursor == base + 10 and #r.c == 3, "cursor moved, receipted lines kept for Tidy up")
+    check(GC.Confirmed() == 2 and GC.LinesAfterCursor() == 1, "two confirmed, one after the cursor")
+    check(GC.TidyConfirmed() == 2 and #r.c == 1 and r.c[1]:find("three", 1, true), "Tidy up removes the receipted lines")
     check(#GC.Exports() == 1, "receipted export dropped")
     check(select(2, GC.Receipt(i2.to, "aaaa0002")) == "order", "made from the older cursor: export again")
     check(select(2, GC.Receipt(i1.to, "aaaa0001")) == "nomatch", "the same receipt again does nothing")
@@ -433,9 +436,9 @@ scenarios.guildchat_receipt_cursor = function()
     local _, n4, i4 = GC.ExportBlock(i3.to, nil, 0)
     GC.NoteExport(i4.from, i4.to, n4, "aaaa0004", "AC")
     check(select(2, GC.Receipt(i4.to, "aaaa0004")) == "earlier", "a later receipt waits for the earlier one")
-    check(GC.Receipt(i3.to, "aaaa0003") == true and r.cursor == base + 30, "the earlier one first")
-    check(GC.Receipt(i4.to, "aaaa0004") == true and r.cursor == base + 40, "then the later one")
-    check(#r.c == 0 and #GC.Exports() == 0, "everything receipted is gone")
+    check(GC.Receipt(i3.to, "aaaa0003", true) == true and r.cursor == base + 30, "the earlier one first")
+    check(GC.Receipt(i4.to, "aaaa0004", true) == true and r.cursor == base + 40, "then the later one")
+    check(GC.TidyConfirmed() == 3 and #r.c == 0 and #GC.Exports() == 0, "everything receipted is gone after Tidy up")
     check(r.open == nil or r.open[1] >= base + 40, "the span starts at the cursor")
     check(GC.ExportBlock(nil, nil, 0) == nil, "nothing after the cursor yet")
 end
@@ -1086,7 +1089,7 @@ scenarios.guildchat_d172_long_absence = function()
     end
     say(day0, "before the break")
     local _, n0, i0 = GC.ExportBlock(nil, nil, 0)
-    check(i0 and GC.NoteExport(i0.from, i0.to, n0, "abcd0001", "C") and GC.Receipt(i0.to, "abcd0001") == true, "day 0 receipted")
+    check(i0 and GC.NoteExport(i0.from, i0.to, n0, "abcd0001", "C") and GC.Receipt(i0.to, "abcd0001", true) == true, "day 0 receipted")
     local r = rec(ns)
     local cursor = r.cursor
     check(cursor == day0, "cursor at day 0")
@@ -1117,8 +1120,9 @@ scenarios.guildchat_d172_long_absence = function()
     local c = 0
     for _, l in ipairs(lines) do if l:sub(1, 2) == "C^" then c = c + 1 end end
     check(c == 13, "all thirteen lines of the two hours: " .. c)
-    check(GC.NoteExport(info.from, info.to, n, "abcd0002", "C") and GC.Receipt(info.to, "abcd0002") == true, "one receipt")
-    check(#r.c == 0 and GC.ExportBlock(nil, nil, 0) == nil, "nothing left: no second round")
+    check(GC.NoteExport(info.from, info.to, n, "abcd0002", "C") and GC.Receipt(info.to, "abcd0002", true) == true, "one receipt")
+    check(GC.ExportBlock(nil, nil, 0) == nil, "nothing new: no second round")
+    check(GC.TidyConfirmed() == 14 and #r.c == 0, "Tidy up: nothing left (day 0's line too)")
 end
 
 -- D-172: a window too big for the row cap (83 rows: 40 spans, 40 lines, 3
@@ -1154,14 +1158,15 @@ scenarios.guildchat_d172_cut_continues = function()
             end
         end
         local crc = string.format("%08x", rounds)
-        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc) == true, "receipted " .. rounds)
+        check(GC.NoteExport(info.from, info.to, n, crc, "C") and GC.Receipt(info.to, crc, true) == true, "receipted " .. rounds)
         prevTo = info.to
     end
     local got = 0
     for i = 1, want do if sent["n" .. i] then got = got + 1 end end
     check(cuts >= 1 and rounds >= 2, "cut and continued: " .. rounds .. " rounds, " .. cuts .. " cut")
     check(got == want, "every line sent once, the oldest too: " .. got .. " of " .. want)
-    check(#r.c == 0, "nothing left held")
+    GC.TidyConfirmed()
+    check(#r.c == 0, "nothing left held after Tidy up")
 end
 
 -- M1 (D-162 #1): a P hour only has to overlap a span. Recording starts at

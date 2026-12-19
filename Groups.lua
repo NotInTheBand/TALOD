@@ -234,6 +234,8 @@ function Groups.IncludeAgain(s)
     if not Groups.IsSubmitted(s) then return false end
     s.sub = nil
     s.chg = nil
+    -- Sent again, it is no longer archived (Review R3: never purged by its old date).
+    s.arc = nil
     Changed()
     return true
 end
@@ -242,6 +244,34 @@ end
 -- officer sees "Changed after export" and decides whether to send it again.
 local function Edited(s) if Groups.IsSubmitted(s) then s.chg = true end end
 function Groups.ChangedAfterExport(s) return Groups.IsSubmitted(s) and s.chg == true end
+
+-- Archived by End of day's Tidy up (D-2335): arc is the time it was archived.
+-- Only a record marked Exported is ever archived; it is removed ARCHIVE_DAYS
+-- later (Export.PurgeArchived) unless Restore or Include again clears it.
+-- Restore leaves arc = false: kept, and Tidy up never offers it again.
+function Groups.IsArchived(s) return Groups.IsSubmitted(s) and type(s.arc) == "number" end
+function Groups.Archive(s, at)
+    if not Groups.IsSubmitted(s) or Groups.IsArchived(s) then return false end
+    s.arc = at or time()
+    Changed()
+    return true
+end
+function Groups.Restore(s)
+    if type(s) ~= "table" or type(s.arc) ~= "number" then return false end
+    s.arc = false
+    Changed()
+    return true
+end
+-- Removes records by a test (End of day's 30-day purge). Returns how many.
+function Groups.RemoveWhere(test)
+    local d = Store()
+    local keep, n = {}, 0
+    for _, s in ipairs(d.list) do
+        if test(s) then n = n + 1 else keep[#keep + 1] = s end
+    end
+    if n > 0 then d.list = keep Changed() end
+    return n
+end
 
 -- The marks the pre-fill gave a member ("LATE", "LATE,EARLY"; "" when the
 -- officer has set them since or none were filled in).
@@ -301,9 +331,25 @@ function Groups.Trim()
     local list, gone = d.list, 0
     local over = #list - (Groups.MAX_SESSIONS or MAX_SESSIONS)
     if over > 0 then
+        -- Archived records first, oldest archive first, then other exported
+        -- ones, oldest first (Review R4: never an Exported record while
+        -- archived ones are kept).
+        local drop, arc = {}, {}
+        for _, s in ipairs(list) do
+            if Groups.IsArchived(s) then arc[#arc + 1] = s end
+        end
+        table.sort(arc, function(a, b) return a.arc < b.arc end)
+        for _, s in ipairs(arc) do
+            if over == 0 then break end
+            drop[s], over = true, over - 1
+        end
+        for _, s in ipairs(list) do
+            if over == 0 then break end
+            if not drop[s] and Groups.IsSubmitted(s) then drop[s], over = true, over - 1 end
+        end
         local keep = {}
         for _, s in ipairs(list) do
-            if over > 0 and Groups.IsSubmitted(s) then over, gone = over - 1, gone + 1 else keep[#keep + 1] = s end
+            if drop[s] then gone = gone + 1 else keep[#keep + 1] = s end
         end
         if gone > 0 then d.list, list = keep, keep end
     end
@@ -583,6 +629,17 @@ function Groups.SetEvent(s, on)
 end
 
 function Groups.ToggleEvent(s) return Groups.SetEvent(s, not Groups.IsEvent(s)) end
+
+-- How many members of the record were in this guild while grouped, by the
+-- guild each one showed (you are never in m, so you are not counted).
+function Groups.GuildMates(s, guild)
+    if type(s) ~= "table" or type(guild) ~= "string" or guild == "" then return 0 end
+    local n = 0
+    for _, m in ipairs(Groups.Members(s)) do
+        if m.g == guild then n = n + 1 end
+    end
+    return n
+end
 
 -- Your own name in the record: the character that recorded it.
 local function OwnKey(s)
