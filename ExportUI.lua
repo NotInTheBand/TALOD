@@ -463,6 +463,17 @@ function UI.BankLine(rep)
     return "Guild bank gifts  " .. Muted(Count(n) .. (n == 1 and " gift waits" or " gifts wait") .. " to be sent")
 end
 
+-- Every read a build carried (read numbers up to upTo) is gone from this
+-- computer: its receipt came back (J1 render RR-a, as BankSent).
+local function TrackSent(t)
+    local T = ns.GuildTrack
+    if not (T and type(T.Unsent) == "function" and type(t.upTo) == "number") then return false end
+    for _, r in ipairs(T.Unsent()) do
+        if type(r.q) == "number" and r.q <= t.upTo then return false end
+    end
+    return true
+end
+
 -- The ten-minute roster reads' line in "What goes in" (D-2401): after a build
 -- how many reads went in, before one how many wait; nothing when the setting is
 -- off and none wait.
@@ -471,7 +482,7 @@ function UI.TrackLine(rep)
     if rep and rep.track then
         local t = rep.track
         local line = "Roster reads  " .. White(Count(t.reads) .. (t.reads == 1 and " read" or " reads"))
-            .. Muted(" · dropped here when the receipt comes back")
+            .. Muted(TrackSent(t) and " · confirmed, dropped from this computer" or " · dropped here when the receipt comes back")
         if (tonumber(t.more) or 0) > 0 then
             line = line .. Muted(" · ") .. Tone(Count(t.more) .. " more wait for the next export", "threshold")
         end

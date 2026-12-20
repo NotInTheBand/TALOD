@@ -268,4 +268,8 @@ scenarios.export_track_ui = function()
     said = nil
     for _, l in ipairs(out.lines) do if l[1]:find("^Roster reads") then said = l end end
     check(said and said[1] == "Roster reads: already sent. Nothing changed." and said[2] == "plain", "again: plain")
+    -- After the receipt the build's line says so, as the bank line does (J1 render RR-a).
+    line = UI.TrackLine(rep)
+    check(line:find("3 reads", 1, true) and line:find("confirmed, dropped from this computer", 1, true)
+        and not line:find("when the receipt comes back", 1, true), "after the receipt: " .. line)
 end

@@ -6,6 +6,11 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.54.3", d = "2026-12-20", from = "0.54.2", text = [[
+### Changed
+
+- **End of day, roster reads:** once the receipt comes back, the "Roster reads" line says "confirmed, dropped from this computer", as the guild bank line says "confirmed sent". The setting's help text now says the reads go to your guild's bot.
+- **Craft tracker:** the Track it button on a recipe's preview is written in plain white like the tracker's other buttons, not green.]] },
     { v = "0.54.2", d = "2026-12-19", from = "0.54.1", text = [[
 ### Fixed
 

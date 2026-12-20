@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.54.3 — 2026-12-20
+
+### Changed
+
+- **End of day, roster reads:** once the receipt comes back, the "Roster reads" line says "confirmed, dropped from this computer", as the guild bank line says "confirmed sent". The setting's help text now says the reads go to your guild's bot.
+- **Craft tracker:** the Track it button on a recipe's preview is written in plain white like the tracker's other buttons, not green.
+
 ## 0.54.2 — 2026-12-19
 
 ### Fixed

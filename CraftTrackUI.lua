@@ -267,7 +267,7 @@ function UI.Refresh()
             or (HEX.gold .. "  ·  you cannot make this yet (" .. (CANNOT_WHY[plan.why] or plan.why or "?") .. ")|r")))
     frame.count:SetText(plan.count .. (plan.count == 1 and " craft" or " crafts")
         .. (plan.done > 0 and (HEX.muted .. "  (" .. math.min(plan.done, plan.count) .. " done)|r") or ""))
-    frame.track:SetLabel(preview and (HEX.good .. "Track it|r") or "Stop tracking")
+    frame.track:SetLabel(preview and "Track it" or "Stop tracking")
     frame.max:SetEnabled(Track.MaxCount(r) ~= nil, "no materials for it in your bags.")
     frame.queue:SetEnabled(plan.left > 0, "All made.")
     local parts = { "Still to buy: " .. HEX.white .. Money(math.floor(plan.buyCost + 0.5)) .. "|r"
