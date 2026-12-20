@@ -522,11 +522,23 @@ function ns.InCombat()
 end
 
 -- The zone's PvP type: "contested", "hostile", "friendly", "sanctuary",
--- "arena", "combat" or nil, plus whether the zone forces the flag on.
+-- "arena", "combat" or nil, plus whether the zone is free-for-all, plus the
+-- controlling faction. C_PvP.GetZonePVPInfo answers pvpType, isSubZonePvP,
+-- factionName (its documented order): its second value is not free-for-all.
+-- The client's own zone text calls a zone free-for-all when pvpType is
+-- "arena", so that is what is read there; an unknown type stays unknown (nil).
+-- The old global answers pvpType, isFFA, faction.
 function ns.ZonePvPInfo()
-    local fn = (C_PvP and C_PvP.GetZonePVPInfo) or GetZonePVPInfo
-    if not fn then return nil end
-    local ok, pvpType, isFFA, faction = pcall(fn)
+    if C_PvP and C_PvP.GetZonePVPInfo then
+        local ok, pvpType, _, faction = pcall(C_PvP.GetZonePVPInfo)
+        if not ok then return nil end
+        pvpType = S.Value(pvpType)
+        local isFFA = nil
+        if type(pvpType) == "string" then isFFA = pvpType == "arena" end
+        return pvpType, isFFA, S.Value(faction)
+    end
+    if not GetZonePVPInfo then return nil end
+    local ok, pvpType, isFFA, faction = pcall(GetZonePVPInfo)
     if not ok then return nil end
     return S.Value(pvpType), S.Value(isFFA), S.Value(faction)
 end

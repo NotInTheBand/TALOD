@@ -1,7 +1,13 @@
 {
-  "version": "0.54.1",
-  "date": "2026-12-16",
+  "version": "0.54.2",
+  "date": "2026-12-19",
   "history": [
+    {
+      "version": "0.54.2",
+      "date": "2026-12-19",
+      "from": "0.54.1",
+      "note": "free-for-all read from the zone type on Forever"
+    },
     {
       "version": "0.54.1",
       "date": "2026-12-16",

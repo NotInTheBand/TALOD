@@ -723,8 +723,8 @@ scenarios.export_ui_chat_cut_foot = function()
 end
 
 ---------------------------------------------------------------------------
--- Where the export goes: "your guild's bot or website" (0.40.0: the person
--- asked for the website to import it), never "website" alone.
+-- Where the export goes: "your guild's bot or website" (0.40.0: the
+-- website imports it), never "website" alone.
 ---------------------------------------------------------------------------
 local function OnlyBotOrWebsite(text)
     local low = text:lower()
@@ -777,8 +777,8 @@ end
 
 ---------------------------------------------------------------------------
 -- What is ticked by itself: guild parties and event parties, never a
--- pick-up group (the person, 2026-12-15: a party with members of your guild
--- is guild metrics for the bot; anything else is picked by hand).
+-- pick-up group (a party with members of your guild is guild metrics for
+-- the bot; anything else is picked by hand).
 ---------------------------------------------------------------------------
 scenarios.export_ui_ticks_guild_and_event_only = function()
     local ns = setup()

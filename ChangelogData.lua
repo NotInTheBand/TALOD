@@ -6,6 +6,10 @@ local ADDON_NAME, ns = ...
 
 -- Newest first.
 ns.CHANGELOGS = {
+    { v = "0.54.2", d = "2026-12-19", from = "0.54.1", text = [[
+### Fixed
+
+- **Free-for-all zones on WoW Forever.** {name} read a PvP subzone (for example a contested town inside a zone) as a free-for-all zone, so players of your own faction could be kept in the Enemies nearby list there. A zone now counts as free-for-all only where the game itself says "Free-For-All Territory".]] },
     { v = "0.54.1", d = "2026-12-16", from = "0.54.0", text = [[
 ### Changed
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.54.2 — 2026-12-19
+
+### Fixed
+
+- **Free-for-all zones on WoW Forever.** TALOD read a PvP subzone (for example a contested town inside a zone) as a free-for-all zone, so players of your own faction could be kept in the Enemies nearby list there. A zone now counts as free-for-all only where the game itself says "Free-For-All Territory".
+
 ## 0.54.1 — 2026-12-16
 
 ### Changed
