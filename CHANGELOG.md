@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.55.0 — 2026-12-20
+
+### Added
+
+- **Loot goals, Leveling.** Below level 60 the Automatic goal is now Leveling, for every class: how many mobs of your level you kill and rest from in an hour. The time to kill comes from your Damage figure (the simulator, or the estimate from your stat weights); the time to rest is what the mob deals through your armor, defense, dodge and parry, eaten back with the best vendor food for your level and your Spirit's health regen while sitting. A gain shows "mobs per hour 41.2 → 43.0 · kill 18 s, rest 9 s" in its tooltip. You can also pick Leveling in the Goal menu or with `/talod loot goal leveling`. At level 60 the Automatic goal follows your talents again.
+- **Home:** says once when Leveling becomes your Automatic goal, and once when you reach level 60 and it moves on.
+- **Loot settings, Goals:** what each goal counts, and everything Leveling assumes with where its figures come from. A gain's tooltip names the first assumption and how many more are listed there.
+- **For you:** the note under the list names what the gain counts for your goal.
+
+### Changed
+
+- **Mana is not counted yet:** for a class that uses mana, an item whose Intellect, Spirit or mana per 5 seconds differs from what you wear shows its Leveling gain as partly unknown ("+?").
+
 ## 0.54.3 — 2026-12-20
 
 ### Changed

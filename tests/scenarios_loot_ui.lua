@@ -514,7 +514,9 @@ local function UpSearchLayout(classic)
             if c:IsShown() and (c:GetText() or "") ~= "" then heads[#heads + 1] = plain(c:GetText()) end
         end
         local named = table.concat(heads, ",")
-        for _, want in ipairs({ "Gain", "Chance", "Level", "From", "Slot" }) do
+        -- The gain column is named after a goal other than Damage (D-2026): Leveling below level 60.
+        local goal = ns.LootGoals.Main()
+        for _, want in ipairs({ goal == "damage" and "Gain" or ns.LootGoals.Short(goal), "Chance", "Level", "From", "Slot" }) do
             check(named:find(want, 1, true), tag .. ": the column " .. want .. " named (" .. named .. ")")
             for _, c in ipairs(rv.list.head.cols) do
                 if plain(c:GetText()) == want then check(R(c).w >= Layout.TextWidth(c) - 0.5, tag .. ": " .. want .. " not cut") end

@@ -52,7 +52,7 @@ return {
         ["journal-instance-uldaman"] = 1556, -- +6: the answer stamp read for each drawn drop row
         ["login"] = 2252, -- +204 with alpha 0.43.1 (Economy steps 3-6, D-1657): reverting either its core or its UI files
         -- alone brings it back to 2048, so it is their joined login work; the Loot code is unchanged
-        ["open-world"] = 1599, -- +6: the answer stamp read for each drawn drop row
+        ["open-world"] = 1609, -- +6: the answer stamp read for each drawn drop row; +10 (0.55.0): the strings loaded with Leveling move this frame (an unused table of three strings on 0.54.3 does the same), no new work in it
         ["search-results"] = 1306,
         ["wishlist"] = 296, -- +14 (D-2027, Loot goals 0.48.0): the goal read per drawn row
     },
@@ -96,7 +96,7 @@ return {
             ["sim"] = 2425, -- +25 (D-2027, Loot goals 0.48.0): the "Played as" pin read with every run's options, the goal with every gain
             ["sim:extra"] = 1066, -- +26 (D-2027, Loot goals 0.48.0): the same reads in the redraw after each run
             ["sim:redraw"] = 1,
-            ["sim:tick"] = 226,   -- highest of 4 runs on the port (217-222); +4 with the data build waiting for a slice with room (D-1903)
+            ["sim:tick"] = 230,   -- highest of 4 runs on the port (217-222); +4 with the data build waiting for a slice with room (D-1903); +4 (0.55.0): moved by the strings loaded with Leveling, as open-world
         },
         stretch = {
             ["job:desk:summary"] = 13,

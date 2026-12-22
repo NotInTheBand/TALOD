@@ -2719,6 +2719,21 @@ if ns.Options and ns.Options.AddSection then
                     return HEX.muted .. tostring(st and st.text or "") .. "|r"
                 end))
             end },
+            { label = "Goals", build = function(p, y)
+                -- What each measured goal counts, and Leveling's assumptions with their sources
+                -- (the tooltip names one and points here, Design LV-1).
+                local G = ns.LootGoals
+                if not G then return y end
+                local HINT = "GameFontDisableSmall"
+                for _, h in ipairs(G.GOAL_HELP) do
+                    y = W.Paragraph(p, y, HEX.gold .. h[1] .. "|r: " .. h[2], HINT) + 6
+                end
+                -- The list sits under Leveling's line, a bullet each, closer together.
+                for _, line in ipairs(G.LEVEL_HELP) do
+                    y = W.Paragraph(p, y, "\226\128\162 " .. line, HINT) + 8
+                end
+                return (W.Paragraph(p, y - 6, G.MANA_HELP, HINT))
+            end },
             { label = "Recording", build = function(p, y)
                 y = W.Checkbox(p, y, "lootRecordDrops", "Record drops I see",
                     "When you open a corpse, the creature and its uncommon or better items are counted, for your account only "
@@ -2755,7 +2770,7 @@ local function Usage()
     ns.Print("use " .. ns.Cmd.Text("loot", "[foryou|journal|world|bis|wishlist|<instance>]") .. ", "
         .. ns.Cmd.Text("loot", "find <text>") .. ", " .. ns.Cmd.Text("loot", "item <item>") .. ", "
         .. ns.Cmd.Text("loot", "wish add|remove <item>") .. ", " .. ns.Cmd.Text("loot", "sim [gear|bis|stop]") .. ", "
-        .. ns.Cmd.Text("loot", "goal [auto|damage|survival]") .. ", " .. ns.Cmd.Text("loot", "goal2 [none|damage|survival]") .. ", "
+        .. ns.Cmd.Text("loot", "goal [auto|damage|survival|leveling]") .. ", " .. ns.Cmd.Text("loot", "goal2 [none|damage|survival|leveling]") .. ", "
         .. ns.Cmd.Text("loot", "playedas [auto|<spec> [<rotation number>]]") .. " or "
         .. ns.Cmd.Text("loot", "export") .. ".")
 end
@@ -3080,6 +3095,7 @@ Loot.GAIN_WHY = {
     uniqueUnknown = "may be unique: you already wear one",
     old = "measured by an older version",
     survivalInput = "the game did not give your armor, defense, dodge, parry or block",
+    levelingInput = "the game did not give your Spirit, armor, defense, dodge or parry",
 }
 
 -- What a gain is computed from for what you wear now: the lootGain memo,
@@ -3103,7 +3119,8 @@ function Loot.GoalPiece(goal)
     return p
 end
 
-local function GainState(goalFor)
+-- inner: the Damage gains Leveling reads (their own memo, "lootGainLv": never the second goal's).
+local function GainState(goalFor, inner)
     local Sim = ns.Sim
     if not Sim then return nil, "nosim" end
     local fp, mv = Sim.Fingerprint(Loot.SimOpts())
@@ -3112,7 +3129,7 @@ local function GainState(goalFor)
     local goal = goalFor or (ns.LootGoals and fp and ns.LootGoals.Main(fp)) or "damage"
     local key = tostring(fp) .. "|" .. tostring(mv) .. "|" .. rate .. "|" .. Data.Key({ "lootSim" }) .. "|" .. WeightsKey()
         .. (itemGen > 0 and ("|g" .. itemGen) or "") .. Loot.GoalPiece(goal)
-    local state = Data.Memo(goalFor and "lootGain2" or "lootGain", key, function()
+    local state = Data.Memo(inner and "lootGainLv" or goalFor and "lootGain2" or "lootGain", key, function()
         local st = { fp = fp, mv = mv, rate = rate, items = {}, worn = {}, wornWhy = {}, wornWeapon = {}, simmed = {},
             wornId = {}, wornIds = {} }
         if not fp then
@@ -3166,7 +3183,7 @@ local function GainState(goalFor)
     end)
     -- The goal is set here, not inside the builder: one more upvalue there made every read 48 bytes dearer.
     if state.goal ~= goal then state.goal = goal end
-    if not goalFor then curState = state end
+    if not (goalFor or inner) then curState = state end
     return state
 end
 Loot.GainState = GainState
@@ -3822,6 +3839,15 @@ local function SurvivalStats(st, slot)
     end
     return stats, why
 end
+-- A two-hander takes both hands: what you hold in the off hand goes too. (old, why, shield)
+local function SurvivalBothHands(st, old)
+    local oh, ohWhy = SurvivalStats(st, 17)
+    if not oh then return nil, ohWhy, nil end
+    local both = {}
+    for k, v in pairs(old) do both[k] = v end
+    for k, v in pairs(oh) do both[k] = (both[k] or 0) + v end
+    return both, nil, false
+end
 local function SurvivalGain(st, id, slots, link)
     local G = ns.LootGoals
     if not G then return nil, "nosim" end
@@ -3848,17 +3874,7 @@ local function SurvivalGain(st, id, slots, link)
             local old, owhy = SurvivalStats(st, slot)
             local shield
             if slot == 17 then shield = newShield end
-            if old and two and slot == 16 then
-                -- A two-hander takes both hands: what you hold in the off hand goes too.
-                local oh, ohWhy = SurvivalStats(st, 17)
-                if not oh then old, owhy = nil, ohWhy
-                else
-                    local both = {}
-                    for k, v in pairs(old) do both[k] = v end
-                    for k, v in pairs(oh) do both[k] = (both[k] or 0) + v end
-                    old, shield = both, false
-                end
-            end
+            if old and two and slot == 16 then old, owhy, shield = SurvivalBothHands(st, old) end
             if not old then why = owhy or "worn"
             else
                 local q = G.Apply(base, new, old, shield)
@@ -3891,15 +3907,82 @@ local function SurvivalGain(st, id, slots, link)
     return best
 end
 
+-- Leveling (solo), LootGoals.MobsPerHour: the Damage goal's gain for the item (its kill time),
+-- then what the mob deals you through your Survival table with the same swap in the same slot
+-- (your rest). The Damage gain's marks and notes come along (what it does not count, Leveling
+-- does not either); its ± becomes the band of mobs per hour. A mana user's swap that moves mana
+-- (Intellect, Spirit's mana, mana per 5 sec) is partly unknown: mana is not counted yet.
+local GainWith
+local NO_RULES = {}
+local function LevelingGain(st, itemId, id, slots, link)
+    local G = ns.LootGoals
+    if not G then return nil, "nosim" end
+    local dg, dwhy = GainWith(itemId, "damage", true)
+    if dg == ns.UNKNOWN or type(dg) ~= "table" or not Num(dg.pct) then return nil, dwhy end
+    local dst = GainState("damage", true)
+    local dps = dst and dst.dps
+    if not dps then return nil, "run" end
+    local base = st.lvlBase
+    if base == nil then
+        local b, bwhy = G.Base()
+        if b then b, bwhy = G.LevelBase(b) end
+        base = b or false
+        st.lvlBase, st.lvlBaseWhy = base, b and nil or (bwhy == "survivalInput" and "levelingInput" or bwhy)
+    end
+    if not base then return nil, st.lvlBaseWhy or "levelingInput" end
+    local new, nwhy = G.ItemStats(id, link)
+    if not new then return nil, nwhy end
+    local slot = dg.slot or slots[1]
+    local old, owhy = SurvivalStats(st, slot)
+    local shield
+    if slot == 17 then shield = G.IsShield(id, link) end
+    local Sim = ns.Sim
+    if old and slot == 16 and Sim and Sim.WeaponKind and Sim.WeaponKind(link or id) == "2h" then
+        old, owhy, shield = SurvivalBothHands(st, old)
+    end
+    if not old then return nil, owhy or "worn" end
+    local q = G.ApplySpirit(G.Apply(base, new, old, shield), base, new, old)
+    local a, ka, ra = G.MobsPerHour(base, dps)
+    if not a then return nil, "levelingInput" end
+    local function At(pct)
+        local m = G.MobsPerHour(q, dps * (1 + pct / 100))
+        return m and (m / a - 1) * 100 or nil, m
+    end
+    local pct, b = At(dg.pct)
+    if not pct then return nil, "levelingInput" end
+    local _, kb, rb = G.MobsPerHour(q, dps * (1 + dg.pct / 100))
+    local g = {}
+    for k, v in pairs(dg) do g[k] = v end
+    g.pct, g.goal, g.slot, g.dps = pct, "leveling", slot, nil
+    g.mph = { a, b, kb or ka, rb or ra }
+    local err
+    if Num(dg.err) and dg.err > 0 then
+        local hi, lo = At(dg.pct + dg.err), At(dg.pct - dg.err)
+        if hi and lo then err = abs(hi - lo) / 2 end
+    end
+    g.err = err
+    if err then g.same = abs(pct) < 2 * err or nil
+    else g.same = abs(pct) < G.SAME_PCT or nil end
+    -- Leveling's own assumptions first: the tooltip names the first one only (Design LV-1).
+    local rules = {}
+    for _, r in ipairs(G.LEVEL_RULES) do rules[#rules + 1] = r end
+    for _, r in ipairs(type(dg.rules) == "table" and dg.rules or NO_RULES) do rules[#rules + 1] = r end
+    g.rules = rules
+    if G.ManaUncounted(base, new, old) and not g.effect then
+        g.effect, g.effectKind, g.effectText = true, "stat", G.MANA_NC
+    end
+    return g
+end
+
 -- The one function every gain number calls: { pct, err, est (≈), dps, note,
 -- flags, preset, old, slot, same, source } or ns.UNKNOWN + why (Loot.GAIN_WHY).
 -- itemId may be a link: one that carries a random bonus ("... of the Bear") is
 -- rated by that bonus's stats (Sim.ItemStats), "?" when the game cannot say them.
-local function GainWith(itemId, goalFor)
+function GainWith(itemId, goalFor, inner)
     local id = ItemId(itemId)
     local slots = id and Loot.GainSlots(id)
     if not slots then return ns.UNKNOWN, "slot" end
-    local st, why = GainState(goalFor)
+    local st, why = GainState(goalFor, inner)
     if not st then return ns.UNKNOWN, why end
     if st.why then return ns.UNKNOWN, st.why end
     local link = type(itemId) == "string" and ns.Sim.LinkSuffix and ns.Sim.LinkSuffix(itemId) and itemId or nil
@@ -3915,6 +3998,7 @@ local function GainWith(itemId, goalFor)
     end
     local g, gwhy
     if st.goal == "survival" then g, gwhy = SurvivalGain(st, id, slots, link)
+    elseif st.goal == "leveling" then g, gwhy = LevelingGain(st, itemId, id, slots, link)
     else
         g, gwhy = Compute(st, id, slots, link)
         if type(g) == "table" and st.damageOnly then g.damageOnly = true end
@@ -4009,6 +4093,10 @@ local bossNotes = {}
 -- (the long line, the tooltip, the roll note), never stored on each gain.
 Loot.ASSUMES_NOTE = "assumes, not yet confirmed: %s"
 Loot.ASSUMES_MORE = " (and %d more)"
+-- A Leveling gain (g.mph) says one short assumption and points to the rest (Design LV-1): a
+-- tooltip widens to its longest line. Second value of Loot.AssumesNote.
+Loot.ASSUMES_SHORT = "assumes %s"
+Loot.ASSUMES_SETTINGS = "(%d more in Loot settings)"
 -- A gain counted at the maximum weapon skill (g.skillMark, Loot.Gain): the words, in one place.
 -- short: the mark; low / unlearned / unknown: its tooltip line by state; total: the total's
 -- tooltip, the affected skill lines joined by ", " (Loot.SkillMarkText, Loot.SkillMarkTotal).
@@ -4055,10 +4143,15 @@ function Loot.AssumesNote(g, lineStart)
         text = text:gsub("^%[VERIFY%]%s*", "")
         if not seen[text] then
             seen[text] = true
-            if #parts < 2 then parts[#parts + 1] = text else more = more + 1 end
+            if #parts < (g.mph and 1 or 2) then parts[#parts + 1] = text else more = more + 1 end
         end
     end
     if not parts[1] then return nil end
+    if g.mph then
+        local text = string.format(Loot.ASSUMES_SHORT, parts[1])
+        if lineStart then text = text:gsub("^%l", string.upper) end
+        return text, more > 0 and string.format(Loot.ASSUMES_SETTINGS, more) or nil
+    end
     local text = string.format(Loot.ASSUMES_NOTE, table.concat(parts, "; ")) .. (more > 0 and string.format(Loot.ASSUMES_MORE, more) or "")
     if lineStart then text = text:gsub("^%l", string.upper) end
     return text
@@ -4241,13 +4334,14 @@ function Loot.GainLong(g, why)
         text = text .. (Num(g.err) and (HEX.muted .. string.format("  ± %.1f", g.err) .. "  simulated|r") or "")
     end
     if g.damageOnly then text = text .. HEX.muted .. "  ·  " .. Loot.DAMAGE_ONLY .. "|r" end
-    if g.swings and ns.LootGoals then text = text .. "\n" .. HEX.muted .. ns.LootGoals.SwingsLine(g) .. "|r" end
+    if (g.swings or g.mph) and ns.LootGoals then text = text .. "\n" .. HEX.muted .. ns.LootGoals.MeasureLine(g) .. "|r" end
     if g.lighter and ns.LootGoals then text = text .. "\n" .. HEX.muted .. ns.LootGoals.LighterLine(g) .. "|r" end
     if g.note then text = text .. "\n" .. HEX.gold .. g.note .. "|r" end
     local tn = Loot.GainTargetNote()
     if tn then text = text .. "\n" .. HEX.muted .. tn .. "|r" end
-    local an = Loot.AssumesNote(g, true)
+    local an, an2 = Loot.AssumesNote(g, true)
     if an then text = text .. "\n" .. HEX.muted .. an .. "|r" end
+    if an2 then text = text .. "\n" .. HEX.muted .. an2 .. "|r" end
     return text
 end
 
@@ -4794,7 +4888,7 @@ local function GainSection(t, id)
             or (Style.ToneHex("t1") .. Loot.GainShort(g) .. "|r" .. Style.ToneHex("unknown") .. mark .. "|r"), "value")
         local nc, other = Loot.GainWhy(g)
         if nc then for _, m in ipairs(Loot.NoteLines({}, nc, Style.ToneHex("unknown"), "|r")) do t:More(m) end end
-        if g.swings and ns.LootGoals then t:More(ns.LootGoals.SwingsLine(g)) end
+        if (g.swings or g.mph) and ns.LootGoals then t:More(ns.LootGoals.MeasureLine(g)) end
         if g.lighter and ns.LootGoals then t:More(ns.LootGoals.LighterLine(g)) end
         local wl = g.slot and GetInventoryItemLink and S.Call(GetInventoryItemLink, "player", g.slot) or nil
         if type(wl) == "string" then t:More("against " .. wl .. " (worn)") end
@@ -4809,7 +4903,7 @@ local function GainSection(t, id)
     t:Pair(label, Loot.GainShort(g) .. ((not g.est and Num(g.err)) and string.format("  ± %.1f", g.err) or ""),
         Loot.GainTone(g) == "good" and "good" or "muted")
     local more = {}
-    if g.swings and ns.LootGoals then more[#more + 1] = ns.LootGoals.SwingsLine(g) end
+    if (g.swings or g.mph) and ns.LootGoals then more[#more + 1] = ns.LootGoals.MeasureLine(g) end
     if g.lighter and ns.LootGoals then more[#more + 1] = ns.LootGoals.LighterLine(g) end
     if g.est then more[#more + 1] = "estimate from your stat weights" end
     if g.damageOnly then more[#more + 1] = Loot.DAMAGE_ONLY end
@@ -4817,8 +4911,9 @@ local function GainSection(t, id)
     local tn = Loot.GainTargetNote()
     if tn then more[#more + 1] = tn end
     -- Each note has its own line now, so this one always starts a line.
-    local an = Loot.AssumesNote(g, true)
+    local an, an2 = Loot.AssumesNote(g, true)
     if an then more[#more + 1] = an end
+    if an2 then more[#more + 1] = an2 end
     if g.guessR and g.guessR.said then more[#more + 1] = g.guessR.said end
     for _, m in ipairs(more) do t:More(m) end
 end
@@ -5375,8 +5470,10 @@ function Loot.RollHover(owner, a)
     -- The condition every gain is rated under (the target): said here and in the item detail only.
     if g and g.guessR and g.guessR.said then t:More(g.guessR.said, "muted") end
     if g and Loot.GainTargetNote() then t:More(Loot.GainTargetNote(), "muted") end
-    local an = g and Loot.AssumesNote(g, true)
+    local an, an2
+    if g then an, an2 = Loot.AssumesNote(g, true) end
     if an then t:More(an, "muted") end
+    if an2 then t:More(an2, "muted") end
     local sk = g and Loot.SkillMarkText(g)
     if sk then t:More(sk, "muted") end
     for _, c in ipairs(StatChanges(a)) do

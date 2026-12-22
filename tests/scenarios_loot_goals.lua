@@ -167,7 +167,7 @@ scenarios.loot_goals_pick_and_menu = function()
             sawThreat = it.pick == nil and t:find("? not yet", 1, true) ~= nil and it.tooltip[2]:find("no threat measure yet", 1, true) ~= nil
         end
         if t:find("Healing", 1, true) then sawHeal = true end
-        if t:find("Leveling", 1, true) then sawLevel = it.pick == nil end
+        if t:find("Leveling", 1, true) then sawLevel = it.pick ~= nil end
         if t:find("^Automatic") then sawAuto = t:find("Survival", 1, true) ~= nil and it.tooltip[2]:find("Survival (tank), from your talents", 1, true) ~= nil end
     end
     -- Also show: its own short menu, Damage among its rows, a way back.
@@ -184,7 +184,8 @@ scenarios.loot_goals_pick_and_menu = function()
         if plain(it.label):find("Back to Goal", 1, true) then back = it.pick ~= nil end
     end
     check(sawDamage and back, "Also show lists Damage (picked) and goes back")
-    check(sawThreat and sawLevel, "goals with no measure are rows with their reason, no pick")
+    check(sawThreat, "goals with no measure are rows with their reason, no pick")
+    check(sawLevel, "Leveling (phase 2) has a measure: a row with a pick")
     check(not sawHeal, "a warrior has no Healing goal")
     check(sawAuto, "Automatic says what it picks")
     -- Back to automatic.

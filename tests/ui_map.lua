@@ -370,7 +370,7 @@ M.sections = {
   { key = "groups", label = "Groups", groups = { "What to keep", "Announce to your group" }, page = "groups" },
   { key = "gear", label = "Gear", groups = { "Recording" }, page = "gear" },
   { key = "professions", label = "Professions", groups = { "Recording" }, page = "prof" },
-  { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Simulator", "Map", "Recording", "Page" }, page = "loot" },
+  { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Simulator", "Goals", "Map", "Recording", "Page" }, page = "loot" },
   { key = "gold", label = "Gold", groups = { "Recording" }, page = "gold" },
   { key = "ah", label = "Auction House", groups = { "Prices", "Item tooltips", "Loot in chat", "Sell junk", "At the Auction House" }, page = "ah" },
   { key = "guild", label = "Guild", groups = { "Recruiting", "Chat", "Roster" }, page = "recruit" },

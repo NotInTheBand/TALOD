@@ -1,10 +1,12 @@
--- TALOD - Loot goals: what a gain is "better for" (phase 1).
+-- TALOD - Loot goals: what a gain is "better for" (phases 1 and 2).
 -- Every gain names its goal. A character has a main goal that ranks every list; the goal list
 -- depends on the class, the talents pick the automatic one, and a goal the player picked never
--- changes by itself. Phase 1 measures two goals: Damage (the simulator, as before) and
--- Survival (tank), a closed formula: swings to die against a level-matched attacker. Every
--- other goal is listed, disabled, with its reason: a goal without a measure is never shown
--- under its own label (unknown is never shown as safe).
+-- changes by itself. Three goals have a measure: Damage (the simulator, as before), Survival
+-- (tank), a closed formula: swings to die against a level-matched attacker, and Leveling (solo):
+-- mobs per hour against a mob of your level (kill time from Damage, rest time from what the mob
+-- deals through your Survival table, eaten back with food and Spirit). Every other goal is
+-- listed, disabled, with its reason: a goal without a measure is never shown under its own label
+-- (unknown is never shown as safe).
 -- Kept per character with the Loot page's own options (Loot.PageOption "lootGoal": nil =
 -- automatic). This file is new: every caller checks ns.LootGoals first.
 
@@ -27,7 +29,7 @@ G.GOALS = {
     survival = { label = "Survival (tank)", short = "Survival", group = "group", measured = true },
     threat = { label = "Threat (tank)", short = "Threat", group = "group", why = "no threat measure yet" },
     healing = { label = "Healing", short = "Healing", group = "group", why = "no heal measure yet" },
-    leveling = { label = "Leveling", short = "Leveling", group = "solo", why = "no leveling measure yet" },
+    leveling = { label = "Leveling", short = "Leveling", group = "solo", measured = true },
     pvpsurvival = { label = "PvP survival", short = "PvP survival", group = "pvp", why = "no PvP measure yet" },
     pvpburst = { label = "PvP burst", short = "PvP burst", group = "pvp", why = "no PvP measure yet" },
 }
@@ -138,11 +140,13 @@ end
 G.AUTO_WORDS = {
     talents = "now: %s, from your talents",
     later = "now: %s, from your talents (%s comes later)",
+    level = "now: %s, until level %d",
 }
 function G.Auto()
     local pick = G.TalentsPick()
     local lvl = Level()
     local want = (lvl and lvl < G.LEVEL_CAP) and "leveling" or pick
+    if want == "leveling" then return want, string.format(G.AUTO_WORDS.level, G.GOALS.leveling.label, G.LEVEL_CAP) end
     if G.Measured(want) then return want, string.format(G.AUTO_WORDS.talents, G.GOALS[want].label) end
     local use = G.Measured(pick) and pick or "damage"
     return use, string.format(G.AUTO_WORDS.later, G.GOALS[use].label, G.GOALS[want].label)
@@ -166,7 +170,7 @@ function G.Main(fp)
     local key, auto
     local c = Class()
     if opt and G.GOALS[opt] and G.Measured(opt) then key, auto = opt, false
-    elseif not c or not (G.TANK_SPEC[c] or G.HEAL_SPEC[c]) then key, auto = "damage", true   -- one goal measured today
+    elseif not c then key, auto = "damage", true
     else key, auto = G.Auto(), true end
     cacheFp, cacheOpt, cacheKey, cacheAuto, cacheGen = fp, opt, key, auto, gen
     return key, auto
@@ -218,6 +222,28 @@ G.WORDS = { auto = "auto", automatic = "auto", damage = "damage", dps = "damage"
 
 function G.Label(key) local g = G.GOALS[key] return g and g.label or tostring(key) end
 function G.Short(key) local g = G.GOALS[key] return g and g.short or tostring(key) end
+
+-- What a gain counts, for a list's foot line ("Gain: <words> with the item against what you wear
+-- now"): one line per measured goal, read from the main goal.
+G.GAIN_WORDS = {
+    damage = "your damage",
+    survival = "how many swings you take to die",
+    leveling = "how many mobs of your level you kill per hour",
+}
+local FOOT = {}
+-- The foot line for a gain list: (approx mark) -> text, one string per goal and mark (kept).
+function G.GainFoot(mark)
+    local key = G.Main()
+    local words = G.GAIN_WORDS[key] or G.GAIN_WORDS.damage
+    local byMark = FOOT[words]
+    if not byMark then byMark = {} FOOT[words] = byMark end
+    local text = byMark[mark]
+    if not text then
+        text = "Gain: " .. words .. " with the item against what you wear now; " .. mark .. " = estimated from your stat weights."
+        byMark[mark] = text
+    end
+    return text
+end
 
 -- The title bar's button text: "For: Survival (tank) + Damage".
 -- "(pinned)" follows a single Damage goal played as a picked spec or rotation (with a second goal the
@@ -486,6 +512,9 @@ local DEF_KEYS = {
     RESISTANCE0_NAME = "armor", ITEM_MOD_EXTRA_ARMOR_SHORT = "xarmor", ITEM_MOD_HEALTH_SHORT = "hp",
     ITEM_MOD_DEFENSE_SKILL_RATING_SHORT = "def", ITEM_MOD_DODGE_RATING_SHORT = "dodge",
     ITEM_MOD_PARRY_RATING_SHORT = "parry", ITEM_MOD_BLOCK_RATING_SHORT = "block", ITEM_MOD_BLOCK_VALUE_SHORT = "bv",
+    -- Leveling: Spirit (health while resting) and the mana stats it does not count yet.
+    ITEM_MOD_SPIRIT_SHORT = "spi", ITEM_MOD_INTELLECT_SHORT = "int", ITEM_MOD_MANA_REGENERATION_SHORT = "mp5",
+    ITEM_MOD_POWER_REGEN0_SHORT = "mp5", ITEM_MOD_MANA_SHORT = "mana",
 }
 G.DEF_KEYS = DEF_KEYS
 local EMPTY = {}
@@ -552,6 +581,8 @@ function G.Base()
     p.shield = type(wl) == "string" and IsShield(tonumber(wl:match("item:(%d+)")), wl) or false
     if p.shield then p.block = tonumber((S.Call(GetBlockChance))) end
     p.class = Class()
+    -- Spirit (the effective value): Leveling's rest; Survival does not read it.
+    p.spi = tonumber((select(2, S.CallMulti(2, UnitStat, "player", 5))))
     if not (p.level and p.hp and p.hp > 0 and p.armor and p.def and p.dodge and p.parry and (p.block or not p.shield)) then
         return nil, "survivalInput"
     end
@@ -657,6 +688,121 @@ function G.SwingsLine(g)
 end
 
 ---------------------------------------------------------------------------
+-- Leveling (solo): mobs per hour (plan §2, phase 2)
+---------------------------------------------------------------------------
+-- One mob of your level after another: the time to kill it (its health over your simulated DPS),
+-- the time to eat back what it dealt you (its damage per second through your Survival table,
+-- over the kill), and a fixed time to find and pull the next one. The gain is the change in mobs
+-- per hour. Your damage comes from the Damage goal's own gain (the simulator, or the estimate
+-- from your stat weights), so everything it does not know stays unknown here too.
+-- Not counted yet: mana (a caster drinks as well as eats: Intellect, Spirit's mana and mana per
+-- 5 seconds mark a mana user's gain partly unknown), druid forms' armor, pets, pulling more
+-- than one mob.
+-- Short (a tooltip widens to its longest line, Design LV-1): the tooltip says the first and
+-- "(N more in Loot settings)"; G.LEVEL_HELP is the full list with its sources (Loot settings, Goals).
+G.LEVEL_RULES = {
+    "[VERIFY] one mob at a time, 10 s between pulls",
+    "[VERIFY] typical mob health and damage for your level",
+    "[VERIFY] vendor food and Spirit regen while sitting",
+    "[VERIFY] mana not counted yet",
+}
+-- Loot settings, Goals (Design LV-3): one short line per goal, Leveling's assumptions one per
+-- line (the tooltip's "(N more in Loot settings)" points at a list you can count), then mana.
+G.GOAL_HELP = {
+    { "Damage", "the simulator's damage per second." },
+    { "Survival (tank)", "how many swings of a level-matched attacker it takes to drop you." },
+    { "Leveling", "how many mobs of your level you kill per hour, rests included. It assumes, not yet confirmed in game:" },
+}
+G.LEVEL_HELP = {
+    "one mob at a time, and 10 seconds from a kill to the next pull",
+    "typical mob health and damage for your level (the middle value of each level's normal creatures in the CMaNGOS 1.12 database)",
+    "the best vendor food for your level plus Spirit's health regen while sitting (CMaNGOS)",
+    "Stamina adds nothing, because every hit is eaten back",
+}
+G.MANA_HELP = "Mana is not counted yet: a caster's swap that moves Intellect, Spirit or mana shows +?."
+G.BETWEEN = 10       -- seconds from one kill to the next pull [VERIFY]
+G.SIT_REGEN = 1.5    -- out-of-combat health regen while sitting (CMaNGOS Player::RegenerateHealth)
+-- Health per second from Spirit out of combat (CMaNGOS Unit::OCTRegenHPPerSpirit): { per Spirit, base }.
+G.SPIRIT_HP = {
+    DRUID = { 0.11, 1 }, HUNTER = { 0.43, -5.5 }, MAGE = { 0.11, 1 }, PALADIN = { 0.25, 0 }, PRIEST = { 0.15, 1.4 },
+    ROGUE = { 0.84, -13 }, SHAMAN = { 0.28, -3.6 }, WARLOCK = { 0.12, 1.5 }, WARRIOR = { 1.26, -22.6 },
+}
+-- The classes that spend mana (their mana stats are not counted yet).
+G.MANA_CLASS = { DRUID = true, HUNTER = true, MAGE = true, PALADIN = true, PRIEST = true, SHAMAN = true, WARLOCK = true }
+
+-- BEGIN generated by tools/gen_leveling.py (do not edit by hand)
+-- Mob health and damage per second by level (index = level): normal creatures, CMaNGOS Classic DB
+-- medians made non-decreasing; vendor food: { required level, health per second while eating }.
+-- Sources and refresh: docs/DATA.md "Leveling goal".
+G.MOB_HP = { 42, 55, 71, 86, 102, 120, 137, 156, 176, 198, 222, 247, 273, 300, 328, 356, 386, 417, 449, 484, 542, 584, 629, 677, 726, 826, 882, 940, 998, 1052, 1217, 1278, 1343, 1407, 1476, 1688, 1766, 1845, 1929, 2015, 2282, 2377, 2471, 2566, 2660, 2998, 2998, 3221, 3340, 3460, 3873, 4007, 4126, 4126, 4126, 4126, 4126, 4126, 4126, 4126 }
+G.MOB_DPS = { 1.6, 2.1, 2.1, 2.6, 3.7, 4.9, 5.0, 5.0, 5.9, 9.2, 9.2, 9.2, 9.2, 9.2, 10.4, 10.5, 10.5, 12.5, 12.8, 14.7, 16.3, 16.3, 17.9, 19.2, 19.2, 22.9, 22.9, 22.9, 23.2, 25.3, 25.3, 26.9, 27.7, 28.8, 30.9, 31.2, 33.3, 33.6, 34.9, 37.0, 37.9, 39.2, 40.2, 41.6, 44.0, 45.3, 46.4, 47.4, 49.6, 51.7, 53.0, 53.3, 56.2, 56.5, 66.7, 66.7, 66.7, 66.7, 66.7, 78.5 }
+G.FOOD = { { 1, 3.4 }, { 5, 11.6 }, { 15, 23.0 }, { 25, 32.4 }, { 35, 46.4 }, { 45, 71.6 } }
+-- END generated by tools/gen_leveling.py
+
+-- Health per second while resting at `level`: the food you can buy, plus Spirit's regen sitting.
+function G.RestRate(p)
+    local food = 0
+    for _, f in ipairs(G.FOOD) do if p.level >= f[1] then food = f[2] end end
+    local sp = G.SPIRIT_HP[p.class or ""]
+    local spirit = (sp and p.spi) and max(0, p.spi * sp[1] + sp[2]) * G.SIT_REGEN or 0
+    return food + spirit
+end
+
+-- Mobs per hour for `p` (G.Base, Spirit read) dealing `dps` against a mob of your level:
+-- (mobs per hour, kill seconds, rest seconds) or nil.
+function G.MobsPerHour(p, dps)
+    local lvl = p.level and max(1, min(#G.MOB_HP, floor(p.level)))
+    if not (lvl and dps and dps > 0 and p.hp and p.hp > 0) then return nil end
+    local kill = G.MOB_HP[lvl] / dps
+    local share = G.Swing(p, p.level)
+    local rate = G.RestRate(p)
+    if rate <= 0 then return nil end
+    local rest = kill * G.MOB_DPS[lvl] * share / rate
+    return 3600 / (kill + rest + G.BETWEEN), kill, rest
+end
+
+-- `p` for Leveling: you, as you fight solo (a druid's item armor counts once: forms not counted).
+function G.LevelBase(base)
+    if not base or base.spi == nil then return nil, "levelingInput" end
+    if base.armorMult == 1 then return base end
+    local q = {}
+    for k, v in pairs(base) do q[k] = v end
+    q.armorMult = 1
+    return q
+end
+
+-- `q` (G.Apply) with the swap's Spirit.
+function G.ApplySpirit(q, p, new, old)
+    q.spi = p.spi + ((new and new.spi) or 0) - ((old and old.spi) or 0)
+    return q
+end
+
+-- Does a swap move a stat Leveling does not count yet (mana, for a class that uses it)?
+function G.ManaUncounted(p, new, old)
+    if not G.MANA_CLASS[p.class or ""] then return false end
+    for _, k in ipairs({ "int", "mp5", "mana" }) do
+        if ((new and new[k]) or 0) ~= ((old and old[k]) or 0) then return true end
+    end
+    -- Spirit's health part is counted, its mana part is not.
+    return ((new and new.spi) or 0) ~= ((old and old.spi) or 0)
+end
+G.MANA_NC = "its mana is not counted yet"
+
+-- "mobs per hour 41.2 → 43.0 · kill 18 s, rest 9 s"
+function G.MobsLine(g)
+    if type(g) ~= "table" or not g.mph then return nil end
+    local m = g.mph
+    return string.format("mobs per hour %.1f \226\134\146 %.1f  \194\183  kill %.0f s, rest %.0f s", m[1], m[2], m[3], m[4])
+end
+-- The measure's line under a gain: effective health (Survival) or mobs per hour (Leveling).
+function G.MeasureLine(g)
+    if type(g) ~= "table" then return nil end
+    if g.swings then return G.SwingsLine(g) end
+    if g.mph then return G.MobsLine(g) end
+    return nil
+end
+
+---------------------------------------------------------------------------
 -- Home: once when the talents' goal moves (plan §3, look §1)
 ---------------------------------------------------------------------------
 -- The talents' pick last seen is kept per character (lootGoalSeen). When it changes: with
@@ -671,13 +817,33 @@ function G.NoticeDue()
     local Data = ns.Data
     if not (Data and Data.Peek and Data.Peek("lootGain")) then return false end
     local c = Class()
-    if not c or not (G.TANK_SPEC[c] or G.HEAL_SPEC[c]) then return false end   -- one goal: nothing to move
+    if not c then return false end
+    -- Leveling (phase 2): the Automatic goal moves to it below the level cap, and off it at the
+    -- cap. The Automatic goal last rated by is kept (lootGoalAuto); a character that never saw
+    -- Leveling as its goal is told once when it arrives.
+    local main, auto = G.Main()
+    if auto then
+        local seenA = PageOption("lootGoalAuto")
+        if seenA ~= main then
+            if main == "leveling" then
+                NOTE.headline = "Loot now rates gear for Leveling"
+                NOTE.sub = "Below level " .. G.LEVEL_CAP .. ", gains count how many mobs of your level you kill per hour, rests included."
+                return true
+            elseif seenA == "leveling" then
+                NOTE.headline = "Loot now rates gear for " .. G.Label(main)
+                NOTE.sub = "You reached level " .. G.LEVEL_CAP .. ": the Automatic goal follows your talents again."
+                return true
+            end
+            PageOption("lootGoalAuto", main)   -- a move between talents' picks: said below
+        end
+        if main == "leveling" then return false end   -- the talents do not move Leveling
+    end
+    if not (G.TANK_SPEC[c] or G.HEAL_SPEC[c]) then return false end   -- one goal: nothing to move
     local pick = G.TalentsPick()
     if not G.Measured(pick) then return false end
     local seen = PageOption("lootGoalSeen")
     if seen == nil then PageOption("lootGoalSeen", pick) return false end   -- the first look: the baseline
     if seen == pick then return false end
-    local main, auto = G.Main()
     if not auto and main == pick then PageOption("lootGoalSeen", pick) return false end   -- your pick already
     if auto then
         NOTE.headline = "Loot now rates gear for " .. G.Label(main)
@@ -688,7 +854,11 @@ function G.NoticeDue()
     end
     return true
 end
-function G.NoticeSeen() PageOption("lootGoalSeen", G.TalentsPick()) end
+function G.NoticeSeen()
+    PageOption("lootGoalSeen", G.TalentsPick())
+    local main, auto = G.Main()
+    if auto then PageOption("lootGoalAuto", main) end
+end
 NOTE.shown = G.NoticeDue
 NOTE.buttons = {
     { label = "Change", width = 80, onClick = function()

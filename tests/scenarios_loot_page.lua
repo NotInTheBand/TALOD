@@ -324,7 +324,8 @@ scenarios.loot_page_item_detail = function()
     local vcRow = find(p.sources:Used("source"), function(b) return plain(b.row.name):find("Edwin VanCleef", 1, true) end)
     local vc = vcRow and vcRow.row
     check(vc and plain(vcRow.chance:GetText()):find("30%", 1, true), "where it comes from, with its chance")
-    check(plain(p.facts:GetText()):find("Gain: ?", 1, true), "gain ?")
+    -- Below level 60 the Automatic goal is Leveling (0.55.0): the gain is named after it.
+    check(plain(p.facts:GetText()):find("For Leveling: ?", 1, true), "gain ? (for Leveling)")
     -- A source opens its place.
     vc.open()
     check(UI.state.view == "instance" and UI.state.instance == 36, "a source opens the instance")
@@ -364,7 +365,7 @@ scenarios.loot_page_gains_unknown = function()
     check(#UI.Views().overview.scroll:Used("status") == 0, "no run-status line inside the list")
     check(not UI.Frame().run:IsShown(), "no run strip while nothing runs")
     UI.ShowItem(5193)
-    check(plain(UI.Frame().pane.facts:GetText()):find("Gain: ?", 1, true), "item detail gain ?")
+    check(plain(UI.Frame().pane.facts:GetText()):find("For Leveling: ?", 1, true), "item detail gain ? (for Leveling)")
 end
 
 scenarios.loot_page_tryon_combat = function()

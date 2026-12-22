@@ -53,6 +53,23 @@ Wowhead Classic is the Classic Era database. WoW Forever is vanilla content on a
 may differ (and Wowhead Classic also lists Season of Discovery spells: the generator drops spell IDs
 ≥ 40000). When Forever-specific data turns up, prefer it and note where it came from here.
 
+## Leveling goal (LootGoals.lua, generated block)
+
+Loot's Leveling goal (mobs per hour against a mob of your level) reads your health, armor, defense, dodge, parry
+and Spirit from the game (`UnitHealthMax`, `UnitArmor`, `UnitDefense`, `GetDodgeChance`, `GetParryChance`,
+`UnitStat`); a hidden one gives `?`. Only what the client cannot answer is a table:
+
+| What | Where | Source | Refresh |
+|---|---|---|---|
+| Mob health and mob damage per second by level, 1-60: the median over every normal creature template of that level (MinLevel = MaxLevel, Rank 0, not a critter or a creature without a type), made non-decreasing (pool adjacent violators weighted by the template count) so no level has weaker mobs than the one below it **[VERIFY]**. Health = `MinLevelHealth` x `HealthMultiplier`; damage per second = ((`MinMeleeDmg` + `MaxMeleeDmg`) / 2 x `DamageMultiplier` + `MeleeAttackPower` / 14 x the attack time) / `MeleeBaseAttackTime` | `LootGoals.lua` `G.MOB_HP`, `G.MOB_DPS` (between the generator's markers) | CMaNGOS Classic DB `https://github.com/cmangos/classic-db` (`creature_template`; dump z2815 for the committed values) | `python tools/gen_leveling.py` (cache) or `--sql <dump>` |
+| Vendor food by required level (Tough Jerky 1, Haunch of Meat 5, Mutton Chop 15, Wild Hog Shank 25, Cured Ham Steak 35, Roasted Quail 45): health per second while eating = the food spell's aura 84 amount (per 5 s) / 5 | `G.FOOD` (same block) | CMaNGOS Classic DB (`item_template.spellid_1`, `spell_template` `EffectBasePoints1` + `EffectBaseDice1`) | same command |
+| Health per second from Spirit out of combat, per class (druid 0.11 x Spi + 1, hunter 0.43 x Spi - 5.5, mage 0.11 x Spi + 1, paladin 0.25 x Spi, priest 0.15 x Spi + 1.4, rogue 0.84 x Spi - 13, shaman 0.28 x Spi - 3.6, warlock 0.12 x Spi + 1.5, warrior 1.26 x Spi - 22.6), x 1.5 while sitting **[VERIFY]** | `G.SPIRIT_HP`, `G.SIT_REGEN` (hand) | CMaNGOS mangos-classic `src/game/Entities/Unit.cpp` `Unit::OCTRegenHPPerSpirit`, `Player.cpp` `Player::RegenerateHealth` (`https://github.com/cmangos/mangos-classic`) | Edit by hand. |
+| 10 seconds from one kill to the next pull **[VERIFY]** | `G.BETWEEN` (hand) | none: a modelling choice, said in the gain's assumptions | Edit by hand. |
+
+Not counted yet (said with every Leveling gain): mana (a mana user's swap that moves Intellect, Spirit or mana per
+5 sec is marked partly unknown), druid forms' armor, pets, pulls of more than one mob. Stamina gives no mobs per
+hour here: all damage taken is eaten back whatever the pool's size.
+
 ## Simulator (Sim.lua, SimData.lua, SimClasses*.lua, SimBuffs.lua)
 
 What the game answers at run time is read from it (through `ns.Secret`) and wins over the tables: your stats

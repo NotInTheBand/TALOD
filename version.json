@@ -1,7 +1,13 @@
 {
-  "version": "0.54.3",
+  "version": "0.55.0",
   "date": "2026-12-20",
   "history": [
+    {
+      "version": "0.55.0",
+      "date": "2026-12-20",
+      "from": "0.54.3",
+      "note": "Loot goals: Leveling (mobs per hour), automatic below level 60"
+    },
     {
       "version": "0.54.3",
       "date": "2026-12-20",

@@ -3080,8 +3080,9 @@ do
             -- Crafted and Auction House: no candidate source yet (counts 0).
             local listSource = (src == "crafted" or src == "ah") and "none" or src
             local rows = level and listSource ~= "none" and UI.UpgradesSoon(level, listSource, state.slot) or nil
-            self.card:SetFoot(Style.Approx() == "~" and "Gain: your damage with the item against what you wear now; ~ = estimated from your stat weights."
-                or "Gain: your damage with the item against what you wear now; \226\137\136 = estimated from your stat weights.")
+            -- The foot names what the gain counts for the goal (Leveling below level 60, D-3300).
+            self.card:SetFoot(ns.LootGoals and ns.LootGoals.GainFoot(Style.Approx() == "~" and "~" or "\226\137\136")
+                or "Gain: your damage with the item against what you wear now; ~ = estimated from your stat weights.")
             if level and listSource ~= "none" and not rows then
                 self.list:SetItems({ { text = Muted("Working out your gains for level " .. level .. "...") } })
                 self.note:SetText(Muted("Working out your gains..."))
@@ -6600,7 +6601,8 @@ local function BuildTools()
     -- The Goal picker (LootGoals.lua, a new file: none without it): what every gain is rated for.
     if ns.LootGoals then
         frame.goal = Style.Button(frame, "", 172, nil, { "Goal", "What every gain on the Loot page is rated for: Damage "
-            .. "(the simulator) or Survival (tank). Automatic follows your talents. Saved for this character." }, { small = true })
+            .. "(the simulator), Survival (tank) or Leveling (mobs per hour). Automatic is Leveling below level 60, then "
+            .. "follows your talents. Saved for this character." }, { small = true })
         local function Reopen(items) Style.OpenDropdown(frame.goal, items) end
         Dropdown(frame.goal, function()
             return ns.LootGoals.MenuItems(function() UI.Refresh() end,

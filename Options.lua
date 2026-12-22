@@ -53,7 +53,7 @@ Options.SECTIONS = {
     { key = "professions", label = "Professions", groups = { "Recording" }, page = "prof" },
     -- optional: Loot.lua adds its groups; until a game restart loads it (new
     -- files), the section is left out of the page.
-    { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Simulator", "Map", "Recording", "Page" }, page = "loot", optional = true },
+    { key = "loot", label = "Loot", groups = { "Item tooltips", "Alerts", "Simulator", "Goals", "Map", "Recording", "Page" }, page = "loot", optional = true },
     { key = "gold", label = "Gold", groups = { "Recording" }, page = "gold" },
     { key = "ah", label = "Auction House", groups = { "Prices", "Item tooltips", "Loot in chat", "Sell junk", "At the Auction House" }, page = "ah" },
     { key = "guild", label = "Guild", groups = { "Recruiting", "Chat", "Roster" }, page = "recruit" },

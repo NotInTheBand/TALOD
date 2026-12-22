@@ -212,7 +212,7 @@ scenarios.loot_b2_result_lists = function()
     UI.ShowAll("van")
     UI.state.chip = "boss"
     UI.Refresh()
-    check(v.layout == "boss", "mob columns")
+    check(v.layoutChip == "boss", "mob columns")
     local types = {}
     for _, it in ipairs(v.list.items) do
         if it.result then types[UI.ResultFacts(it.result).type] = true end
@@ -233,7 +233,7 @@ scenarios.loot_b2_result_lists = function()
     UI.state.chip = "quest"
     questLog({ [166] = true }, {})
     UI.Refresh()
-    check(v.layout == "quest", "quest columns")
+    check(v.layoutChip == "quest", "quest columns")
     UI.ResultFilter("quest", "status", "done")
     UI.Refresh()
     check(find(v.list.items, function(it) return it.result and it.result.id == 166 end), "a done quest under Done")
